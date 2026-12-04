@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>轻醒 · 任务提醒 - 聊天</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface-container-low": "#f2f3ff",
+            "error-container": "#ffdad6",
+            "on-tertiary-container": "#ffeddf",
+            "inverse-surface": "#283044",
+            "surface-dim": "#d2d9f4",
+            "on-primary-fixed-variant": "#0039b3",
+            "primary-fixed": "#dce1ff",
+            "on-background": "#131b2e",
+            "tertiary-fixed-dim": "#ffb86c",
+            "on-surface": "#131b2e",
+            "on-surface-variant": "#434655",
+            "secondary-fixed-dim": "#6adc99",
+            "surface-container": "#eaedff",
+            "on-error-container": "#93000a",
+            "tertiary-fixed": "#ffdcbc",
+            "inverse-on-surface": "#eef0ff",
+            "primary-fixed-dim": "#b7c4ff",
+            "inverse-primary": "#b7c4ff",
+            "background": "#faf8ff",
+            "tertiary": "#7c4900",
+            "on-secondary-fixed-variant": "#00522e",
+            "on-secondary-fixed": "#002110",
+            "surface-container-highest": "#dae2fd",
+            "surface": "#faf8ff",
+            "error": "#ba1a1a",
+            "on-secondary": "#ffffff",
+            "on-primary-fixed": "#001551",
+            "on-tertiary-fixed-variant": "#683c00",
+            "secondary-fixed": "#87f9b4",
+            "on-primary-container": "#eeefff",
+            "on-tertiary-fixed": "#2c1600",
+            "surface-container-lowest": "#ffffff",
+            "surface-variant": "#dae2fd",
+            "on-tertiary": "#ffffff",
+            "tertiary-container": "#9e5e00",
+            "outline-variant": "#c4c5d7",
+            "outline": "#747686",
+            "on-secondary-container": "#007242",
+            "secondary": "#006d3f",
+            "primary": "#0546d2",
+            "surface-container-high": "#e2e7ff",
+            "surface-bright": "#faf8ff",
+            "secondary-container": "#84f6b1",
+            "surface-tint": "#1d51dc",
+            "primary-container": "#3461eb",
+            "on-primary": "#ffffff",
+            "on-error": "#ffffff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "gutter": "0.75rem",
+            "space-lg": "1.25rem",
+            "space-sm": "0.5rem",
+            "space-md": "1rem",
+            "space-xl": "1.5rem",
+            "space-xs": "0.25rem",
+            "margin": "1rem"
+          },
+          "fontFamily": {
+            "label-lg": ["Inter"],
+            "headline-sm": ["Inter"],
+            "body-md": ["Inter"],
+            "title-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "label-sm": ["Inter"],
+            "label-md": ["Inter"],
+            "title-lg": ["Inter"],
+            "headline-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "body-lg": ["Inter"]
+          },
+          "fontSize": {
+            "label-lg": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "headline-sm": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "title-md": ["15px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "title-lg": ["16px", { "lineHeight": "22px", "fontWeight": "600" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .pt-safe { padding-top: max(12px, env(safe-area-inset-top)); }
+    .pb-safe { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+    .card-shadow { box-shadow: 0 2px 8px rgba(15, 28, 56, 0.04); }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      user-select: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface text-on-surface antialiased min-h-screen flex flex-col">
+<!-- 1. 顶部应用栏 TopAppBar -->
+<header class="sticky top-0 z-40 bg-surface dark:bg-inverse-surface flex justify-between items-center w-full px-4 pt-safe pb-2">
+<div class="flex items-center gap-3">
+<h1 class="font-headline-lg text-headline-lg text-on-surface dark:text-inverse-on-surface tracking-tight">聊天</h1>
+<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/40">
+<span class="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
+<span class="font-label-sm text-label-sm text-on-secondary-container">SSE 已连接</span>
+</div>
+</div>
+<div class="flex items-center gap-1">
+<button aria-label="通讯录" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[22px]">contacts</span>
+</button>
+<button aria-label="新建群聊" class="w-10 h-10 rounded-full flex items-center justify-center text-primary hover:bg-primary-fixed/50 active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[24px]">add_comment</span>
+</button>
+</div>
+</header>
+<!-- 主内容区 -->
+<main class="flex-1 w-full max-w-md mx-auto px-4 pt-2 pb-28 space-y-4">
+<!-- 2. 紧凑搜索栏 -->
+<div class="relative">
+<span class="material-symbols-outlined text-outline text-[20px] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+<input class="w-full h-10 pl-10 pr-4 bg-surface-container-low text-on-surface placeholder:text-outline font-body-md text-body-md rounded-lg border border-outline-variant/40 focus:outline-none focus:border-primary-container focus:ring-1 focus:ring-primary-container transition-all" id="chatSearchInput" placeholder="搜索联系人或会话" type="search"/>
+</div>
+<!-- 3. 置顶内置全员频道卡片 -->
+<section aria-label="置顶频道">
+<a class="block bg-primary-fixed/45 hover:bg-primary-fixed/65 active:scale-[0.99] transition-all duration-200 rounded-lg p-3.5 border border-primary-fixed-dim/50 card-shadow" href="#public-hall">
+<div class="flex items-center gap-3">
+<!-- 左侧钴蓝圆形频道徽章 -->
+<div class="relative shrink-0 w-12 h-12 rounded-full bg-primary-container text-on-primary flex items-center justify-center">
+<span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">campaign</span>
+<span class="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-surface-container-lowest flex items-center justify-center shadow-sm">
+<span class="material-symbols-outlined text-primary text-[11px]" style="font-variation-settings: 'FILL' 1;">push_pin</span>
+</span>
+</div>
+<!-- 中间信息 -->
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-2 mb-0.5">
+<h2 class="font-title-md text-title-md text-on-surface font-semibold truncate">公共大厅</h2>
+<span class="shrink-0 px-2 py-0.5 rounded-full bg-primary-fixed text-on-primary-fixed-variant font-label-sm text-label-sm">全员频道 · 18人</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant truncate">林晨：v3.1.2 服务端已更新完成，大家可以直接测试</p>
+</div>
+<!-- 右侧时间与蓝色未读角标 -->
+<div class="shrink-0 flex flex-col items-end justify-between self-stretch py-0.5">
+<span class="font-label-sm text-label-sm text-primary">14:15</span>
+<span class="min-w-[20px] h-5 px-1.5 rounded-full bg-primary-container text-on-primary font-label-sm text-label-sm flex items-center justify-center">2</span>
+</div>
+</div>
+</a>
+</section>
+<!-- 4. 会话列表（纯白圆角分组卡片，内部带细分割线） -->
+<section aria-label="最近会话" class="bg-surface-container-lowest rounded-lg border border-outline-variant/30 card-shadow overflow-hidden">
+<div class="divide-y divide-outline-variant/25" id="chatListContainer">
+<!-- 会话 1：群聊 -->
+<a class="chat-item flex items-center gap-3 p-3.5 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors" data-chat-name="鸿蒙端研发组 周远" href="#chat-1">
+<div class="shrink-0 w-12 h-12 rounded-full bg-surface-container-high text-primary flex items-center justify-center">
+<span class="material-symbols-outlined text-[24px]">groups</span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-2 mb-0.5">
+<h3 class="font-title-md text-title-md text-on-surface font-semibold truncate">鸿蒙端研发组</h3>
+<span class="shrink-0 px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant font-label-sm text-label-sm">群聊 · 6人</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant truncate">周远：SSE 断线重连用指数退避加抖动即可</p>
+</div>
+<div class="shrink-0 flex flex-col items-end justify-between self-stretch py-0.5">
+<span class="font-label-sm text-label-sm text-outline">13:48</span>
+<span class="min-w-[20px] h-5 px-1.5 rounded-full bg-error text-on-error font-label-sm text-label-sm flex items-center justify-center">1</span>
+</div>
+</a>
+<!-- 会话 2：私聊，在线 -->
+<a class="chat-item flex items-center gap-3 p-3.5 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors" data-chat-name="陈默" href="#chat-2">
+<div class="relative shrink-0 w-12 h-12">
+<div class="w-12 h-12 rounded-full bg-secondary-container/60 text-on-secondary-fixed-variant font-title-md text-title-md flex items-center justify-center">陈默</div>
+<span class="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-secondary border-2 border-surface-container-lowest" title="在线"></span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-2 mb-0.5">
+<h3 class="font-title-md text-title-md text-on-surface font-semibold truncate">陈默</h3>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant truncate">明天上午 10 点一起过一下代理提醒配额策略</p>
+</div>
+<div class="shrink-0 flex flex-col items-end justify-start self-stretch py-0.5">
+<span class="font-label-sm text-label-sm text-outline">11:20</span>
+</div>
+</a>
+<!-- 会话 3：私聊，离线 -->
+<a class="chat-item flex items-center gap-3 p-3.5 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors" data-chat-name="苏瑶" href="#chat-3">
+<div class="relative shrink-0 w-12 h-12">
+<div class="w-12 h-12 rounded-full bg-tertiary-fixed/70 text-on-tertiary-fixed-variant font-title-md text-title-md flex items-center justify-center">苏瑶</div>
+<span class="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-outline-variant border-2 border-surface-container-lowest" title="离线"></span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-2 mb-0.5">
+<h3 class="font-title-md text-title-md text-on-surface font-semibold truncate">苏瑶</h3>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant truncate">便签浅色纸面色值已经对齐桌面端了</p>
+</div>
+<div class="shrink-0 flex flex-col items-end justify-start self-stretch py-0.5">
+<span class="font-label-sm text-label-sm text-outline">昨天</span>
+</div>
+</a>
+<!-- 会话 4：群聊，免打扰 -->
+<a class="chat-item flex items-center gap-3 p-3.5 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors" data-chat-name="产品与设计评审" href="#chat-4">
+<div class="shrink-0 w-12 h-12 rounded-full bg-surface-container text-on-surface-variant flex items-center justify-center">
+<span class="material-symbols-outlined text-[24px]">groups</span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-1.5 mb-0.5">
+<h3 class="font-title-md text-title-md text-on-surface font-semibold truncate">产品与设计评审</h3>
+<span class="material-symbols-outlined text-outline text-[16px] shrink-0" title="消息免打扰">notifications_off</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant truncate">已上传初版交互说明</p>
+</div>
+<div class="shrink-0 flex flex-col items-end justify-start self-stretch py-0.5">
+<span class="font-label-sm text-label-sm text-outline">周二</span>
+</div>
+</a>
+</div>
+</section>
+<!-- 5. 底部提示小字 -->
+<p class="text-center font-label-md text-label-md text-outline pt-1 pb-2">
+      聊天记录仅存云端，不占用本地离线同步空间
+    </p>
+</main>
+<!-- 6. 底部 5 Tab 导航栏 BottomNavBar -->
+<nav aria-label="主导航" class="fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-2 pt-2 pb-safe bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none">
+<!-- 今日 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200 rounded-full" href="#today">
+<span class="material-symbols-outlined text-[22px]">today</span>
+<span class="font-label-sm text-label-sm mt-0.5">今日</span>
+</a>
+<!-- 待办 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200 rounded-full" href="#todo">
+<span class="material-symbols-outlined text-[22px]">check_circle</span>
+<span class="font-label-sm text-label-sm mt-0.5">待办</span>
+</a>
+<!-- 便签 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200 rounded-full" href="#notes">
+<span class="material-symbols-outlined text-[22px]">sticky_note_2</span>
+<span class="font-label-sm text-label-sm mt-0.5">便签</span>
+</a>
+<!-- 聊天（当前激活态，带红点3） -->
+<a aria-current="page" class="relative flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-full px-3 py-1.5 active:scale-95 transition-all duration-200" href="#chat">
+<div class="relative">
+<span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">chat_bubble</span>
+<span class="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error font-label-sm text-[10px] leading-4 flex items-center justify-center">3</span>
+</div>
+<span class="font-label-sm text-label-sm mt-0.5 font-semibold">聊天</span>
+</a>
+<!-- 我的 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200 rounded-full" href="#profile">
+<span class="material-symbols-outlined text-[22px]">person</span>
+<span class="font-label-sm text-label-sm mt-0.5">我的</span>
+</a>
+</nav>
+<script>
+    const searchInput = document.getElementById('chatSearchInput');
+    const chatItems = document.querySelectorAll('.chat-item');
+
+    searchInput.addEventListener('input', (e) => {
+      const keyword = e.target.value.trim().toLowerCase();
+      chatItems.forEach((item) => {
+        const text = (item.getAttribute('data-chat-name') + ' ' + item.innerText).toLowerCase();
+        item.style.display = text.includes(keyword) ? 'flex' : 'none';
+      });
+    });
+  </script>
+</body></html>

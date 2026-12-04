@@ -1,0 +1,347 @@
+import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
+import { normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
+import { generateUuidV4, parseUtcIso } from '../../common/time';
+import {
+  ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload, ChatMember, ChatMessage,
+  ChatMessagePage, ChatReplyPreview, CreateGroupChatRequest, MarkChatReadRequest, MarkChatReadResponse,
+  OpenDirectChatRequest, SendChatMessageRequest, UpdateChatConversationRequest
+} from '../../models/chatModels';
+import { ApiClient, ApiError } from '../http/ApiClient';
+
+const CONVERSATIONS = '/chat/conversations';
+
+export interface ChatMessageQuery {
+  beforeId?: number;
+  afterId?: number;
+  limit?: number;
+}
+
+export class ChatService {
+  private activeConversation = '';
+  private lastMessageId: number | null = null;
+  private conversationVersion = 0;
+  private streamVersion = 0;
+  private needsCatchUp = false;
+  private readonly deliveredWhileCatchingUp = new Set<number>();
+
+  private readonly api: ApiClient;
+
+  constructor(api: ApiClient) {
+    this.api = api;
+  }
+
+  async listContacts(): Promise<ChatContact[]> {
+    const contacts = await this.api.getJson<ChatContact[]>('/chat/contacts');
+    if (!Array.isArray(contacts) || contacts.some((contact: ChatContact) => !this.validContact(contact))) {
+      throw this.invalidResponse();
+    }
+    return contacts;
+  }
+
+  async listConversations(): Promise<ChatConversationSummary[]> {
+    const conversations = await this.api.getJson<ChatConversationSummary[]>(CONVERSATIONS);
+    if (!Array.isArray(conversations)) {
+      throw this.invalidResponse();
+    }
+    for (const conversation of conversations) {
+      this.validateConversation(conversation);
+    }
+    return conversations;
+  }
+
+  async openDirect(peerUserId: string): Promise<ChatConversationSummary> {
+    const request: OpenDirectChatRequest = { peerUserId: peerUserId };
+    return this.validateConversation(await this.api.postJson<ChatConversationSummary>(CONVERSATIONS + '/direct',
+      request));
+  }
+
+  async createGroup(name: string, memberIds: string[] = []): Promise<ChatConversationSummary> {
+    const request: CreateGroupChatRequest = { name: this.groupName(name), memberIds: memberIds };
+    return this.validateConversation(await this.api.postJson<ChatConversationSummary>(CONVERSATIONS + '/group',
+      request));
+  }
+
+  async getConversation(conversationId: string): Promise<ChatConversationDetail> {
+    const detail = await this.api.getJson<ChatConversationDetail>(this.path(conversationId));
+    if (!detail || !Array.isArray(detail.members) ||
+      detail.members.some((member: ChatMember) => !this.validMember(member))) {
+      throw this.invalidResponse();
+    }
+    this.validateConversation(detail.conversation);
+    return detail;
+  }
+
+  async updateConversation(conversationId: string,
+    update: UpdateChatConversationRequest): Promise<ChatConversationSummary> {
+    const request: UpdateChatConversationRequest = {
+      name: typeof update.name === 'string' ? this.groupName(update.name) : update.name,
+      muted: update.muted
+    };
+    return this.validateConversation(await this.api.patchJson<ChatConversationSummary>(this.path(conversationId),
+      request));
+  }
+
+  async listMessages(conversationId: string, query: ChatMessageQuery = {}): Promise<ChatMessagePage> {
+    const version = this.conversationVersion;
+    const page = await this.fetchMessages(conversationId, query);
+    if (version === this.conversationVersion && conversationId === this.activeConversation &&
+      query.beforeId === undefined && query.afterId === undefined) {
+      const newest = page.messages[page.messages.length - 1]?.id ?? 0;
+      this.lastMessageId = Math.max(this.lastMessageId ?? 0, newest);
+    }
+    return page;
+  }
+
+  async sendMessage(conversationId: string, input: SendChatMessageRequest): Promise<ChatMessage> {
+    const content = normalizeMessageContent(input.content);
+    if (content === null) {
+      throw new ApiError(0, 'invalid_message', '消息须包含 1 至 4000 个字符');
+    }
+    const clientMsgId = input.clientMsgId ?? generateUuidV4();
+    if (clientMsgId.trim() !== clientMsgId || clientMsgId.length === 0 ||
+      clientMsgId.length > MAX_CLIENT_MSG_ID_CHARS) {
+      throw new ApiError(0, 'invalid_client_message_id', '客户端消息标识无效');
+    }
+    const request: SendChatMessageRequest = {
+      content: content, clientMsgId: clientMsgId, replyToId: input.replyToId
+    };
+    try {
+      return await this.postMessage(conversationId, request);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'network_error') {
+        // The first request may have committed before the connection dropped.
+        return this.postMessage(conversationId, request);
+      }
+      throw error as Error;
+    }
+  }
+
+  async recallMessage(conversationId: string, messageId: number): Promise<ChatMessage> {
+    const message = await this.api.postJson<ChatMessage>(this.path(conversationId) + `/messages/${messageId}/recall`);
+    return this.validateMessage(message, conversationId);
+  }
+
+  async markRead(conversationId: string, lastReadMsgId: number): Promise<MarkChatReadResponse> {
+    const request: MarkChatReadRequest = { lastReadMsgId: lastReadMsgId };
+    const result = await this.api.postJson<MarkChatReadResponse>(this.path(conversationId) + '/read', request);
+    if (!result || result.conversationId !== conversationId || !this.validId(result.lastReadMsgId, true) ||
+      !this.validId(result.unreadCount, true)) {
+      throw this.invalidResponse();
+    }
+    return result;
+  }
+
+  setActiveConversation(conversationId: string | null, lastMessageId?: number): void {
+    const id = conversationId ?? '';
+    if (id !== this.activeConversation || lastMessageId !== undefined) {
+      this.conversationVersion++;
+      this.activeConversation = id;
+      this.deliveredWhileCatchingUp.clear();
+      this.lastMessageId = id.length > 0 && lastMessageId !== undefined && this.validId(lastMessageId, true) ?
+        lastMessageId : null;
+    }
+  }
+
+  markStreamGap(): void {
+    this.streamVersion++;
+    this.needsCatchUp = true;
+  }
+
+  recordEvent(event: ChatEventPayload): boolean {
+    const message = event.message;
+    if (event.type !== 'message_created' || message === undefined ||
+      message.conversationId !== this.activeConversation || this.lastMessageId === null) {
+      return true;
+    }
+    if (message.id <= this.lastMessageId || this.deliveredWhileCatchingUp.has(message.id)) {
+      return false;
+    }
+    if (this.needsCatchUp) {
+      this.deliveredWhileCatchingUp.add(message.id);
+    } else {
+      this.lastMessageId = message.id;
+    }
+    return true;
+  }
+
+  async catchUpActiveConversation(onMessage: (message: ChatMessage) => boolean,
+    streamConnected: boolean): Promise<void> {
+    const version = this.conversationVersion;
+    const stream = this.streamVersion;
+    const conversationId = this.activeConversation;
+    if (!conversationId || this.lastMessageId === null) {
+      return;
+    }
+    let cursor = this.lastMessageId;
+    while (version === this.conversationVersion) {
+      const query: ChatMessageQuery = { afterId: cursor, limit: 100 };
+      const page = await this.fetchMessages(conversationId, query);
+      if (version !== this.conversationVersion) {
+        return;
+      }
+      for (const message of page.messages) {
+        if (message.id <= cursor) {
+          throw this.invalidResponse();
+        }
+        if (!this.deliveredWhileCatchingUp.has(message.id) && message.id > (this.lastMessageId ?? 0) &&
+          !onMessage(message)) {
+          return;
+        }
+        if (version !== this.conversationVersion) {
+          return;
+        }
+        this.deliveredWhileCatchingUp.delete(message.id);
+        cursor = message.id;
+        this.lastMessageId = Math.max(this.lastMessageId ?? 0, cursor);
+      }
+      if (!page.hasMore) {
+        if (streamConnected && stream === this.streamVersion) {
+          for (const id of this.deliveredWhileCatchingUp) {
+            this.lastMessageId = Math.max(this.lastMessageId ?? 0, id);
+          }
+          this.deliveredWhileCatchingUp.clear();
+          this.needsCatchUp = false;
+        }
+        return;
+      }
+      if (page.messages.length === 0) {
+        throw this.invalidResponse();
+      }
+    }
+  }
+
+  parseEvent(data: string): ChatEventPayload | null {
+    try {
+      const event = JSON.parse(data) as ChatEventPayload | null;
+      if (!event || typeof event.type !== 'string' || event.type.length === 0) {
+        return null;
+      }
+      switch (event.type) {
+        case 'message_created':
+          return typeof event.conversationId === 'string' && event.message !== undefined &&
+            this.validMessage(event.message) && event.message.conversationId === event.conversationId &&
+            typeof event.conversationKind === 'string' && typeof event.conversationName === 'string' &&
+            typeof event.muted === 'boolean' ? event : null;
+        case 'message_recalled':
+          return typeof event.conversationId === 'string' && typeof event.messageId === 'number' &&
+            this.validId(event.messageId) && typeof event.recalledBy === 'string' &&
+            typeof event.recalledAt === 'string' && parseUtcIso(event.recalledAt) !== null ? event : null;
+        case 'conversation_updated':
+          return typeof event.conversationId === 'string' && typeof event.change === 'string' ? event : null;
+        case 'conversation_read':
+          return typeof event.conversationId === 'string' && typeof event.userId === 'string' &&
+            typeof event.lastReadMsgId === 'number' && this.validId(event.lastReadMsgId, true) ? event : null;
+        case 'presence_changed':
+          return typeof event.userId === 'string' && typeof event.online === 'boolean' ? event : null;
+        default:
+          return event;
+      }
+    } catch (error) {
+      return null;
+    }
+  }
+
+  private async postMessage(conversationId: string, request: SendChatMessageRequest): Promise<ChatMessage> {
+    const message = await this.api.postJson<ChatMessage>(this.path(conversationId) + '/messages', request);
+    return this.validateMessage(message, conversationId);
+  }
+
+  private async fetchMessages(conversationId: string, query: ChatMessageQuery): Promise<ChatMessagePage> {
+    const parameters: string[] = [];
+    if (query.afterId !== undefined) {
+      parameters.push('afterId=' + query.afterId.toString());
+    } else if (query.beforeId !== undefined) {
+      parameters.push('beforeId=' + query.beforeId.toString());
+    }
+    if (query.limit !== undefined) {
+      parameters.push('limit=' + query.limit.toString());
+    }
+    const suffix = parameters.length === 0 ? '' : '?' + parameters.join('&');
+    const page = await this.api.getJson<ChatMessagePage>(this.path(conversationId) + '/messages' + suffix);
+    if (!page || !Array.isArray(page.messages) || typeof page.hasMore !== 'boolean') {
+      throw this.invalidResponse();
+    }
+    for (const message of page.messages) {
+      this.validateMessage(message, conversationId);
+    }
+    return page;
+  }
+
+  private validateConversation(conversation: ChatConversationSummary): ChatConversationSummary {
+    if (!conversation || typeof conversation.id !== 'string' || typeof conversation.kind !== 'string' ||
+      typeof conversation.name !== 'string' || !this.nullableText(conversation.ownerId) ||
+      (conversation.peer !== null && !this.validContact(conversation.peer)) ||
+      (conversation.lastMessage !== null && (!this.validMessage(conversation.lastMessage) ||
+        conversation.lastMessage.conversationId !== conversation.id)) ||
+      !this.validId(conversation.memberCount, true) || !this.validId(conversation.unreadCount, true) ||
+      !this.validId(conversation.lastReadMsgId, true) || typeof conversation.muted !== 'boolean' ||
+      typeof conversation.myRole !== 'string' || typeof conversation.createdAt !== 'string' ||
+      parseUtcIso(conversation.createdAt) === null ||
+      !this.nullableUtc(conversation.lastMessageAt)) {
+      throw this.invalidResponse();
+    }
+    return conversation;
+  }
+
+  private validateMessage(message: ChatMessage, conversationId: string): ChatMessage {
+    if (!this.validMessage(message) || message.conversationId !== conversationId) {
+      throw this.invalidResponse();
+    }
+    return message;
+  }
+
+  private validMessage(message: ChatMessage): boolean {
+    return !!message && this.validId(message.id) && typeof message.conversationId === 'string' &&
+      this.nullableText(message.senderId) && typeof message.senderName === 'string' &&
+      typeof message.msgType === 'string' && typeof message.content === 'string' &&
+      (message.replyToId === null || this.validId(message.replyToId)) &&
+      (message.replyTo === null || this.validReply(message.replyTo)) &&
+      this.nullableText(message.clientMsgId) && typeof message.createdAt === 'string' &&
+      parseUtcIso(message.createdAt) !== null &&
+      this.nullableUtc(message.recalledAt) && this.nullableText(message.recalledBy);
+  }
+
+  private validContact(contact: ChatContact): boolean {
+    return !!contact && typeof contact.id === 'string' && typeof contact.username === 'string' &&
+      typeof contact.nickname === 'string' && typeof contact.online === 'boolean' && this.nullableUtc(contact.lastActiveAt);
+  }
+
+  private validMember(member: ChatMember): boolean {
+    return !!member && typeof member.userId === 'string' && typeof member.username === 'string' &&
+      typeof member.nickname === 'string' && typeof member.role === 'string' &&
+      typeof member.online === 'boolean' && typeof member.enabled === 'boolean';
+  }
+
+  private validReply(reply: ChatReplyPreview): boolean {
+    return !!reply && this.validId(reply.id) && this.nullableText(reply.senderId) &&
+      typeof reply.senderName === 'string' && typeof reply.content === 'string' && typeof reply.recalled === 'boolean';
+  }
+
+  private validId(value: number, allowZero: boolean = false): boolean {
+    return Number.isSafeInteger(value) && value >= (allowZero ? 0 : 1);
+  }
+
+  private nullableText(value: string | null): boolean {
+    return value === null || typeof value === 'string';
+  }
+
+  private nullableUtc(value: string | null): boolean {
+    return value === null || (typeof value === 'string' && parseUtcIso(value) !== null);
+  }
+
+  private path(conversationId: string): string {
+    return CONVERSATIONS + '/' + encodeURIComponent(conversationId);
+  }
+
+  private groupName(name: string): string {
+    const normalized = normalizeGroupName(name);
+    if (normalized === null) {
+      throw new ApiError(0, 'invalid_group_name', '群名须包含 1 至 40 个字符');
+    }
+    return normalized;
+  }
+
+  private invalidResponse(): ApiError {
+    return new ApiError(0, 'invalid_response', '聊天接口返回了无效数据');
+  }
+}

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+
+<html class="light" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>我的 - 轻醒 · 任务提醒</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-tertiary-fixed-variant": "#683c00",
+            "background": "#faf8ff",
+            "error-container": "#ffdad6",
+            "surface-container-low": "#f2f3ff",
+            "outline": "#747686",
+            "on-error": "#ffffff",
+            "on-tertiary": "#ffffff",
+            "inverse-surface": "#283044",
+            "primary-fixed-dim": "#b7c4ff",
+            "on-error-container": "#93000a",
+            "on-tertiary-fixed": "#2c1600",
+            "inverse-primary": "#b7c4ff",
+            "surface-container-highest": "#dae2fd",
+            "primary-container": "#3461eb",
+            "on-background": "#131b2e",
+            "secondary-container": "#84f6b1",
+            "secondary-fixed": "#87f9b4",
+            "secondary-fixed-dim": "#6adc99",
+            "tertiary-container": "#9e5e00",
+            "surface-container": "#eaedff",
+            "tertiary-fixed": "#ffdcbc",
+            "on-primary-container": "#eeefff",
+            "tertiary-fixed-dim": "#ffb86c",
+            "surface-dim": "#d2d9f4",
+            "surface-tint": "#1d51dc",
+            "on-surface": "#131b2e",
+            "surface-container-lowest": "#ffffff",
+            "outline-variant": "#c4c5d7",
+            "on-secondary-container": "#007242",
+            "surface-container-high": "#e2e7ff",
+            "on-secondary": "#ffffff",
+            "tertiary": "#7c4900",
+            "primary-fixed": "#dce1ff",
+            "surface-variant": "#dae2fd",
+            "on-secondary-fixed-variant": "#00522e",
+            "on-primary": "#ffffff",
+            "error": "#ba1a1a",
+            "on-surface-variant": "#434655",
+            "on-tertiary-container": "#ffeddf",
+            "inverse-on-surface": "#eef0ff",
+            "secondary": "#006d3f",
+            "on-primary-fixed": "#001551",
+            "on-secondary-fixed": "#002110",
+            "surface": "#faf8ff",
+            "surface-bright": "#faf8ff",
+            "primary": "#0546d2",
+            "on-primary-fixed-variant": "#0039b3"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "margin": "1rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "space-md": "1rem",
+            "space-xl": "1.5rem",
+            "space-lg": "1.25rem",
+            "gutter": "0.75rem"
+          },
+          "fontFamily": {
+            "label-lg": ["Inter"],
+            "title-md": ["Inter"],
+            "body-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-sm": ["Inter"],
+            "title-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-md": ["Inter"],
+            "body-lg": ["Inter"]
+          },
+          "fontSize": {
+            "label-lg": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "title-md": ["15px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "title-lg": ["16px", { "lineHeight": "22px", "fontWeight": "600" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "headline-sm": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .pt-safe {
+      padding-top: max(1rem, env(safe-area-inset-top));
+    }
+    .pb-safe {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    }
+    .card-shadow {
+      box-shadow: 0 2px 10px rgba(19, 27, 46, 0.03);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface text-on-surface min-h-screen flex flex-col">
+<!-- 1. 顶部标题区 (TopAppBar) -->
+<header class="bg-surface dark:bg-inverse-surface sticky top-0 z-40 flex justify-between items-center w-full px-4 pt-safe pb-3">
+<h1 class="text-headline-lg font-headline-lg text-on-surface dark:text-inverse-on-surface tracking-tight">我的</h1>
+</header>
+<!-- 主内容区 -->
+<main class="flex-1 w-full max-w-md mx-auto px-4 pb-28 space-y-4">
+<!-- 2. 云端账号与同步状态主卡片 -->
+<section class="bg-surface-container-lowest rounded-2xl p-4 card-shadow border border-outline-variant/25">
+<!-- 上半部：个人信息 -->
+<div class="flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-transform duration-150">
+<div class="flex items-center gap-3.5 min-w-0">
+<!-- 左侧圆形蓝色首字母头像 -->
+<div class="w-12 h-12 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-headline-sm text-headline-sm shrink-0 shadow-sm">
+            周
+          </div>
+<!-- 中间昵称、角色胶囊与副标题 -->
+<div class="min-w-0">
+<div class="flex items-center gap-2">
+<span class="font-title-lg text-title-lg text-on-surface truncate">周远</span>
+<span class="bg-primary-fixed text-primary font-label-sm text-label-sm px-2 py-0.5 rounded-full shrink-0">成员</span>
+</div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-0.5 truncate">@zhouyuan · harmony-mate70</p>
+</div>
+</div>
+<!-- 右侧个人资料编辑箭头 -->
+<span class="material-symbols-outlined text-on-surface-variant/70 text-[22px] shrink-0">chevron_right</span>
+</div>
+<!-- 下半部：微灰蓝信息条 -->
+<div class="mt-4 bg-surface-container-low rounded-xl px-3 py-2.5 flex items-center justify-between gap-2">
+<div class="flex items-center gap-2 min-w-0">
+<span class="w-2 h-2 rounded-full bg-secondary shrink-0" id="sync-dot"></span>
+<span class="font-label-md text-label-md text-on-surface-variant truncate" id="sync-status-text">云端已连接 · 刚刚同步（seq #482）</span>
+</div>
+<button class="px-3 py-1 rounded-full border border-primary/40 bg-surface-container-lowest text-primary font-label-md text-label-md shrink-0 hover:bg-primary-fixed/40 active:scale-95 transition-all duration-200" id="sync-now-btn" type="button">
+          立即同步
+        </button>
+</div>
+</section>
+<!-- 3. 「更多功能」快捷宫格卡片 -->
+<section class="bg-surface-container-lowest rounded-2xl p-4 card-shadow border border-outline-variant/25">
+<h2 class="font-title-md text-title-md text-on-surface mb-3.5">更多功能</h2>
+<div class="grid grid-cols-3 gap-y-4 gap-x-2">
+<!-- 日历视图 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-primary-fixed text-primary flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">calendar_month</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">日历视图</span>
+</button>
+<!-- 循环提醒 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-secondary-container/60 text-secondary flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">event_repeat</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">循环提醒</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant mt-0.5">4 条启用</span>
+</button>
+<!-- 提醒记录 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-tertiary-fixed text-tertiary flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">notifications_active</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">提醒记录</span>
+</button>
+<!-- 数据统计 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-surface-container-high text-primary-container flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">bar_chart</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">数据统计</span>
+</button>
+<!-- 已办归档 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-secondary-fixed/60 text-on-secondary-fixed-variant flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">inventory_2</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">已办归档</span>
+</button>
+<!-- 回收站 -->
+<button class="flex flex-col items-center justify-start text-center p-1.5 rounded-xl hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<div class="w-11 h-11 rounded-2xl bg-surface-container text-on-surface-variant flex items-center justify-center mb-1.5">
+<span class="material-symbols-outlined text-[24px]">delete_outline</span>
+</div>
+<span class="font-label-md text-label-md text-on-surface">回收站</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant mt-0.5">保留 60 天</span>
+</button>
+</div>
+</section>
+<!-- 4. 「提醒与偏好设置」分组列表卡片 -->
+<section class="bg-surface-container-lowest rounded-2xl card-shadow border border-outline-variant/25 overflow-hidden">
+<div class="px-4 pt-4 pb-2">
+<h2 class="font-title-md text-title-md text-on-surface">提醒与偏好设置</h2>
+</div>
+<div class="divide-y divide-outline-variant/25">
+<!-- 外观主题 -->
+<button class="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors text-left" type="button">
+<span class="font-body-md text-body-md text-on-surface">外观主题</span>
+<div class="flex items-center gap-1 text-on-surface-variant">
+<span class="font-body-sm text-body-sm">跟随系统</span>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant/70">chevron_right</span>
+</div>
+</button>
+<!-- 勿扰时段 -->
+<button class="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors text-left" type="button">
+<span class="font-body-md text-body-md text-on-surface">勿扰时段</span>
+<div class="flex items-center gap-1 text-on-surface-variant">
+<span class="font-body-sm text-body-sm">22:00 - 08:00 · 已开启</span>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant/70">chevron_right</span>
+</div>
+</button>
+<!-- 系统通知与代理提醒 -->
+<button class="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors text-left" type="button">
+<span class="font-body-md text-body-md text-on-surface">系统通知与代理提醒</span>
+<div class="flex items-center gap-1">
+<span class="font-body-sm text-body-sm text-secondary font-medium">已授权 · 24/30 调度中</span>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant/70">chevron_right</span>
+</div>
+</button>
+<!-- 聊天通知与提示音 (带开关) -->
+<div class="w-full px-4 py-3 flex items-center justify-between gap-3">
+<span class="font-body-md text-body-md text-on-surface">聊天通知与提示音</span>
+<button aria-checked="true" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-primary-container transition-colors duration-200 ease-in-out focus:outline-none" id="chat-sound-toggle" role="switch" type="button">
+<span class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-on-primary shadow ring-0 transition duration-200 ease-in-out translate-x-5" id="chat-sound-knob"></span>
+</button>
+</div>
+<!-- 云端服务器与账号安全 -->
+<button class="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors text-left" type="button">
+<span class="font-body-md text-body-md text-on-surface">云端服务器与账号安全</span>
+<div class="flex items-center gap-1 text-on-surface-variant">
+<span class="font-body-sm text-body-sm">修改密码 / 切换服务器</span>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant/70">chevron_right</span>
+</div>
+</button>
+<!-- 关于轻醒 -->
+<button class="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-surface-container-low/60 active:bg-surface-container-low transition-colors text-left" type="button">
+<span class="font-body-md text-body-md text-on-surface">关于轻醒</span>
+<div class="flex items-center gap-1 text-on-surface-variant">
+<span class="font-body-sm text-body-sm">v1.0.0</span>
+<span class="material-symbols-outlined text-[20px] text-on-surface-variant/70">chevron_right</span>
+</div>
+</button>
+</div>
+</section>
+<!-- 5. 底部轻量化文字按钮：退出当前账号 -->
+<button class="w-full bg-surface-container-lowest rounded-2xl py-3.5 text-center card-shadow border border-outline-variant/25 text-error font-label-lg text-label-lg hover:bg-error-container/30 active:scale-[0.99] transition-all duration-150" type="button">
+      退出当前账号
+    </button>
+</main>
+<!-- 6. 底部 5 Tab 导航栏 (BottomNavBar) -->
+<nav class="bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-2 pb-safe pt-2">
+<!-- 今日 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">today</span>
+<span class="font-label-sm text-label-sm mt-0.5">今日</span>
+</a>
+<!-- 待办 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">check_circle</span>
+<span class="font-label-sm text-label-sm mt-0.5">待办</span>
+</a>
+<!-- 便签 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">sticky_note_2</span>
+<span class="font-label-sm text-label-sm mt-0.5">便签</span>
+</a>
+<!-- 聊天 (带红色数字角标 3) -->
+<a class="relative flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<div class="relative">
+<span class="material-symbols-outlined text-[22px]">chat_bubble</span>
+<span class="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error font-label-sm text-label-sm flex items-center justify-center leading-none">3</span>
+</div>
+<span class="font-label-sm text-label-sm mt-0.5">聊天</span>
+</a>
+<!-- 我的 (当前激活) -->
+<a class="flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-full px-3 py-1.5 active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">person</span>
+<span class="font-label-sm text-label-sm mt-0.5 font-semibold">我的</span>
+</a>
+</nav>
+<script>
+    // 开关交互：聊天通知与提示音
+    const soundToggle = document.getElementById('chat-sound-toggle');
+    const soundKnob = document.getElementById('chat-sound-knob');
+    if (soundToggle && soundKnob) {
+      soundToggle.addEventListener('click', () => {
+        const isChecked = soundToggle.getAttribute('aria-checked') === 'true';
+        const nextState = !isChecked;
+        soundToggle.setAttribute('aria-checked', String(nextState));
+        if (nextState) {
+          soundToggle.classList.remove('bg-outline-variant');
+          soundToggle.classList.add('bg-primary-container');
+          soundKnob.classList.remove('translate-x-0');
+          soundKnob.classList.add('translate-x-5');
+        } else {
+          soundToggle.classList.remove('bg-primary-container');
+          soundToggle.classList.add('bg-outline-variant');
+          soundKnob.classList.remove('translate-x-5');
+          soundKnob.classList.add('translate-x-0');
+        }
+      });
+    }
+
+    // 立即同步微交互
+    const syncBtn = document.getElementById('sync-now-btn');
+    const syncStatusText = document.getElementById('sync-status-text');
+    let seq = 482;
+    if (syncBtn && syncStatusText) {
+      syncBtn.addEventListener('click', () => {
+        syncBtn.textContent = '同步中...';
+        syncBtn.disabled = true;
+        setTimeout(() => {
+          seq += 1;
+          syncStatusText.textContent = `云端已连接 · 刚刚同步（seq #${seq}）`;
+          syncBtn.textContent = '立即同步';
+          syncBtn.disabled = false;
+        }, 600);
+      });
+    }
+  </script>
+</body></html>

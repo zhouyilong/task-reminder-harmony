@@ -1,0 +1,432 @@
+import { describeRepeatMode, effectiveRecurringTrigger } from '../../common/recurrence';
+import { compareBusinessDateTime, formatTimeHM, isOverdue, isToday, now, parseBusinessDateTime } from '../../common/time';
+import { SyncStatusBadge } from '../../components/SyncStatusBadge';
+import { TaskItemCard } from '../../components/TaskItemCard';
+import { TaskStatus } from '../../models/kinds';
+import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
+import { AppStore, RouteParamId } from '../../stores/AppStore';
+
+interface TimelineEntry {
+  key: string;
+  timeText: string;
+  sortKey: string;
+  isRecurring: boolean;
+  task: SyncTaskRow | null;
+  recurring: SyncRecurringTaskRow | null;
+  isPast: boolean;
+}
+
+@ComponentV2
+export struct TodayView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+  @Local showCompletedToday: boolean = false;
+
+  private getTodayDateSubtitle(): string {
+    const d = now();
+    const weekNames: string[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${weekNames[d.getDay()]}`;
+  }
+
+  private getOverdueTasks(): SyncTaskRow[] {
+    const result: SyncTaskRow[] = [];
+    for (let i = 0; i < this.store.tasks.length; i++) {
+      const task = this.store.tasks[i];
+      if (task.status === TaskStatus.COMPLETED) {
+        continue;
+      }
+      const anchor = task.dueAt ?? task.reminderTime;
+      if (anchor !== null && isOverdue(anchor) && !isToday(anchor)) {
+        result.push(task);
+      }
+    }
+    result.sort((a: SyncTaskRow, b: SyncTaskRow): number =>
+      compareBusinessDateTime(a.dueAt ?? a.reminderTime, b.dueAt ?? b.reminderTime));
+    return result;
+  }
+
+  private getTodayPendingTasks(): SyncTaskRow[] {
+    const result: SyncTaskRow[] = [];
+    for (let i = 0; i < this.store.tasks.length; i++) {
+      const task = this.store.tasks[i];
+      if (task.status === TaskStatus.COMPLETED) {
+        continue;
+      }
+      const anchor = task.dueAt ?? task.reminderTime;
+      if (anchor !== null && isToday(anchor)) {
+        result.push(task);
+      }
+    }
+    return result;
+  }
+
+  private getTodayCompletedTasks(): SyncTaskRow[] {
+    const result: SyncTaskRow[] = [];
+    for (let i = 0; i < this.store.tasks.length; i++) {
+      const task = this.store.tasks[i];
+      if (task.status === TaskStatus.COMPLETED && isToday(task.completedAt ?? task.updatedAt)) {
+        result.push(task);
+      }
+    }
+    return result;
+  }
+
+  private getTodayRecurrings(): SyncRecurringTaskRow[] {
+    const result: SyncRecurringTaskRow[] = [];
+    for (let i = 0; i < this.store.recurrings.length; i++) {
+      const item = this.store.recurrings[i];
+      if (item.isPaused || item.status === TaskStatus.COMPLETED) {
+        continue;
+      }
+      const trigger = effectiveRecurringTrigger(item);
+      if (isToday(trigger)) {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+
+  private getTimelineEntries(): TimelineEntry[] {
+    const refNow = now();
+    const entries: TimelineEntry[] = [];
+    const todayTasks = this.getTodayPendingTasks();
+    for (let i = 0; i < todayTasks.length; i++) {
+      const task = todayTasks[i];
+      const anchor = task.dueAt ?? task.reminderTime ?? '';
+      const dt = parseBusinessDateTime(anchor);
+      const entry: TimelineEntry = {
+        key: `task:${task.id}`,
+        timeText: dt !== null ? formatTimeHM(dt) : '--:--',
+        sortKey: anchor,
+        isRecurring: false,
+        task: task,
+        recurring: null,
+        isPast: dt !== null && dt.getTime() < refNow.getTime()
+      };
+      entries.push(entry);
+    }
+    const todayRecs = this.getTodayRecurrings();
+    for (let i = 0; i < todayRecs.length; i++) {
+      const rec = todayRecs[i];
+      const trigger = effectiveRecurringTrigger(rec);
+      const dt = parseBusinessDateTime(trigger);
+      const entry: TimelineEntry = {
+        key: `rec:${rec.id}`,
+        timeText: dt !== null ? formatTimeHM(dt) : '--:--',
+        sortKey: trigger ?? '',
+        isRecurring: true,
+        task: null,
+        recurring: rec,
+        isPast: dt !== null && dt.getTime() < refNow.getTime()
+      };
+      entries.push(entry);
+    }
+    entries.sort((a: TimelineEntry, b: TimelineEntry): number => compareBusinessDateTime(a.sortKey, b.sortKey));
+    return entries;
+  }
+
+  private getPastEntries(): TimelineEntry[] {
+    return this.getTimelineEntries().filter((e: TimelineEntry): boolean => e.isPast);
+  }
+
+  private getUpcomingEntries(): TimelineEntry[] {
+    return this.getTimelineEntries().filter((e: TimelineEntry): boolean => !e.isPast);
+  }
+
+  @Builder
+  private buildStatTile(label: string, value: number, accentColor: Resource, valueColor: Resource) {
+    Column() {
+      Row()
+        .width('100%')
+        .height(2.5)
+        .backgroundColor(accentColor)
+
+      Column({ space: 6 }) {
+        Text(label)
+          .fontSize(12)
+          .fontColor($r('app.color.text_muted'))
+        Text(`${value}`)
+          .fontSize(24)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(valueColor)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 12 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .layoutWeight(1)
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(14)
+    .clip(true)
+    .border({ width: 1, color: $r('app.color.border_subtle') })
+    .shadow({ radius: 6, color: $r('app.color.shadow_card'), offsetX: 0, offsetY: 2 })
+  }
+
+  @Builder
+  private buildTimelineRow(entry: TimelineEntry) {
+    Row({ space: 10 }) {
+      Column() {
+        Circle()
+          .width(10)
+          .height(10)
+          .fill($r('app.color.bg_canvas'))
+          .stroke(entry.isRecurring ? $r('app.color.semantic_success') : $r('app.color.brand_primary'))
+          .strokeWidth(2)
+      }
+      .width(14)
+      .margin({ top: 18 })
+
+      if (entry.task !== null) {
+        Column() {
+          TaskItemCard({
+            task: entry.task,
+            onToggleComplete: (t: SyncTaskRow) => {
+              this.store.toggleTaskComplete(t).catch(() => {});
+            },
+            onOpenDetail: (t: SyncTaskRow) => {
+              const param: RouteParamId = { id: t.id };
+              this.navPathStack.pushPathByName('TaskDetailPage', param);
+            }
+          })
+        }
+        .layoutWeight(1)
+      } else if (entry.recurring !== null) {
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Text(`${entry.timeText} ${entry.recurring.description}`)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_title'))
+              .layoutWeight(1)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('循环')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.semantic_success_text'))
+              .backgroundColor($r('app.color.semantic_success_soft'))
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(999)
+          }
+          .width('100%')
+
+          Text(describeRepeatMode(entry.recurring.repeatMode))
+            .fontSize(12)
+            .fontColor($r('app.color.text_muted'))
+        }
+        .layoutWeight(1)
+        .padding(14)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .shadow({ radius: 6, color: $r('app.color.shadow_card'), offsetX: 0, offsetY: 2 })
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  build() {
+    Column() {
+      // 顶部栏
+      Row({ space: 8 }) {
+        Row({ space: 8 }) {
+          Text('今日')
+            .fontSize(26)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+          Text(this.getTodayDateSubtitle())
+            .fontSize(13)
+            .fontColor($r('app.color.text_muted'))
+            .margin({ top: 6 })
+        }
+        .alignItems(VerticalAlign.Bottom)
+
+        Blank()
+
+        SyncStatusBadge({
+          status: this.store.syncStatus,
+          sseConnected: this.store.sseConnected,
+          onTapSync: () => {
+            this.store.syncNow().catch(() => {});
+          }
+        })
+
+        Button('搜')
+          .type(ButtonType.Circle)
+          .width(34)
+          .height(34)
+          .fontSize(13)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_surface'))
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+          .onClick(() => {
+            this.navPathStack.pushPathByName('GlobalSearchPage', null);
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+
+      Scroll() {
+        Column({ space: 16 }) {
+          // 三联统计卡
+          Row({ space: 10 }) {
+            this.buildStatTile('已逾期', this.getOverdueTasks().length,
+              $r('app.color.semantic_danger'), $r('app.color.semantic_danger'))
+            this.buildStatTile('今日待办', this.getTodayPendingTasks().length,
+              $r('app.color.brand_primary'), $r('app.color.brand_primary'))
+            this.buildStatTile('今日循环', this.getTodayRecurrings().length,
+              $r('app.color.semantic_success'), $r('app.color.semantic_success'))
+          }
+          .width('100%')
+
+          // 逾期提醒分区
+          if (this.getOverdueTasks().length > 0) {
+            Column({ space: 10 }) {
+              Row() {
+                Text('逾期提醒')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.semantic_danger_text'))
+                Blank()
+                Text('需优先处理')
+                  .fontSize(12)
+                  .fontColor($r('app.color.semantic_danger_text'))
+              }
+              .width('100%')
+
+              ForEach(this.getOverdueTasks(), (task: SyncTaskRow) => {
+                TaskItemCard({
+                  task: task,
+                  overdueHighlight: true,
+                  onToggleComplete: (t: SyncTaskRow) => {
+                    this.store.toggleTaskComplete(t).catch(() => {});
+                  },
+                  onOpenDetail: (t: SyncTaskRow) => {
+                    const param: RouteParamId = { id: t.id };
+                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                  }
+                })
+              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.status}`)
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor($r('app.color.semantic_danger_soft'))
+            .borderRadius(16)
+            .border({ width: 1, color: $r('app.color.semantic_danger_border') })
+          }
+
+          // 今日时间线分区
+          Row() {
+            Text('今日时间线')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_title'))
+            Blank()
+            Text('按时间顺序')
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .width('100%')
+
+          if (this.getTimelineEntries().length === 0) {
+            Column({ space: 8 }) {
+              Text('今天暂无安排提醒')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary'))
+              Text('点击右下角 + 快速记录一条待办，或前往「待办」规划日程')
+                .fontSize(12)
+                .fontColor($r('app.color.text_muted'))
+                .textAlign(TextAlign.Center)
+            }
+            .width('100%')
+            .padding({ top: 32, bottom: 32, left: 20, right: 20 })
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(16)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+          } else {
+            Column({ space: 10 }) {
+              ForEach(this.getPastEntries(), (entry: TimelineEntry) => {
+                this.buildTimelineRow(entry);
+              }, (entry: TimelineEntry) => entry.key)
+
+              // 「现在 HH:MM」发光指示线
+              Row({ space: 8 }) {
+                Circle()
+                  .width(10)
+                  .height(10)
+                  .fill($r('app.color.brand_primary'))
+                Text(`现在 ${formatTimeHM(now())}`)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.text_on_brand'))
+                  .backgroundColor($r('app.color.brand_primary'))
+                  .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+                  .borderRadius(999)
+                Row()
+                  .layoutWeight(1)
+                  .height(2)
+                  .backgroundColor($r('app.color.brand_border'))
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              .padding({ top: 2, bottom: 2 })
+
+              ForEach(this.getUpcomingEntries(), (entry: TimelineEntry) => {
+                this.buildTimelineRow(entry);
+              }, (entry: TimelineEntry) => entry.key)
+            }
+            .width('100%')
+          }
+
+          // 今日已完成折叠栏
+          Column({ space: 10 }) {
+            Row() {
+              Text(`今日已完成 (${this.getTodayCompletedTasks().length})`)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_muted'))
+              Blank()
+              Text(this.showCompletedToday ? '收起' : '展开 ›')
+                .fontSize(13)
+                .fontColor($r('app.color.text_faint'))
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(14)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .onClick(() => {
+              this.showCompletedToday = !this.showCompletedToday;
+            })
+
+            if (this.showCompletedToday) {
+              ForEach(this.getTodayCompletedTasks(), (task: SyncTaskRow) => {
+                TaskItemCard({
+                  task: task,
+                  onToggleComplete: (t: SyncTaskRow) => {
+                    this.store.toggleTaskComplete(t).catch(() => {});
+                  },
+                  onOpenDetail: (t: SyncTaskRow) => {
+                    const param: RouteParamId = { id: t.id };
+                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                  }
+                })
+              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:done`)
+            }
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 96 })
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+}

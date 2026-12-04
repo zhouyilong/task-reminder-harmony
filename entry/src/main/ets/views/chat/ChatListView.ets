@@ -1,0 +1,314 @@
+import { PUBLIC_LOBBY_ID } from '../../common/constants';
+import { formatChatTimestamp } from '../../common/time';
+import { ChatConversationSummary } from '../../models/chatModels';
+import { ChatConversationKind } from '../../models/kinds';
+import { AppStore, ChatContactsRouteParam, RouteParamId } from '../../stores/AppStore';
+
+@ComponentV2
+export struct ChatListView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+  @Local keyword: string = '';
+
+  aboutToAppear(): void {
+    this.store.refreshConversations().catch(() => {});
+  }
+
+  private getLobbyConversation(): ChatConversationSummary | null {
+    for (let i = 0; i < this.store.conversations.length; i++) {
+      const c = this.store.conversations[i];
+      if (c.id === PUBLIC_LOBBY_ID || c.kind === ChatConversationKind.CHANNEL) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  private getRegularConversations(): ChatConversationSummary[] {
+    const query = this.keyword.trim().toLowerCase();
+    const list: ChatConversationSummary[] = [];
+    for (let i = 0; i < this.store.conversations.length; i++) {
+      const c = this.store.conversations[i];
+      if (c.id === PUBLIC_LOBBY_ID || c.kind === ChatConversationKind.CHANNEL) {
+        continue;
+      }
+      if (query.length === 0 || c.name.toLowerCase().includes(query)) {
+        list.push(c);
+      }
+    }
+    return list;
+  }
+
+  private getPreviewText(conv: ChatConversationSummary): string {
+    if (conv.lastMessage === null) {
+      return '暂无消息';
+    }
+    if (conv.lastMessage.recalledAt !== null) {
+      return `${conv.lastMessage.senderName} 撤回了一条消息`;
+    }
+    if (conv.kind === ChatConversationKind.DIRECT) {
+      return conv.lastMessage.content;
+    }
+    return `${conv.lastMessage.senderName}：${conv.lastMessage.content}`;
+  }
+
+  private openChat(conv: ChatConversationSummary): void {
+    const param: RouteParamId = { id: conv.id };
+    this.navPathStack.pushPathByName('ChatThreadPage', param);
+  }
+
+  build() {
+    Column() {
+      // 顶部应用栏
+      Row({ space: 8 }) {
+        Text('聊天')
+          .fontSize(26)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+
+        Row({ space: 5 }) {
+          Circle()
+            .width(6)
+            .height(6)
+            .fill(this.store.sseConnected ? $r('app.color.semantic_success') : $r('app.color.text_faint'))
+          Text(this.store.sseConnected ? 'SSE 已连接' : '离线 / 重连中')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.store.sseConnected
+              ? $r('app.color.semantic_success_text')
+              : $r('app.color.text_muted'))
+        }
+        .padding({ left: 9, right: 10, top: 4, bottom: 4 })
+        .borderRadius(999)
+        .backgroundColor(this.store.sseConnected
+          ? $r('app.color.semantic_success_soft')
+          : $r('app.color.bg_muted'))
+
+        Blank()
+
+        Button('人')
+          .type(ButtonType.Circle)
+          .width(34)
+          .height(34)
+          .fontSize(13)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_surface'))
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+          .onClick(() => {
+            const param: ChatContactsRouteParam = { mode: 'direct' };
+            this.navPathStack.pushPathByName('ChatContactsPage', param);
+          })
+
+        Button('+')
+          .type(ButtonType.Circle)
+          .width(34)
+          .height(34)
+          .fontSize(18)
+          .fontColor($r('app.color.brand_primary'))
+          .backgroundColor($r('app.color.brand_soft'))
+          .onClick(() => {
+            const param: ChatContactsRouteParam = { mode: 'group' };
+            this.navPathStack.pushPathByName('ChatContactsPage', param);
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
+
+      // 搜索框
+      TextInput({ placeholder: '搜索联系人或会话', text: this.keyword })
+        .height(40)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_faint'))
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(12)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .margin({ left: 16, right: 16, bottom: 12 })
+        .padding({ left: 14, right: 14 })
+        .onChange((val: string) => {
+          this.keyword = val;
+        })
+
+      Scroll() {
+        Column({ space: 12 }) {
+          // 置顶公共大厅
+          if (this.getLobbyConversation() !== null) {
+            Row({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Circle()
+                  .width(44)
+                  .height(44)
+                  .fill($r('app.color.brand_primary'))
+                Text('厅')
+                  .fontSize(18)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.text_on_brand'))
+              }
+
+              Column({ space: 4 }) {
+                Row({ space: 6 }) {
+                  Text(this.getLobbyConversation()!.name)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.text_title'))
+                  Text(`全员频道 · ${this.getLobbyConversation()!.memberCount}人`)
+                    .fontSize(11)
+                    .fontColor($r('app.color.brand_text'))
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(999)
+                }
+                Text(this.getPreviewText(this.getLobbyConversation()!))
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_muted'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: 6 }) {
+                Text(formatChatTimestamp(this.getLobbyConversation()!.lastMessageAt))
+                  .fontSize(11)
+                  .fontColor($r('app.color.brand_text'))
+                if (this.getLobbyConversation()!.unreadCount > 0) {
+                  Text(`${this.getLobbyConversation()!.unreadCount}`)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.text_on_brand'))
+                    .backgroundColor($r('app.color.brand_primary'))
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(999)
+                }
+              }
+              .alignItems(HorizontalAlign.End)
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius(16)
+            .border({ width: 1, color: $r('app.color.brand_border') })
+            .onClick(() => {
+              this.openChat(this.getLobbyConversation()!);
+            })
+          }
+
+          // 群聊与私聊列表
+          if (this.getRegularConversations().length > 0) {
+            Column() {
+              ForEach(this.getRegularConversations(), (conv: ChatConversationSummary, index: number) => {
+                Column() {
+                  Row({ space: 12 }) {
+                    Stack({ alignContent: Alignment.BottomEnd }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Circle()
+                          .width(44)
+                          .height(44)
+                          .fill(conv.kind === ChatConversationKind.GROUP
+                            ? $r('app.color.brand_soft')
+                            : $r('app.color.semantic_success_soft'))
+                        Text(conv.name.slice(0, 1))
+                          .fontSize(16)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(conv.kind === ChatConversationKind.GROUP
+                            ? $r('app.color.brand_text')
+                            : $r('app.color.semantic_success_text'))
+                      }
+
+                      if (conv.kind === ChatConversationKind.DIRECT && conv.peer !== null) {
+                        Circle()
+                          .width(10)
+                          .height(10)
+                          .fill(conv.peer.online
+                            ? $r('app.color.semantic_success')
+                            : $r('app.color.text_faint'))
+                          .stroke($r('app.color.bg_surface'))
+                          .strokeWidth(1.5)
+                      }
+                    }
+
+                    Column({ space: 4 }) {
+                      Row({ space: 6 }) {
+                        Text(conv.name)
+                          .fontSize(15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor($r('app.color.text_title'))
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (conv.kind === ChatConversationKind.GROUP) {
+                          Text(`群聊 · ${conv.memberCount}人`)
+                            .fontSize(11)
+                            .fontColor($r('app.color.text_muted'))
+                            .backgroundColor($r('app.color.bg_muted'))
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .borderRadius(999)
+                        }
+                        if (conv.muted) {
+                          Text('免打扰')
+                            .fontSize(10)
+                            .fontColor($r('app.color.text_faint'))
+                        }
+                      }
+                      Text(this.getPreviewText(conv))
+                        .fontSize(13)
+                        .fontColor($r('app.color.text_muted'))
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    Column({ space: 6 }) {
+                      Text(formatChatTimestamp(conv.lastMessageAt))
+                        .fontSize(11)
+                        .fontColor($r('app.color.text_faint'))
+                      if (conv.unreadCount > 0) {
+                        Text(`${conv.unreadCount}`)
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor($r('app.color.text_on_brand'))
+                          .backgroundColor(conv.muted
+                            ? $r('app.color.text_faint')
+                            : $r('app.color.semantic_danger'))
+                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                          .borderRadius(999)
+                      }
+                    }
+                    .alignItems(HorizontalAlign.End)
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                  .onClick(() => {
+                    this.openChat(conv);
+                  })
+
+                  if (index < this.getRegularConversations().length - 1) {
+                    Divider()
+                      .color($r('app.color.border_subtle'))
+                      .margin({ left: 70, right: 14 })
+                  }
+                }
+              }, (conv: ChatConversationSummary) => `${conv.id}:${conv.lastMessageAt ?? ''}:${conv.unreadCount}`)
+            }
+            .width('100%')
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(16)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+          }
+
+          Text('聊天记录仅存云端，不占用本地离线同步空间')
+            .fontSize(12)
+            .fontColor($r('app.color.text_faint'))
+            .padding({ top: 8, bottom: 24 })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 72 })
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+}

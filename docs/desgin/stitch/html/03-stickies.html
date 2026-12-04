@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+
+<html class="light" lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport"/>
+<title>轻醒 · 便签</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-tertiary": "#ffffff",
+            "surface-bright": "#faf8ff",
+            "on-primary-container": "#eeefff",
+            "primary-fixed-dim": "#b7c4ff",
+            "tertiary": "#7c4900",
+            "surface-container-low": "#f2f3ff",
+            "on-secondary-container": "#007242",
+            "on-tertiary-fixed": "#2c1600",
+            "surface-container-lowest": "#ffffff",
+            "on-tertiary-fixed-variant": "#683c00",
+            "secondary-container": "#84f6b1",
+            "outline": "#747686",
+            "inverse-surface": "#283044",
+            "error-container": "#ffdad6",
+            "tertiary-fixed": "#ffdcbc",
+            "surface-container": "#eaedff",
+            "on-secondary": "#ffffff",
+            "on-error-container": "#93000a",
+            "primary-fixed": "#dce1ff",
+            "primary-container": "#3461eb",
+            "inverse-primary": "#b7c4ff",
+            "inverse-on-surface": "#eef0ff",
+            "on-secondary-fixed": "#002110",
+            "secondary": "#006d3f",
+            "secondary-fixed-dim": "#6adc99",
+            "surface-tint": "#1d51dc",
+            "on-surface-variant": "#434655",
+            "tertiary-container": "#9e5e00",
+            "on-primary-fixed-variant": "#0039b3",
+            "surface": "#faf8ff",
+            "surface-dim": "#d2d9f4",
+            "on-primary": "#ffffff",
+            "on-tertiary-container": "#ffeddf",
+            "secondary-fixed": "#87f9b4",
+            "on-surface": "#131b2e",
+            "surface-container-high": "#e2e7ff",
+            "outline-variant": "#c4c5d7",
+            "error": "#ba1a1a",
+            "tertiary-fixed-dim": "#ffb86c",
+            "background": "#faf8ff",
+            "on-error": "#ffffff",
+            "on-secondary-fixed-variant": "#00522e",
+            "surface-variant": "#dae2fd",
+            "surface-container-highest": "#dae2fd",
+            "on-background": "#131b2e",
+            "on-primary-fixed": "#001551",
+            "primary": "#0546d2"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-xl": "1.5rem",
+            "margin": "1rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "space-md": "1rem",
+            "gutter": "0.75rem",
+            "space-lg": "1.25rem"
+          },
+          "fontFamily": {
+            "body-lg": ["Inter"],
+            "headline-sm": ["Inter"],
+            "label-lg": ["Inter"],
+            "body-md": ["Inter"],
+            "headline-md": ["Inter"],
+            "label-md": ["Inter"],
+            "headline-lg": ["Inter"],
+            "label-sm": ["Inter"],
+            "title-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "title-lg": ["Inter"]
+          },
+          "fontSize": {
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+            "headline-sm": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "label-lg": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "title-md": ["15px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "title-lg": ["16px", { "lineHeight": "22px", "fontWeight": "600" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .pt-safe {
+      padding-top: max(12px, env(safe-area-inset-top));
+    }
+    .pb-safe {
+      padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+
+    /* 6-Color Sticky Paper System */
+    .sticky-card {
+      border-radius: 16px;
+      border: 1px solid rgba(15, 28, 56, 0.06);
+      box-shadow: 0 2px 8px rgba(15, 28, 56, 0.04);
+      overflow: hidden;
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .sticky-card:active {
+      transform: scale(0.98);
+    }
+    .sticky-green {
+      background-color: #F3FCF6;
+      border-top: 3px solid #2BA66C;
+    }
+    .sticky-yellow {
+      background-color: #FFFBE6;
+      border-top: 3px solid #EFB138;
+    }
+    .sticky-blue {
+      background-color: #F4F8FF;
+      border-top: 3px solid #4C7DFF;
+    }
+    .sticky-pink {
+      background-color: #FFF5F9;
+      border-top: 3px solid #E0568E;
+    }
+    .sticky-purple {
+      background-color: #F7F4FF;
+      border-top: 3px solid #7A5AE0;
+    }
+    .sticky-gray {
+      background-color: #F9F9FB;
+      border-top: 3px solid #96A2B8;
+    }
+
+    .dot-green { background-color: #2BA66C; }
+    .dot-yellow { background-color: #EFB138; }
+    .dot-blue { background-color: #4C7DFF; }
+    .dot-pink { background-color: #E0568E; }
+    .dot-purple { background-color: #7A5AE0; }
+    .dot-gray { background-color: #96A2B8; }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface text-on-surface antialiased min-h-screen flex flex-col pb-24">
+<!-- 1. 顶部应用栏 -->
+<header class="sticky top-0 z-40 bg-surface dark:bg-inverse-surface flex justify-between items-center w-full px-4 pt-safe pb-3">
+<div class="flex flex-col">
+<h1 class="text-headline-lg font-headline-lg text-on-surface dark:text-inverse-on-surface tracking-tight">便签</h1>
+<span class="text-label-md font-label-md text-on-surface-variant mt-0.5">云端同步 · 共 8 张</span>
+</div>
+<div class="flex items-center gap-1">
+<button aria-label="搜索便签" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[22px]" data-icon="search">search</span>
+</button>
+<button aria-label="切换视图" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low active:scale-95 transition-all duration-200" id="view-toggle-btn" type="button">
+<span class="material-symbols-outlined text-[22px]" data-icon="view_agenda" id="view-toggle-icon">view_agenda</span>
+</button>
+</div>
+</header>
+<!-- 2. 颜色筛选胶囊条 -->
+<section aria-label="颜色筛选" class="w-full px-4 py-2">
+<div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1" id="filter-bar">
+<button class="filter-chip shrink-0 px-3.5 py-1.5 rounded-full text-label-md font-label-md bg-primary-container text-on-primary shadow-sm active:scale-95 transition-all duration-200" data-filter="all" type="button">
+        全部
+      </button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="green" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-green"></span>
+<span>绿色</span>
+</button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="yellow" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-yellow"></span>
+<span>黄色</span>
+</button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="blue" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-blue"></span>
+<span>蓝色</span>
+</button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="pink" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-pink"></span>
+<span>粉色</span>
+</button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="purple" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-purple"></span>
+<span>紫色</span>
+</button>
+<button class="filter-chip shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-label-md font-label-md bg-surface-container-lowest text-on-surface-variant border border-outline-variant/40 hover:bg-surface-container-low active:scale-95 transition-all duration-200" data-filter="gray" type="button">
+<span class="w-2.5 h-2.5 rounded-full dot-gray"></span>
+<span>灰色</span>
+</button>
+</div>
+</section>
+<!-- 3. 双列瀑布流便签卡片网格 -->
+<main class="flex-1 px-4 pt-2">
+<div class="columns-2 gap-3 space-y-3" id="masonry-grid">
+<!-- 卡片 1：绿色纸面 -->
+<article class="sticky-card sticky-green break-inside-avoid p-3.5 flex flex-col gap-2.5" data-color="green">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">鸿蒙端首版里程碑</h2>
+<ul class="flex flex-col gap-1.5 text-body-sm font-body-sm text-on-surface-variant">
+<li class="checklist-item flex items-start gap-1.5 cursor-pointer select-none" data-checked="true">
+<span class="material-symbols-outlined text-[16px] text-secondary shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_box</span>
+<span class="line-through opacity-60">工程规范与架构文档</span>
+</li>
+<li class="checklist-item flex items-start gap-1.5 cursor-pointer select-none" data-checked="true">
+<span class="material-symbols-outlined text-[16px] text-secondary shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_box</span>
+<span class="line-through opacity-60">Stitch 界面初稿</span>
+</li>
+<li class="checklist-item flex items-start gap-1.5 cursor-pointer select-none" data-checked="false">
+<span class="material-symbols-outlined text-[16px] text-outline shrink-0 mt-0.5">check_box_outline_blank</span>
+<span>登录与 AssetStore 凭据</span>
+</li>
+<li class="checklist-item flex items-start gap-1.5 cursor-pointer select-none" data-checked="false">
+<span class="material-symbols-outlined text-[16px] text-outline shrink-0 mt-0.5">check_box_outline_blank</span>
+<span>RDB 增量同步</span>
+</li>
+</ul>
+<div class="pt-1 flex items-center justify-between text-label-sm font-label-sm text-on-surface-variant/80">
+<span id="card1-progress">进度 2/4 · 今天 15:30</span>
+</div>
+</article>
+<!-- 卡片 2：黄色纸面 -->
+<article class="sticky-card sticky-yellow break-inside-avoid p-3.5 flex flex-col gap-2" data-color="yellow">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">会议纪要：后端联调事项</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant leading-relaxed">
+          1. deviceId 统一 harmony- 前缀；<br/>
+          2. SSE 分块注意中文 UTF-8 流式解码；<br/>
+          3. 聊天时间转本地时区
+        </p>
+<div class="pt-1 flex items-center">
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-label-sm font-label-sm bg-tertiary-fixed/70 text-on-tertiary-fixed-variant">
+            #后端
+          </span>
+</div>
+</article>
+<!-- 卡片 3：蓝色纸面 -->
+<article class="sticky-card sticky-blue break-inside-avoid p-3.5 flex flex-col gap-2" data-color="blue">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">AGC 开放能力申请清单</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant leading-relaxed">
+          提交代理提醒权限说明与真机截图，确认内部测试分发签名
+        </p>
+<div class="pt-1 flex items-center">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-label-sm font-label-sm bg-primary-fixed text-on-primary-fixed-variant">
+<span class="material-symbols-outlined text-[13px]" data-icon="alarm">alarm</span>
+<span>明天 10:00</span>
+</span>
+</div>
+</article>
+<!-- 卡片 4：粉色纸面 -->
+<article class="sticky-card sticky-pink break-inside-avoid p-3.5 flex flex-col gap-2" data-color="pink">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">UI 视觉走查要点</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant leading-relaxed">
+          检查浅色与深色两套 color.json 对比度、挖孔与小白条避让区
+        </p>
+<div class="pt-1 text-label-sm font-label-sm text-on-surface-variant/80">
+          昨天更新
+        </div>
+</article>
+<!-- 卡片 5：紫色纸面 -->
+<article class="sticky-card sticky-purple break-inside-avoid p-3.5 flex flex-col gap-2" data-color="purple">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">下周迭代备忘</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant leading-relaxed">
+          补充日历周视图手势切换、统计柱状图、便签长按复制纯文本
+        </p>
+</article>
+<!-- 卡片 6：灰色纸面 -->
+<article class="sticky-card sticky-gray break-inside-avoid p-3.5 flex flex-col gap-2" data-color="gray">
+<h2 class="text-title-md font-title-md text-on-surface font-semibold leading-snug">测试账号与环境信息</h2>
+<p class="text-body-sm font-body-sm text-on-surface-variant leading-relaxed break-all">
+          测试环境：http://104.168.x.x:8080 · 账号：test_harmony
+        </p>
+</article>
+</div>
+</main>
+<!-- 4. 右下角悬浮「+」按钮（新建便签） -->
+<button aria-label="新建便签" class="fixed right-4 bottom-24 z-40 w-14 h-14 rounded-full bg-primary-container text-on-primary shadow-lg flex items-center justify-center hover:bg-primary active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[28px]" data-icon="add">add</span>
+</button>
+<!-- 5. 底部 5 Tab 导航栏 -->
+<nav aria-label="主导航" class="bg-surface-container-lowest dark:bg-inverse-surface shadow-sm fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-2 pt-2 pb-safe">
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low active:scale-95 transition-all duration-200" href="#today">
+<span class="material-symbols-outlined text-[22px]" data-icon="today">today</span>
+<span class="text-label-sm font-label-sm mt-0.5">今日</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low active:scale-95 transition-all duration-200" href="#todo">
+<span class="material-symbols-outlined text-[22px]" data-icon="check_circle">check_circle</span>
+<span class="text-label-sm font-label-sm mt-0.5">待办</span>
+</a>
+<a aria-current="page" class="flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-full px-3 py-1.5 active:scale-95 transition-all duration-200" href="#stickies">
+<span class="material-symbols-outlined text-[22px]" data-icon="sticky_note_2" data-weight="fill" style="font-variation-settings: 'FILL' 1;">sticky_note_2</span>
+<span class="text-label-sm font-label-sm mt-0.5 font-semibold">便签</span>
+</a>
+<a class="relative flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low active:scale-95 transition-all duration-200" href="#chat">
+<div class="relative">
+<span class="material-symbols-outlined text-[22px]" data-icon="chat_bubble">chat_bubble</span>
+<span class="absolute -top-1 -right-2 min-w-[16px] h-[16px] px-1 rounded-full bg-error text-on-error text-[10px] font-semibold flex items-center justify-center leading-none">3</span>
+</div>
+<span class="text-label-sm font-label-sm mt-0.5">聊天</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low active:scale-95 transition-all duration-200" href="#profile">
+<span class="material-symbols-outlined text-[22px]" data-icon="person">person</span>
+<span class="text-label-sm font-label-sm mt-0.5">我的</span>
+</a>
+</nav>
+<script>
+    // Color Filter Interaction
+    const filterChips = document.querySelectorAll('.filter-chip');
+    const stickyCards = document.querySelectorAll('.sticky-card');
+
+    filterChips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        const selected = chip.getAttribute('data-filter');
+
+        filterChips.forEach(c => {
+          c.classList.remove('bg-primary-container', 'text-on-primary', 'shadow-sm');
+          c.classList.add('bg-surface-container-lowest', 'text-on-surface-variant', 'border', 'border-outline-variant/40');
+        });
+
+        chip.classList.remove('bg-surface-container-lowest', 'text-on-surface-variant', 'border', 'border-outline-variant/40');
+        chip.classList.add('bg-primary-container', 'text-on-primary', 'shadow-sm');
+
+        stickyCards.forEach(card => {
+          const cardColor = card.getAttribute('data-color');
+          if (selected === 'all' || cardColor === selected) {
+            card.style.display = 'flex';
+          } else {
+            card.style.display = 'none';
+          }
+        });
+      });
+    });
+
+    // View Toggle (2-column masonry <-> 1-column list)
+    const viewToggleBtn = document.getElementById('view-toggle-btn');
+    const viewToggleIcon = document.getElementById('view-toggle-icon');
+    const masonryGrid = document.getElementById('masonry-grid');
+    let isMasonry = true;
+
+    viewToggleBtn.addEventListener('click', () => {
+      isMasonry = !isMasonry;
+      if (isMasonry) {
+        masonryGrid.classList.remove('columns-1');
+        masonryGrid.classList.add('columns-2');
+        viewToggleIcon.textContent = 'view_agenda';
+      } else {
+        masonryGrid.classList.remove('columns-2');
+        masonryGrid.classList.add('columns-1');
+        viewToggleIcon.textContent = 'grid_view';
+      }
+    });
+
+    // Interactive Checklist in Card 1
+    const checklistItems = document.querySelectorAll('.checklist-item');
+    const progressEl = document.getElementById('card1-progress');
+
+    checklistItems.forEach(item => {
+      item.addEventListener('click', () => {
+        const isChecked = item.getAttribute('data-checked') === 'true';
+        const icon = item.querySelector('.material-symbols-outlined');
+        const text = item.querySelector('span:last-child');
+
+        if (isChecked) {
+          item.setAttribute('data-checked', 'false');
+          icon.textContent = 'check_box_outline_blank';
+          icon.style.fontVariationSettings = "'FILL' 0";
+          icon.classList.remove('text-secondary');
+          icon.classList.add('text-outline');
+          text.classList.remove('line-through', 'opacity-60');
+        } else {
+          item.setAttribute('data-checked', 'true');
+          icon.textContent = 'check_box';
+          icon.style.fontVariationSettings = "'FILL' 1";
+          icon.classList.remove('text-outline');
+          icon.classList.add('text-secondary');
+          text.classList.add('line-through', 'opacity-60');
+        }
+
+        const total = checklistItems.length;
+        const checkedCount = document.querySelectorAll('.checklist-item[data-checked="true"]').length;
+        progressEl.textContent = `进度 ${checkedCount}/${total} · 今天 15:30`;
+      });
+    });
+  </script>
+</body></html>

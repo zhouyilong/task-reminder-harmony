@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>轻醒 · 待办</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface-variant": "#dae2fd",
+            "on-secondary-fixed-variant": "#00522e",
+            "on-secondary-container": "#007242",
+            "primary-container": "#3461eb",
+            "primary-fixed": "#dce1ff",
+            "on-surface": "#131b2e",
+            "tertiary-container": "#9e5e00",
+            "on-primary": "#ffffff",
+            "secondary-fixed-dim": "#6adc99",
+            "surface-container-low": "#f2f3ff",
+            "on-secondary-fixed": "#002110",
+            "surface-dim": "#d2d9f4",
+            "tertiary": "#7c4900",
+            "error-container": "#ffdad6",
+            "outline": "#747686",
+            "tertiary-fixed-dim": "#ffb86c",
+            "on-error": "#ffffff",
+            "tertiary-fixed": "#ffdcbc",
+            "surface-tint": "#1d51dc",
+            "inverse-on-surface": "#eef0ff",
+            "on-tertiary": "#ffffff",
+            "surface-container-lowest": "#ffffff",
+            "on-primary-fixed-variant": "#0039b3",
+            "on-error-container": "#93000a",
+            "inverse-surface": "#283044",
+            "on-primary-container": "#eeefff",
+            "on-surface-variant": "#434655",
+            "primary": "#0546d2",
+            "surface-container": "#eaedff",
+            "on-primary-fixed": "#001551",
+            "error": "#ba1a1a",
+            "on-tertiary-fixed": "#2c1600",
+            "surface-container-highest": "#dae2fd",
+            "on-secondary": "#ffffff",
+            "on-background": "#131b2e",
+            "surface": "#faf8ff",
+            "secondary-container": "#84f6b1",
+            "on-tertiary-container": "#ffeddf",
+            "outline-variant": "#c4c5d7",
+            "surface-bright": "#faf8ff",
+            "secondary-fixed": "#87f9b4",
+            "inverse-primary": "#b7c4ff",
+            "on-tertiary-fixed-variant": "#683c00",
+            "surface-container-high": "#e2e7ff",
+            "background": "#faf8ff",
+            "primary-fixed-dim": "#b7c4ff",
+            "secondary": "#006d3f"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-xs": "0.25rem",
+            "space-md": "1rem",
+            "space-xl": "1.5rem",
+            "space-sm": "0.5rem",
+            "margin": "1rem",
+            "space-lg": "1.25rem",
+            "gutter": "0.75rem"
+          },
+          "fontFamily": {
+            "label-sm": ["Inter"],
+            "headline-sm": ["Inter"],
+            "headline-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "title-md": ["Inter"],
+            "body-md": ["Inter"],
+            "label-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "label-lg": ["Inter"],
+            "title-lg": ["Inter"],
+            "body-lg": ["Inter"]
+          },
+          "fontSize": {
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "headline-sm": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "title-md": ["15px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "label-lg": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "title-lg": ["16px", { "lineHeight": "22px", "fontWeight": "600" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .pt-safe {
+      padding-top: max(12px, env(safe-area-inset-top));
+    }
+    .pb-safe {
+      padding-bottom: max(10px, env(safe-area-inset-bottom));
+    }
+    .task-card-shadow {
+      box-shadow: 0 2px 8px rgba(19, 27, 46, 0.04);
+    }
+    .fab-shadow {
+      box-shadow: 0 8px 24px rgba(52, 97, 235, 0.28);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface text-on-surface antialiased selection:bg-primary-fixed selection:text-on-primary-fixed min-h-screen pb-28">
+<!-- 1. 顶部导航区 (TopAppBar) -->
+<header class="sticky top-0 z-40 bg-surface/95 backdrop-blur-md">
+<div class="flex justify-between items-center w-full px-4 pt-safe pb-3">
+<!-- 左侧分段切换胶囊 -->
+<div aria-label="视图切换" class="inline-flex items-center p-1 rounded-full bg-surface-container-low border border-outline-variant/30" role="tablist">
+<button aria-selected="true" class="segment-btn px-3.5 py-1.5 rounded-full bg-primary-container text-on-primary font-label-md text-label-md transition-all duration-200 active:scale-95" role="tab" type="button">
+          待办
+        </button>
+<button aria-selected="false" class="segment-btn px-3.5 py-1.5 rounded-full text-on-surface-variant hover:text-on-surface font-label-md text-label-md transition-all duration-200 active:scale-95" role="tab" type="button">
+          循环
+        </button>
+<button aria-selected="false" class="segment-btn px-3.5 py-1.5 rounded-full text-on-surface-variant hover:text-on-surface font-label-md text-label-md transition-all duration-200 active:scale-95" role="tab" type="button">
+          日历
+        </button>
+</div>
+<!-- 右侧搜索图标按钮与多选/排序图标按钮 -->
+<div class="flex items-center gap-1">
+<button aria-label="搜索任务" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-all duration-200 active:scale-95" type="button">
+<span class="material-symbols-outlined text-[22px]">search</span>
+</button>
+<button aria-label="多选与排序" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-all duration-200 active:scale-95" type="button">
+<span class="material-symbols-outlined text-[22px]">tune</span>
+</button>
+</div>
+</div>
+<!-- 2. 紧凑筛选芯片横向滚动栏 -->
+<div class="w-full overflow-x-auto no-scrollbar px-4 pb-3">
+<div class="flex items-center gap-2 w-max">
+<button class="filter-chip px-3 py-1.5 rounded-full bg-primary-container text-on-primary font-label-md text-label-md transition-all duration-200 active:scale-95" type="button">
+          全部 (12)
+        </button>
+<button class="filter-chip px-3 py-1.5 rounded-full bg-error-container text-on-error-container font-label-md text-label-md inline-flex items-center gap-1 transition-all duration-200 active:scale-95" type="button">
+<span class="w-1.5 h-1.5 rounded-full bg-error"></span>
+          加急 (2)
+        </button>
+<button class="filter-chip px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/40 text-on-surface-variant hover:bg-surface-container-low font-label-md text-label-md transition-all duration-200 active:scale-95" type="button">
+          高优先
+        </button>
+<button class="filter-chip px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/40 text-on-surface-variant hover:bg-surface-container-low font-label-md text-label-md transition-all duration-200 active:scale-95" type="button">
+          @鸿蒙版
+        </button>
+<button class="filter-chip px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/40 text-on-surface-variant hover:bg-surface-container-low font-label-md text-label-md transition-all duration-200 active:scale-95" type="button">
+          @云端服务
+        </button>
+<button class="filter-chip px-3 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/40 text-on-surface-variant hover:bg-surface-container-low font-label-md text-label-md transition-all duration-200 active:scale-95" type="button">
+          #联调
+        </button>
+</div>
+</div>
+</header>
+<!-- 3. 待办任务卡片列表 -->
+<main class="px-4 pt-1 space-y-3">
+<!-- 卡片 1（加急+高优） -->
+<article class="task-card bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/30 task-card-shadow transition-all duration-200">
+<div class="flex items-start gap-3">
+<!-- 左侧圆形勾选框 -->
+<button aria-label="标记完成" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline/50 flex items-center justify-center shrink-0 hover:border-primary-container transition-colors duration-200" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary opacity-0 transition-opacity duration-150">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<!-- 标题与优先级红点 -->
+<div class="flex items-start justify-between gap-2">
+<h2 class="task-title font-title-md text-title-md text-on-surface leading-snug">
+              完成 ArkData RelationalStore 建表与账号分库隔离
+            </h2>
+<span class="w-2 h-2 rounded-full bg-error shrink-0 mt-1.5" title="高优先级"></span>
+</div>
+<!-- 状态与时间胶囊 -->
+<div class="flex flex-wrap items-center gap-1.5 mt-2.5">
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container font-label-sm text-label-sm">
+              加急
+            </span>
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container/50 text-on-error-container font-label-sm text-label-sm">
+<span class="material-symbols-outlined text-[13px]">schedule</span>
+              今天 18:00 截止（提前30分提醒）
+            </span>
+</div>
+<!-- 协作者与标签 -->
+<div class="flex flex-wrap items-center gap-1.5 mt-2">
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-primary font-label-sm text-label-sm">
+              @鸿蒙版
+            </span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">
+              #数据库
+            </span>
+</div>
+<!-- 下方带清单进度条 -->
+<div class="mt-3 pt-2.5 border-t border-outline-variant/20 flex items-center gap-2.5">
+<span class="material-symbols-outlined text-[15px] text-on-surface-variant">checklist</span>
+<div class="flex-1 h-1.5 rounded-full bg-surface-container overflow-hidden">
+<div class="h-full w-3/5 rounded-full bg-primary-container transition-all duration-300"></div>
+</div>
+<span class="font-label-sm text-label-sm text-on-surface-variant tabular-nums">清单 3/5</span>
+</div>
+</div>
+</div>
+</article>
+<!-- 卡片 2（普通待办） -->
+<article class="task-card bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/30 task-card-shadow transition-all duration-200">
+<div class="flex items-start gap-3">
+<button aria-label="标记完成" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline/50 flex items-center justify-center shrink-0 hover:border-primary-container transition-colors duration-200" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary opacity-0 transition-opacity duration-150">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-start justify-between gap-2">
+<h2 class="task-title font-title-md text-title-md text-on-surface leading-snug">
+              核对同步协议 LWW 冲突裁决与墓碑过期时间
+            </h2>
+<span class="w-2 h-2 rounded-full bg-tertiary-container shrink-0 mt-1.5" title="中优先级"></span>
+</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-2.5">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tertiary-fixed/70 text-on-tertiary-fixed-variant font-label-sm text-label-sm">
+<span class="material-symbols-outlined text-[13px]">event</span>
+              明天 11:00
+            </span>
+</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-2">
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-primary font-label-sm text-label-sm">
+              @同步引擎
+            </span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">
+              #协议
+            </span>
+</div>
+</div>
+</div>
+</article>
+<!-- 卡片 3（带便签关联） -->
+<article class="task-card bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/30 task-card-shadow transition-all duration-200">
+<div class="flex items-start gap-3">
+<button aria-label="标记完成" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline/50 flex items-center justify-center shrink-0 hover:border-primary-container transition-colors duration-200" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary opacity-0 transition-opacity duration-150">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-start justify-between gap-2">
+<h2 class="task-title font-title-md text-title-md text-on-surface leading-snug">
+              梳理 HarmonyOS 代理提醒配额滚动对账方案
+            </h2>
+<!-- 小便签纸色点标记（便签关联标识） -->
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed-variant font-label-sm text-label-sm shrink-0" title="已关联便签">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary-container"></span>
+              便签
+            </span>
+</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-2.5">
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-primary font-label-sm text-label-sm">
+              @鸿蒙版
+            </span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">
+              #提醒
+            </span>
+</div>
+</div>
+</div>
+</article>
+<!-- 卡片 4（低优先级） -->
+<article class="task-card bg-surface-container-lowest rounded-2xl p-4 border border-outline-variant/30 task-card-shadow transition-all duration-200">
+<div class="flex items-start gap-3">
+<button aria-label="标记完成" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline/50 flex items-center justify-center shrink-0 hover:border-primary-container transition-colors duration-200" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary opacity-0 transition-opacity duration-150">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-start justify-between gap-2">
+<h2 class="task-title font-title-md text-title-md text-on-surface leading-snug">
+              补充深浅双主题资源色表 color.json
+            </h2>
+<span class="w-2 h-2 rounded-full bg-primary-container shrink-0 mt-1.5" title="低优先级"></span>
+</div>
+<div class="flex flex-wrap items-center gap-1.5 mt-2.5">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">
+<span class="material-symbols-outlined text-[13px]">event</span>
+              周五 17:00
+            </span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-sm text-label-sm">
+              #UI
+            </span>
+</div>
+</div>
+</div>
+</article>
+</main>
+<!-- 4. 右下角品牌蓝悬浮「+」按钮 -->
+<button aria-label="新建待办" class="fixed bottom-20 right-4 z-40 w-14 h-14 rounded-full bg-primary-container text-on-primary-container fab-shadow flex items-center justify-center transition-all duration-200 hover:bg-primary active:scale-95" type="button">
+<span class="material-symbols-outlined text-[28px]">add</span>
+</button>
+<!-- 5. 底部 5 Tab 导航栏 (BottomNavBar) -->
+<nav aria-label="主导航" class="fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-2 pt-2 pb-safe bg-surface-container-lowest dark:bg-inverse-surface shadow-sm dark:shadow-none">
+<!-- 今日 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">today</span>
+<span class="font-label-sm text-label-sm mt-0.5">今日</span>
+</a>
+<!-- 待办（当前激活高亮） -->
+<a aria-current="page" class="flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-full px-3 py-1.5 active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<span class="font-label-sm text-label-sm mt-0.5 font-semibold">待办</span>
+</a>
+<!-- 便签 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">sticky_note_2</span>
+<span class="font-label-sm text-label-sm mt-0.5">便签</span>
+</a>
+<!-- 聊天（右上角带红色数字角标 3） -->
+<a class="relative flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200" href="#">
+<div class="relative inline-flex">
+<span class="material-symbols-outlined text-[22px]">chat_bubble</span>
+<span class="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error font-label-sm text-[10px] leading-4 text-center font-semibold">
+          3
+        </span>
+</div>
+<span class="font-label-sm text-label-sm mt-0.5">聊天</span>
+</a>
+<!-- 我的 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-container-low dark:hover:bg-surface-container-high hover:text-on-surface dark:hover:text-inverse-on-surface active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">person</span>
+<span class="font-label-sm text-label-sm mt-0.5">我的</span>
+</a>
+</nav>
+<script>
+    // 任务勾选微交互
+    document.querySelectorAll('.task-checkbox').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const card = btn.closest('.task-card');
+        const title = card.querySelector('.task-title');
+        const icon = btn.querySelector('.material-symbols-outlined');
+        const isChecked = btn.classList.toggle('bg-primary-container');
+
+        if (isChecked) {
+          btn.classList.remove('border-outline/50');
+          btn.classList.add('border-primary-container');
+          icon.classList.remove('opacity-0');
+          title.classList.add('line-through', 'opacity-50');
+        } else {
+          btn.classList.add('border-outline/50');
+          btn.classList.remove('border-primary-container');
+          icon.classList.add('opacity-0');
+          title.classList.remove('line-through', 'opacity-50');
+        }
+      });
+    });
+
+    // 顶部分段切换微交互
+    document.querySelectorAll('.segment-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.segment-btn').forEach((b) => {
+          b.classList.remove('bg-primary-container', 'text-on-primary');
+          b.classList.add('text-on-surface-variant');
+          b.setAttribute('aria-selected', 'false');
+        });
+        btn.classList.add('bg-primary-container', 'text-on-primary');
+        btn.classList.remove('text-on-surface-variant');
+        btn.setAttribute('aria-selected', 'true');
+      });
+    });
+  </script>
+</body></html>

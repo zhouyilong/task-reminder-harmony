@@ -1,0 +1,120 @@
+import {
+  ChatConversationChangeValue, ChatConversationKindValue, ChatMemberRoleValue, ChatMessageTypeValue
+} from './kinds';
+
+export interface ChatContact {
+  id: string;
+  username: string;
+  nickname: string;
+  online: boolean;
+  lastActiveAt: string | null;
+}
+
+export interface ChatMember {
+  userId: string;
+  username: string;
+  nickname: string;
+  role: ChatMemberRoleValue;
+  online: boolean;
+  enabled: boolean;
+}
+
+export interface ChatReplyPreview {
+  id: number;
+  senderId: string | null;
+  senderName: string;
+  content: string;
+  recalled: boolean;
+}
+
+export interface ChatMessage {
+  id: number;
+  conversationId: string;
+  senderId: string | null;
+  senderName: string;
+  msgType: ChatMessageTypeValue;
+  content: string;
+  replyToId: number | null;
+  replyTo: ChatReplyPreview | null;
+  clientMsgId: string | null;
+  createdAt: string;
+  recalledAt: string | null;
+  recalledBy: string | null;
+}
+
+export interface ChatConversationSummary {
+  id: string;
+  kind: ChatConversationKindValue;
+  name: string;
+  ownerId: string | null;
+  peer: ChatContact | null;
+  memberCount: number;
+  lastMessage: ChatMessage | null;
+  lastMessageAt: string | null;
+  unreadCount: number;
+  lastReadMsgId: number;
+  muted: boolean;
+  myRole: ChatMemberRoleValue;
+  createdAt: string;
+}
+
+export interface ChatConversationDetail {
+  conversation: ChatConversationSummary;
+  members: ChatMember[];
+}
+
+export interface ChatMessagePage {
+  messages: ChatMessage[];
+  hasMore: boolean;
+}
+
+export interface OpenDirectChatRequest {
+  peerUserId: string;
+}
+
+export interface CreateGroupChatRequest {
+  name: string;
+  memberIds?: string[];
+}
+
+export interface UpdateChatConversationRequest {
+  name?: string | null;
+  muted?: boolean | null;
+}
+
+export interface AddChatMembersRequest {
+  userIds: string[];
+}
+
+export interface SendChatMessageRequest {
+  content: string;
+  replyToId?: number | null;
+  clientMsgId?: string | null;
+}
+
+export interface MarkChatReadRequest {
+  lastReadMsgId: number;
+}
+
+export interface MarkChatReadResponse {
+  conversationId: string;
+  lastReadMsgId: number;
+  unreadCount: number;
+}
+
+// SSE 按 type 携带不同字段，读取事件时先检查 type 和该事件的必需字段。
+export interface ChatEventPayload {
+  type: string;
+  conversationId?: string;
+  conversationKind?: ChatConversationKindValue;
+  conversationName?: string;
+  muted?: boolean;
+  message?: ChatMessage;
+  messageId?: number;
+  recalledBy?: string;
+  recalledAt?: string;
+  change?: ChatConversationChangeValue;
+  userId?: string;
+  lastReadMsgId?: number;
+  online?: boolean;
+}

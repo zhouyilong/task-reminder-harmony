@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
+<title>轻醒 - 今日</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "surface-container-low": "#f2f3ff",
+            "on-primary-fixed": "#001551",
+            "inverse-on-surface": "#eef0ff",
+            "background": "#faf8ff",
+            "tertiary-container": "#9e5e00",
+            "on-background": "#131b2e",
+            "on-primary-container": "#eeefff",
+            "error": "#ba1a1a",
+            "on-surface": "#131b2e",
+            "on-tertiary-fixed-variant": "#683c00",
+            "on-secondary-fixed": "#002110",
+            "on-secondary-container": "#007242",
+            "surface-container-highest": "#dae2fd",
+            "surface-variant": "#dae2fd",
+            "on-primary": "#ffffff",
+            "outline-variant": "#c4c5d7",
+            "surface-tint": "#1d51dc",
+            "on-surface-variant": "#434655",
+            "on-secondary-fixed-variant": "#00522e",
+            "secondary": "#006d3f",
+            "surface": "#faf8ff",
+            "primary": "#0546d2",
+            "on-error-container": "#93000a",
+            "inverse-primary": "#b7c4ff",
+            "primary-fixed-dim": "#b7c4ff",
+            "surface-bright": "#faf8ff",
+            "on-error": "#ffffff",
+            "on-tertiary-container": "#ffeddf",
+            "on-tertiary-fixed": "#2c1600",
+            "inverse-surface": "#283044",
+            "surface-container": "#eaedff",
+            "error-container": "#ffdad6",
+            "surface-container-lowest": "#ffffff",
+            "outline": "#747686",
+            "on-primary-fixed-variant": "#0039b3",
+            "on-secondary": "#ffffff",
+            "tertiary-fixed": "#ffdcbc",
+            "primary-fixed": "#dce1ff",
+            "secondary-container": "#84f6b1",
+            "secondary-fixed-dim": "#6adc99",
+            "surface-container-high": "#e2e7ff",
+            "tertiary": "#7c4900",
+            "tertiary-fixed-dim": "#ffb86c",
+            "surface-dim": "#d2d9f4",
+            "primary-container": "#3461eb",
+            "secondary-fixed": "#87f9b4",
+            "on-tertiary": "#ffffff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "margin": "1rem",
+            "space-md": "1rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "gutter": "0.75rem",
+            "space-lg": "1.25rem",
+            "space-xl": "1.5rem"
+          },
+          "fontFamily": {
+            "headline-sm": [
+              "Inter"
+            ],
+            "label-lg": [
+              "Inter"
+            ],
+            "label-md": [
+              "Inter"
+            ],
+            "title-md": [
+              "Inter"
+            ],
+            "body-lg": [
+              "Inter"
+            ],
+            "headline-lg": [
+              "Inter"
+            ],
+            "label-sm": [
+              "Inter"
+            ],
+            "headline-md": [
+              "Inter"
+            ],
+            "title-lg": [
+              "Inter"
+            ],
+            "body-sm": [
+              "Inter"
+            ],
+            "body-md": [
+              "Inter"
+            ]
+          },
+          "fontSize": {
+            "headline-sm": [
+              "18px",
+              {
+                "lineHeight": "24px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ],
+            "label-lg": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "500"
+              }
+            ],
+            "label-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "fontWeight": "500"
+              }
+            ],
+            "title-md": [
+              "15px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "500"
+              }
+            ],
+            "body-lg": [
+              "16px",
+              {
+                "lineHeight": "24px",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-lg": [
+              "28px",
+              {
+                "lineHeight": "36px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "700"
+              }
+            ],
+            "label-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0.02em",
+                "fontWeight": "500"
+              }
+            ],
+            "headline-md": [
+              "22px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.015em",
+                "fontWeight": "600"
+              }
+            ],
+            "title-lg": [
+              "16px",
+              {
+                "lineHeight": "22px",
+                "fontWeight": "600"
+              }
+            ],
+            "body-sm": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "400"
+              }
+            ],
+            "body-md": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "400"
+              }
+            ]
+          }
+        },
+      },
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    }
+    .pt-safe {
+      padding-top: max(1rem, env(safe-area-inset-top));
+    }
+    .pb-safe {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface-container-low text-on-surface antialiased selection:bg-primary-fixed selection:text-on-primary-fixed">
+<div class="min-h-screen max-w-md mx-auto bg-surface-container-low relative pb-28">
+<!-- 1. TopAppBar -->
+<header class="sticky top-0 z-40 bg-surface/90 backdrop-blur-md flex justify-between items-center w-full px-4 pt-safe pb-3">
+<div class="flex items-baseline gap-2.5">
+<h1 class="font-headline-lg text-headline-lg text-on-surface tracking-tight">今日</h1>
+<span class="font-body-sm text-body-sm text-on-surface-variant">12月3日 周四</span>
+</div>
+<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 bg-surface-container-lowest px-2.5 py-1 rounded-full border border-outline-variant/40 shadow-sm">
+<span class="relative flex h-2 w-2">
+<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
+<span class="relative inline-flex rounded-full h-2 w-2 bg-secondary"></span>
+</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">云端 · 已同步</span>
+</div>
+<button aria-label="全局搜索" class="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[22px]">search</span>
+</button>
+</div>
+</header>
+<main class="px-margin space-y-space-lg mt-2">
+<!-- 2. 今日概览三联统计卡片 -->
+<section aria-label="今日概览" class="grid grid-cols-3 gap-gutter">
+<!-- 已逾期 -->
+<div class="bg-surface-container-lowest rounded-xl overflow-hidden border border-outline-variant/30 shadow-sm">
+<div class="h-0.5 w-full bg-error"></div>
+<div class="p-3 flex flex-col items-start">
+<span class="font-label-md text-label-md text-on-surface-variant">已逾期</span>
+<span class="font-headline-md text-headline-md text-error mt-1">2</span>
+</div>
+</div>
+<!-- 今日待办 -->
+<div class="bg-surface-container-lowest rounded-xl overflow-hidden border border-outline-variant/30 shadow-sm">
+<div class="h-0.5 w-full bg-primary-container"></div>
+<div class="p-3 flex flex-col items-start">
+<span class="font-label-md text-label-md text-on-surface-variant">今日待办</span>
+<span class="font-headline-md text-headline-md text-primary mt-1">5</span>
+</div>
+</div>
+<!-- 今日循环 -->
+<div class="bg-surface-container-lowest rounded-xl overflow-hidden border border-outline-variant/30 shadow-sm">
+<div class="h-0.5 w-full bg-secondary"></div>
+<div class="p-3 flex flex-col items-start">
+<span class="font-label-md text-label-md text-on-surface-variant">今日循环</span>
+<span class="font-headline-md text-headline-md text-secondary mt-1">3</span>
+</div>
+</div>
+</section>
+<!-- 3. 逾期提醒分区卡片 -->
+<section aria-label="逾期提醒" class="bg-surface-container-lowest rounded-xl border border-error/25 shadow-sm overflow-hidden">
+<div class="bg-error-container/35 px-4 py-2 flex items-center justify-between">
+<div class="flex items-center gap-1.5">
+<span class="material-symbols-outlined text-error text-[18px]">warning</span>
+<h2 class="font-label-lg text-label-lg text-error font-semibold">逾期提醒</h2>
+</div>
+<span class="font-label-sm text-label-sm text-on-error-container">需优先处理</span>
+</div>
+<div class="p-4">
+<div class="flex items-start gap-3 task-item">
+<button aria-label="完成任务" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-error/60 flex items-center justify-center shrink-0 hover:bg-error-container/40 active:scale-90 transition-all" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary hidden">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-2 flex-wrap">
+<h3 class="task-title font-title-md text-title-md text-on-surface">提交 Q4 鸿蒙端技术评审文档</h3>
+<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-error-container text-on-error-container font-label-sm text-label-sm">加急</span>
+</div>
+<div class="flex items-center flex-wrap gap-1.5 mt-2">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container/50 text-error font-label-md text-label-md">
+<span class="material-symbols-outlined text-[13px]">schedule</span>
+                  昨天 18:00 · 已逾期
+                </span>
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container text-primary font-label-md text-label-md">@鸿蒙版</span>
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-md text-label-md">#评审</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- 4. 今日时间线分区 -->
+<section aria-label="今日时间线" class="space-y-3">
+<div class="flex items-center justify-between px-1">
+<h2 class="font-title-lg text-title-lg text-on-surface">今日时间线</h2>
+<span class="font-label-md text-label-md text-on-surface-variant">按时间顺序</span>
+</div>
+<div class="relative pl-5 space-y-3">
+<!-- 左侧时间轴细线 -->
+<div class="absolute left-[7px] top-3 bottom-3 w-[1.5px] bg-outline-variant/50"></div>
+<!-- 上午（已过） -->
+<div class="relative">
+<div class="absolute -left-5 top-4 w-3.5 h-3.5 rounded-full bg-surface-container-low border-2 border-secondary flex items-center justify-center">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary"></div>
+</div>
+<div class="bg-surface-container-lowest/75 rounded-xl p-4 border border-outline-variant/25 shadow-sm">
+<div class="flex items-start gap-3 task-item">
+<button aria-label="已完成" class="task-checkbox is-done mt-0.5 w-5 h-5 rounded-full bg-secondary border-[1.5px] border-secondary flex items-center justify-center shrink-0 active:scale-90 transition-all" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-secondary">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-center justify-between gap-2">
+<h3 class="task-title font-title-md text-title-md text-on-surface-variant line-through opacity-60">10:00 每日站会同步进度</h3>
+<span class="material-symbols-outlined text-secondary text-[16px] shrink-0" title="循环任务">autorenew</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- 蓝色发光横线指示器：现在 14:20 -->
+<div class="relative py-1 flex items-center">
+<div class="absolute -left-5 w-3.5 h-3.5 rounded-full bg-primary-container shadow-md ring-4 ring-primary-fixed"></div>
+<div class="flex items-center w-full gap-2">
+<span class="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary font-label-md text-label-md shadow-sm shrink-0">现在 14:20</span>
+<div class="h-[2px] flex-1 bg-gradient-to-r from-primary-container via-primary-fixed-dim to-transparent rounded-full"></div>
+</div>
+</div>
+<!-- 即将到来 1：15:00 -->
+<div class="relative">
+<div class="absolute -left-5 top-4 w-3.5 h-3.5 rounded-full bg-surface-container-lowest border-2 border-primary-container"></div>
+<div class="bg-surface-container-lowest rounded-xl p-4 border border-outline-variant/30 shadow-sm hover:bg-surface-bright transition-colors">
+<div class="flex items-start gap-3 task-item">
+<button aria-label="完成任务" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline-variant flex items-center justify-center shrink-0 hover:border-primary active:scale-90 transition-all" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary hidden">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<div class="flex items-start justify-between gap-2">
+<div class="flex items-center gap-2">
+<span class="w-2 h-2 rounded-full bg-error shrink-0" title="高优先级"></span>
+<h3 class="task-title font-title-md text-title-md text-on-surface">15:00 接口联调：SSE 实时推送验证</h3>
+</div>
+<span class="px-2.5 py-0.5 rounded-full bg-primary-fixed text-primary font-label-md text-label-md shrink-0">15:00</span>
+</div>
+<div class="flex items-center flex-wrap gap-1.5 mt-2.5">
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container text-primary font-label-md text-label-md">@同步引擎</span>
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-md text-label-md">#后端</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- 即将到来 2：16:30 -->
+<div class="relative">
+<div class="absolute -left-5 top-4 w-3.5 h-3.5 rounded-full bg-surface-container-lowest border-2 border-outline-variant"></div>
+<div class="bg-surface-container-lowest rounded-xl p-4 border border-outline-variant/30 shadow-sm hover:bg-surface-bright transition-colors">
+<div class="flex items-start gap-3 task-item">
+<button aria-label="完成任务" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline-variant flex items-center justify-center shrink-0 hover:border-primary active:scale-90 transition-all" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary hidden">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<h3 class="task-title font-title-md text-title-md text-on-surface">16:30 团队周报汇总提醒</h3>
+<div class="flex items-center flex-wrap gap-1.5 mt-2.5">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-container/45 text-on-secondary-container font-label-md text-label-md">
+<span class="material-symbols-outlined text-[13px]">autorenew</span>
+                      每工作日
+                    </span>
+<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container-low text-on-surface-variant font-label-md text-label-md">#例行</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- 即将到来 3：18:00 -->
+<div class="relative">
+<div class="absolute -left-5 top-4 w-3.5 h-3.5 rounded-full bg-surface-container-lowest border-2 border-outline-variant"></div>
+<div class="bg-surface-container-lowest rounded-xl p-4 border border-outline-variant/30 shadow-sm hover:bg-surface-bright transition-colors">
+<div class="flex items-start gap-3 task-item">
+<button aria-label="完成任务" class="task-checkbox mt-0.5 w-5 h-5 rounded-full border-[1.5px] border-outline-variant flex items-center justify-center shrink-0 hover:border-primary active:scale-90 transition-all" type="button">
+<span class="material-symbols-outlined text-[14px] text-on-primary hidden">check</span>
+</button>
+<div class="flex-1 min-w-0">
+<h3 class="task-title font-title-md text-title-md text-on-surface">18:00 喝水拉伸休息</h3>
+<div class="flex items-center flex-wrap gap-1.5 mt-2.5">
+<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-container/45 text-on-secondary-container font-label-md text-label-md">
+<span class="material-symbols-outlined text-[13px]">autorenew</span>
+                      间隔 90 分钟
+                    </span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- 底部折叠提示条 -->
+<div class="pt-1">
+<button class="w-full py-2.5 px-4 rounded-xl bg-surface-container-lowest/80 border border-outline-variant/25 flex items-center justify-center gap-1 text-on-surface-variant hover:bg-surface-container-lowest active:scale-98 transition-all" id="toggle-completed-btn" type="button">
+<span class="font-label-lg text-label-lg">今日已完成 (3)</span>
+<span class="font-label-lg text-label-lg transition-transform duration-200" id="toggle-completed-icon">›</span>
+</button>
+<div class="hidden mt-2 space-y-2" id="completed-drawer">
+<div class="bg-surface-container-lowest/60 rounded-xl px-4 py-3 border border-outline-variant/20 flex items-center gap-3">
+<span class="material-symbols-outlined text-secondary text-[18px]">check_circle</span>
+<span class="font-body-md text-body-md text-on-surface-variant line-through">09:00 晨间邮件与工单巡检</span>
+</div>
+<div class="bg-surface-container-lowest/60 rounded-xl px-4 py-3 border border-outline-variant/20 flex items-center gap-3">
+<span class="material-symbols-outlined text-secondary text-[18px]">check_circle</span>
+<span class="font-body-md text-body-md text-on-surface-variant line-through">11:30 确认 HarmonyOS NEXT 字体规范</span>
+</div>
+</div>
+</div>
+</section>
+</main>
+<!-- 5. 右下角品牌蓝渐变悬浮圆形按钮（FAB） -->
+<div class="fixed bottom-24 right-4 max-w-md z-40">
+<button aria-label="新建任务" class="w-14 h-14 rounded-full bg-gradient-to-br from-primary-container to-primary text-on-primary shadow-lg flex items-center justify-center hover:shadow-xl active:scale-95 transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[28px]">add</span>
+</button>
+</div>
+<!-- 6. 鸿蒙风格底部 5 Tab 导航栏 -->
+<nav aria-label="主导航" class="fixed bottom-0 left-0 w-full z-50 bg-surface-container-lowest/90 backdrop-blur-md shadow-sm">
+<div class="max-w-md mx-auto flex justify-around items-center px-2 py-2 pb-safe">
+<!-- 今日 (当前激活) -->
+<a class="flex flex-col items-center justify-center bg-primary-fixed dark:bg-primary-container text-primary dark:text-on-primary-container rounded-full px-3 py-1.5 active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]" style="font-variation-settings: 'FILL' 1;">today</span>
+<span class="font-label-sm text-label-sm mt-0.5">今日</span>
+</a>
+<!-- 待办 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low hover:text-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">check_circle</span>
+<span class="font-label-sm text-label-sm mt-0.5">待办</span>
+</a>
+<!-- 便签 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low hover:text-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">sticky_note_2</span>
+<span class="font-label-sm text-label-sm mt-0.5">便签</span>
+</a>
+<!-- 聊天 (右上角带未读红点数字 3) -->
+<a class="relative flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low hover:text-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<div class="relative">
+<span class="material-symbols-outlined text-[22px]">chat_bubble</span>
+<span class="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-error text-on-error font-label-sm text-label-sm flex items-center justify-center">3</span>
+</div>
+<span class="font-label-sm text-label-sm mt-0.5">聊天</span>
+</a>
+<!-- 我的 -->
+<a class="flex flex-col items-center justify-center text-on-surface-variant dark:text-surface-variant px-3 py-1.5 hover:bg-surface-container-low hover:text-on-surface rounded-full active:scale-95 transition-all duration-200" href="#">
+<span class="material-symbols-outlined text-[22px]">person</span>
+<span class="font-label-sm text-label-sm mt-0.5">我的</span>
+</a>
+</div>
+</nav>
+</div>
+<script>
+    document.querySelectorAll('.task-checkbox').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const isDone = btn.classList.toggle('is-done');
+        const icon = btn.querySelector('.material-symbols-outlined');
+        const title = btn.closest('.task-item').querySelector('.task-title');
+
+        if (isDone) {
+          btn.classList.add('bg-primary-container', 'border-primary-container');
+          btn.classList.remove('border-outline-variant', 'border-error/60');
+          icon.classList.remove('hidden');
+          title.classList.add('line-through', 'opacity-60', 'text-on-surface-variant');
+        } else {
+          btn.classList.remove('bg-primary-container', 'border-primary-container', 'bg-secondary', 'border-secondary');
+          btn.classList.add('border-outline-variant');
+          icon.classList.add('hidden');
+          title.classList.remove('line-through', 'opacity-60', 'text-on-surface-variant');
+        }
+      });
+    });
+
+    const toggleBtn = document.getElementById('toggle-completed-btn');
+    const drawer = document.getElementById('completed-drawer');
+    const toggleIcon = document.getElementById('toggle-completed-icon');
+
+    toggleBtn.addEventListener('click', () => {
+      const isHidden = drawer.classList.toggle('hidden');
+      toggleIcon.style.transform = isHidden ? 'rotate(0deg)' : 'rotate(90deg)';
+    });
+  </script>
+</body></html>

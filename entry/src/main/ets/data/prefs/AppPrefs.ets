@@ -1,0 +1,183 @@
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { DEFAULT_SERVER_URL, DEVICE_ID_PREFIX } from '../../common/constants';
+import { normalizeServerUrl } from '../../common/normalize';
+import { generateUuidV4 } from '../../common/time';
+import { isKnownThemeMode, ThemeMode, ThemeModeValue } from '../../models/kinds';
+import { UserInfo } from '../../models/syncModels';
+
+export interface AppPrefsSnapshot {
+  serverUrl: string;
+  deviceId: string;
+  activeUserId: string;
+  activeUsername: string;
+  activeNickname: string;
+  activeRole: string;
+  themeMode: ThemeModeValue;
+  quietEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  chatNotificationEnabled: boolean;
+  chatSoundEnabled: boolean;
+  chatEnabled: boolean;
+}
+
+const DEFAULTS: AppPrefsSnapshot = {
+  serverUrl: DEFAULT_SERVER_URL,
+  deviceId: '',
+  activeUserId: '',
+  activeUsername: '',
+  activeNickname: '',
+  activeRole: '',
+  themeMode: ThemeMode.SYSTEM,
+  quietEnabled: false,
+  quietStart: '22:00',
+  quietEnd: '07:00',
+  chatNotificationEnabled: true,
+  chatSoundEnabled: true,
+  chatEnabled: false
+};
+
+export class AppPrefs {
+  private store: preferences.Preferences | null = null;
+  private snapshot: AppPrefsSnapshot = this.validate(DEFAULTS);
+  private queue: Promise<void> = Promise.resolve();
+
+  init(context: common.Context): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.store !== null) {
+        return;
+      }
+      const options: preferences.Options = { name: 'taskreminder' };
+      const store = await preferences.getPreferences(context, options);
+      const saved = await store.get('snapshot', '');
+      let settings: AppPrefsSnapshot = this.validate(DEFAULTS);
+      if (typeof saved === 'string' && saved.length > 0) {
+        try {
+          const data = JSON.parse(saved) as AppPrefsSnapshot | null;
+          if (data !== null && typeof data === 'object') {
+            settings = this.validate(data);
+          }
+        } catch (error) {
+          // An invalid stored snapshot is replaced with defaults.
+        }
+      }
+      if (settings.deviceId.length === 0) {
+        settings.deviceId = DEVICE_ID_PREFIX + generateUuidV4();
+      }
+      await store.put('snapshot', JSON.stringify(settings));
+      await store.flush();
+      this.store = store;
+      this.snapshot = settings;
+    });
+  }
+
+  getSnapshot(): AppPrefsSnapshot {
+    return this.validate(this.snapshot);
+  }
+
+  setServerUrl(serverUrl: string): Promise<void> {
+    const normalized = normalizeServerUrl(serverUrl);
+    if (normalized === null) {
+      return Promise.reject(new Error('服务器地址无效'));
+    }
+    return this.change((settings: AppPrefsSnapshot) => {
+      if (settings.serverUrl !== normalized) {
+        settings.serverUrl = normalized;
+        settings.chatEnabled = false;
+        settings.activeUserId = '';
+        settings.activeUsername = '';
+        settings.activeNickname = '';
+        settings.activeRole = '';
+      }
+    });
+  }
+
+  setActiveUser(user: UserInfo | null, expectedServerUrl?: string): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      if (expectedServerUrl !== undefined && settings.serverUrl !== expectedServerUrl) {
+        throw new Error('服务器地址已切换');
+      }
+      settings.activeUserId = user?.id ?? '';
+      settings.activeUsername = user?.username ?? '';
+      settings.activeNickname = user?.nickname ?? '';
+      settings.activeRole = user?.role ?? '';
+    });
+  }
+
+  setThemeMode(mode: ThemeModeValue): Promise<void> {
+    if (!isKnownThemeMode(mode)) {
+      return Promise.reject(new Error('主题模式无效'));
+    }
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.themeMode = mode;
+    });
+  }
+
+  setQuietHours(enabled: boolean, start: string, end: string): Promise<void> {
+    if (!this.validClock(start) || !this.validClock(end)) {
+      return Promise.reject(new Error('勿扰时间须为 HH:mm'));
+    }
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.quietEnabled = enabled;
+      settings.quietStart = start;
+      settings.quietEnd = end;
+    });
+  }
+
+  setChatNotification(enabled: boolean, soundEnabled: boolean): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.chatNotificationEnabled = enabled;
+      settings.chatSoundEnabled = soundEnabled;
+    });
+  }
+
+  setChatEnabled(enabled: boolean): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.chatEnabled = enabled;
+    });
+  }
+
+  private validClock(value: string): boolean {
+    return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+  }
+
+  private validate(data: AppPrefsSnapshot): AppPrefsSnapshot {
+    return {
+      serverUrl: typeof data.serverUrl === 'string' ? normalizeServerUrl(data.serverUrl) ?? DEFAULT_SERVER_URL :
+        DEFAULT_SERVER_URL,
+      deviceId: typeof data.deviceId === 'string' && /^harmony-[\da-f-]{36}$/i.test(data.deviceId) ? data.deviceId : '',
+      activeUserId: typeof data.activeUserId === 'string' ? data.activeUserId : '',
+      activeUsername: typeof data.activeUsername === 'string' ? data.activeUsername : '',
+      activeNickname: typeof data.activeNickname === 'string' ? data.activeNickname : '',
+      activeRole: typeof data.activeRole === 'string' ? data.activeRole : '',
+      themeMode: isKnownThemeMode(data.themeMode) ? data.themeMode : ThemeMode.SYSTEM,
+      quietEnabled: data.quietEnabled === true,
+      quietStart: this.validClock(data.quietStart) ? data.quietStart : DEFAULTS.quietStart,
+      quietEnd: this.validClock(data.quietEnd) ? data.quietEnd : DEFAULTS.quietEnd,
+      chatNotificationEnabled: data.chatNotificationEnabled !== false,
+      chatSoundEnabled: data.chatSoundEnabled !== false,
+      chatEnabled: data.chatEnabled === true
+    };
+  }
+
+  private change(mutate: (settings: AppPrefsSnapshot) => void): Promise<void> {
+    return this.enqueue(async () => {
+      const store = this.store;
+      if (store === null) {
+        throw new Error('偏好设置尚未初始化');
+      }
+      const settings = this.getSnapshot();
+      mutate(settings);
+      await store.put('snapshot', JSON.stringify(settings));
+      await store.flush();
+      this.snapshot = settings;
+    });
+  }
+
+  private enqueue(operation: () => Promise<void>): Promise<void> {
+    const result = this.queue.then(operation);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+}

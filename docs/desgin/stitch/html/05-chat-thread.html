@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport"/>
+<title>轻醒 · 鸿蒙端研发组</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-surface-variant": "#434655",
+            "surface-bright": "#faf8ff",
+            "on-primary-fixed-variant": "#0039b3",
+            "on-error": "#ffffff",
+            "on-primary-fixed": "#001551",
+            "secondary-fixed-dim": "#6adc99",
+            "primary-fixed": "#dce1ff",
+            "surface-container-lowest": "#ffffff",
+            "inverse-primary": "#b7c4ff",
+            "outline": "#747686",
+            "surface-container": "#eaedff",
+            "error-container": "#ffdad6",
+            "outline-variant": "#c4c5d7",
+            "secondary-container": "#84f6b1",
+            "on-error-container": "#93000a",
+            "secondary": "#006d3f",
+            "background": "#faf8ff",
+            "on-primary": "#ffffff",
+            "on-tertiary-container": "#ffeddf",
+            "inverse-on-surface": "#eef0ff",
+            "surface-container-highest": "#dae2fd",
+            "on-background": "#131b2e",
+            "surface-variant": "#dae2fd",
+            "surface-tint": "#1d51dc",
+            "tertiary": "#7c4900",
+            "primary": "#0546d2",
+            "tertiary-container": "#9e5e00",
+            "surface": "#faf8ff",
+            "on-tertiary-fixed": "#2c1600",
+            "error": "#ba1a1a",
+            "tertiary-fixed": "#ffdcbc",
+            "on-secondary": "#ffffff",
+            "on-secondary-container": "#007242",
+            "tertiary-fixed-dim": "#ffb86c",
+            "surface-dim": "#d2d9f4",
+            "inverse-surface": "#283044",
+            "on-surface": "#131b2e",
+            "surface-container-high": "#e2e7ff",
+            "on-primary-container": "#eeefff",
+            "secondary-fixed": "#87f9b4",
+            "primary-container": "#3461eb",
+            "on-tertiary-fixed-variant": "#683c00",
+            "on-secondary-fixed": "#002110",
+            "surface-container-low": "#f2f3ff",
+            "primary-fixed-dim": "#b7c4ff",
+            "on-secondary-fixed-variant": "#00522e",
+            "on-tertiary": "#ffffff"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-xs": "0.25rem",
+            "space-md": "1rem",
+            "gutter": "0.75rem",
+            "margin": "1rem",
+            "space-lg": "1.25rem",
+            "space-sm": "0.5rem",
+            "space-xl": "1.5rem"
+          },
+          "fontFamily": {
+            "label-md": ["Inter"],
+            "label-sm": ["Inter"],
+            "body-lg": ["Inter"],
+            "headline-lg": ["Inter"],
+            "body-md": ["Inter"],
+            "label-lg": ["Inter"],
+            "headline-md": ["Inter"],
+            "title-lg": ["Inter"],
+            "title-md": ["Inter"],
+            "body-sm": ["Inter"],
+            "headline-sm": ["Inter"]
+          },
+          "fontSize": {
+            "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+            "label-sm": ["11px", { "lineHeight": "14px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+            "headline-lg": ["28px", { "lineHeight": "36px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "label-lg": ["14px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.015em", "fontWeight": "600" }],
+            "title-lg": ["16px", { "lineHeight": "22px", "fontWeight": "600" }],
+            "title-md": ["15px", { "lineHeight": "20px", "fontWeight": "500" }],
+            "body-sm": ["13px", { "lineHeight": "18px", "fontWeight": "400" }],
+            "headline-sm": ["18px", { "lineHeight": "24px", "letterSpacing": "-0.01em", "fontWeight": "600" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface-container-low text-on-surface flex flex-col h-[884px] w-full max-w-md mx-auto overflow-hidden relative shadow-sm">
+<!-- TopAppBar -->
+<header class="bg-surface-container-lowest z-30 shrink-0 px-4 py-3 flex items-center justify-between shadow-[0_2px_8px_rgba(15,28,56,0.04)]">
+<button aria-label="返回" class="w-9 h-9 -ml-1.5 rounded-full flex items-center justify-center text-on-surface hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+<span class="material-symbols-outlined text-[22px]" data-icon="arrow_back">arrow_back</span>
+</button>
+<div class="flex flex-col items-center justify-center text-center">
+<h1 class="font-title-lg text-title-lg text-on-surface font-bold tracking-tight">鸿蒙端研发组</h1>
+<p class="font-label-sm text-label-sm text-on-surface-variant mt-0.5">6 位成员 · 4 人在线</p>
+</div>
+<div class="flex items-center gap-1 -mr-1.5">
+<button aria-label="免打扰" class="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="notifications_off">notifications_off</span>
+</button>
+<button aria-label="群设置" class="w-9 h-9 rounded-full flex items-center justify-center text-on-surface hover:bg-surface-container-low active:scale-95 transition-all" type="button">
+<span class="material-symbols-outlined text-[22px]" data-icon="more_horiz">more_horiz</span>
+</button>
+</div>
+</header>
+<!-- Chat Message Stream -->
+<main class="flex-1 overflow-y-auto no-scrollbar px-4 py-4 space-y-5 bg-surface-container-low" id="chat-stream">
+<!-- Time Separator -->
+<div class="flex justify-center">
+<span class="font-label-sm text-label-sm text-on-surface-variant bg-surface-container-lowest/70 px-3 py-1 rounded-full">今天 14:05</span>
+</div>
+<!-- System Message Pill -->
+<div class="flex justify-center">
+<span class="font-label-md text-label-md text-on-surface-variant bg-surface-container-high/60 px-3.5 py-1 rounded-full">林晨 加入了群聊</span>
+</div>
+<!-- Left Message: 周远 -->
+<div class="flex items-start gap-2.5 max-w-[88%]">
+<img alt="周远" class="w-9 h-9 rounded-full object-cover shrink-0 mt-0.5 shadow-sm" data-alt="Portrait of a young Chinese male software engineer in his late twenties, wearing minimalist eyeglasses and a clean light gray crewneck sweater, soft studio lighting, bright white background, modern minimalist productivity app avatar style with subtle cool blue tones" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDPgUkA-c7HaASrgSjk-8oPdn0-JyfqyuuMyRxFP2Yvr1GZ44hZbeG7eW78l6k30ww-Nxlmm0UUzW-iapsxwm1LUDkynnEd9yeV2PvRCyW9PxaboH5FkRjK72S5KHvKCGA2rvSEkGA5mJYo22f-ClxAChO-WdCjAAa0QCCftwoR1FsXnn3BMxxDaswWPbjwr549F4ojaXMUnQVn8u0kWZ1OiivPXLzPhvZKL0iYnWbthgxOxfJC2TWLv-Y3dHQv0C4"/>
+<div class="flex flex-col items-start">
+<span class="font-label-md text-label-md text-on-surface-variant mb-1 ml-1">周远</span>
+<div class="bg-surface-container-lowest text-on-surface rounded-xl rounded-tl-sm px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,28,56,0.04)] border border-outline-variant/30">
+<p class="font-body-md text-body-md leading-relaxed">桌面端同步协议 SCHEMA_VERSION 保持 3.0.0，鸿蒙端更新 tasks 表时注意不要覆盖桌面便签坐标列</p>
+</div>
+<span class="font-label-sm text-label-sm text-outline mt-1 ml-1">14:06</span>
+</div>
+</div>
+<!-- Right Message: 本人 -->
+<div class="flex flex-col items-end ml-auto max-w-[84%]">
+<div class="bg-primary-container text-on-primary-container rounded-xl rounded-tr-sm px-3.5 py-2.5 shadow-[0_2px_8px_rgba(52,97,235,0.16)]">
+<p class="font-body-md text-body-md leading-relaxed">收到，我们本地 RDB 更新统一走字段级 UPDATE，并给 deviceId 加上 harmony- 前缀</p>
+</div>
+<span class="font-label-sm text-label-sm text-outline mt-1 mr-1">14:08 · 已读</span>
+</div>
+<!-- Left Message: 陈默 (with Floating Context Action Bar above) -->
+<div class="relative pt-16">
+<!-- Floating Long-Press Quick Action Bar -->
+<div class="absolute top-0 left-11 z-20 bg-surface-container-lowest rounded-xl shadow-[0_8px_24px_rgba(15,28,56,0.12)] border border-outline-variant/40 px-2 py-1.5 flex items-center gap-1" id="context-menu">
+<button class="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg hover:bg-primary-fixed/40 active:scale-95 transition-all text-primary-container" onclick="convertToTodo()" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="add_task">add_task</span>
+<span class="font-label-sm text-label-sm font-semibold mt-0.5">转为待办</span>
+</button>
+<div class="w-px h-7 bg-outline-variant/40"></div>
+<button class="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg hover:bg-surface-container-low active:scale-95 transition-all text-on-surface" onclick="showQuoteBar()" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="format_quote">format_quote</span>
+<span class="font-label-sm text-label-sm mt-0.5">引用</span>
+</button>
+<button class="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg hover:bg-surface-container-low active:scale-95 transition-all text-on-surface" onclick="copyMessage()" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="content_copy">content_copy</span>
+<span class="font-label-sm text-label-sm mt-0.5">复制</span>
+</button>
+<button class="flex flex-col items-center justify-center px-3 py-1.5 rounded-lg text-outline opacity-45 cursor-not-allowed" disabled="" title="仅对本人 120 秒内消息可用" type="button">
+<span class="material-symbols-outlined text-[20px]" data-icon="undo">undo</span>
+<span class="font-label-sm text-label-sm mt-0.5">撤回</span>
+</button>
+</div>
+<div class="flex items-start gap-2.5 max-w-[90%]">
+<img alt="陈默" class="w-9 h-9 rounded-full object-cover shrink-0 mt-0.5 shadow-sm" data-alt="Portrait of a young Chinese female product designer in her mid twenties, warm natural smile, wearing a crisp white minimalist shirt, soft daylight, clean light-mode background with subtle cool blue-gray aesthetic" src="https://lh3.googleusercontent.com/aida-public/AB6AXuAdiWtFfG0KtfkRpOamA0CiFiaLn8DsbXkbc--2UC4eKnuhthEo9X5TlfSlMEPUaQfV6MVcXsd_nwwbI7MxjEtCeYXxdXpx112Ru55sa_r7kXBYRUr8BfvSYUyj0zlEUw_v1R1rgQxAOnSico6p5c1g4eo2pydx1XWs8KgmMNQXGSbmWmXcluWZMQljB7a7SMhayDYRi-WqEWSuzykvlnMvkWoRfbBCe5aCc1fsVl90j1dOiLrg-jYKF56STvcsl_Q"/>
+<div class="flex flex-col items-start">
+<span class="font-label-md text-label-md text-on-surface-variant mb-1 ml-1">陈默</span>
+<div class="bg-surface-container-lowest text-on-surface rounded-xl rounded-tl-sm px-3.5 py-2.5 shadow-[0_2px_8px_rgba(15,28,56,0.04)] border border-primary-container/30 ring-2 ring-primary-fixed/60">
+<!-- Quote Preview inside Bubble -->
+<div class="flex items-stretch gap-2 bg-surface-container-low rounded-lg px-2.5 py-1.5 mb-2">
+<div class="w-0.5 bg-outline-variant rounded-full shrink-0"></div>
+<p class="font-label-md text-label-md text-on-surface-variant line-clamp-1">回复 我：deviceId 加上 harmony- 前缀</p>
+</div>
+<p class="font-body-md text-body-md leading-relaxed">
+              记得在今天下午 17:00 前把初版设计文档提交评审，规范链接 <a class="text-primary underline decoration-primary/40 underline-offset-2 font-medium" href="javascript:void(0)">https://developer.huawei.com/...</a>
+</p>
+</div>
+<span class="font-label-sm text-label-sm text-outline mt-1 ml-1">14:10</span>
+</div>
+</div>
+</div>
+</main>
+<!-- Toast Feedback -->
+<div class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-28 left-1/2 -translate-x-1/2 z-40 bg-on-surface text-surface-container-lowest px-4 py-2 rounded-full shadow-lg flex items-center gap-2 whitespace-nowrap" id="toast">
+<span class="material-symbols-outlined text-[18px] text-secondary-fixed" data-icon="check_circle">check_circle</span>
+<span class="font-label-md text-label-md" id="toast-text">已转为待办：提交初版设计文档评审</span>
+</div>
+<!-- Bottom Input Bar -->
+<footer class="bg-surface-container-lowest z-30 shrink-0 shadow-[0_-2px_10px_rgba(15,28,56,0.04)] pb-[env(safe-area-inset-bottom,12px)]">
+<!-- Quote Reply Preview Bar -->
+<div class="bg-surface-container-low px-4 py-2 flex items-center justify-between gap-3" id="quote-bar">
+<div class="flex items-center gap-2.5 min-w-0">
+<div class="w-1 h-4 bg-primary-container rounded-full shrink-0"></div>
+<p class="font-label-md text-label-md text-on-surface-variant truncate">正在回复 陈默：记得在今天下午 17:00 前把初版设计文档…</p>
+</div>
+<button aria-label="关闭引用" class="w-6 h-6 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-high active:scale-95 transition-all shrink-0" onclick="hideQuoteBar()" type="button">
+<span class="material-symbols-outlined text-[16px]" data-icon="close">close</span>
+</button>
+</div>
+<!-- Input Area -->
+<div class="px-4 py-2.5 flex items-end gap-2.5">
+<div class="flex-1 bg-surface-container-low rounded-full px-4 py-2 flex items-center border border-outline-variant/40 focus-within:border-primary-container transition-colors">
+<textarea class="w-full bg-transparent border-0 p-0 focus:ring-0 font-body-md text-body-md text-on-surface placeholder:text-outline resize-none max-h-24 leading-5" id="message-input" placeholder="输入消息…" rows="1"></textarea>
+</div>
+<button aria-label="发送" class="w-10 h-10 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center shrink-0 shadow-sm hover:bg-primary active:scale-95 transition-all" onclick="sendMessage()" type="button">
+<span class="material-symbols-outlined text-[20px] translate-x-0.5" data-icon="send">send</span>
+</button>
+</div>
+</footer>
+<script>
+    const toast = document.getElementById('toast');
+    const toastText = document.getElementById('toast-text');
+    const quoteBar = document.getElementById('quote-bar');
+    const chatStream = document.getElementById('chat-stream');
+    const messageInput = document.getElementById('message-input');
+    let toastTimer;
+
+    function showToast(msg) {
+      toastText.textContent = msg;
+      toast.classList.remove('opacity-0', 'translate-y-2');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-2');
+      }, 2400);
+    }
+
+    function convertToTodo() {
+      showToast('已转为待办：提交初版设计文档评审');
+    }
+
+    function copyMessage() {
+      showToast('已复制消息内容');
+    }
+
+    function hideQuoteBar() {
+      quoteBar.classList.add('hidden');
+    }
+
+    function showQuoteBar() {
+      quoteBar.classList.remove('hidden');
+      messageInput.focus();
+    }
+
+    function sendMessage() {
+      const text = messageInput.value.trim();
+      if (!text) return;
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'flex flex-col items-end ml-auto max-w-[84%]';
+      wrapper.innerHTML = `
+        <div class="bg-primary-container text-on-primary-container rounded-xl rounded-tr-sm px-3.5 py-2.5 shadow-[0_2px_8px_rgba(52,97,235,0.16)]">
+          <p class="font-body-md text-body-md leading-relaxed"></p>
+        </div>
+        <span class="font-label-sm text-label-sm text-outline mt-1 mr-1">刚刚 · 已发送</span>
+      `;
+      wrapper.querySelector('p').textContent = text;
+      chatStream.appendChild(wrapper);
+      messageInput.value = '';
+      hideQuoteBar();
+      chatStream.scrollTop = chatStream.scrollHeight;
+    }
+  </script>
+</body></html>

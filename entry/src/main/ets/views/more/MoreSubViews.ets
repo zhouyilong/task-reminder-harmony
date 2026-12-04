@@ -1,0 +1,818 @@
+import { formatRelativeBusinessTime } from '../../common/time';
+import { TaskItemCard } from '../../components/TaskItemCard';
+import { ChatContact, ChatConversationSummary } from '../../models/chatModels';
+import { ReminderAction, TaskStatus } from '../../models/kinds';
+import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
+import { AppStore, RouteParamId } from '../../stores/AppStore';
+
+@ComponentV2
+export struct GlobalSearchView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+  @Local query: string = '';
+
+  private getMatchedTasks(): SyncTaskRow[] {
+    const terms = this.query.trim().toLowerCase().split(/\s+/).filter((s: string): boolean => s.length > 0);
+    if (terms.length === 0) {
+      return [];
+    }
+    const result: SyncTaskRow[] = [];
+    for (let i = 0; i < this.store.tasks.length; i++) {
+      const t = this.store.tasks[i];
+      const hay = `${t.description} ${t.stickyContent} #${t.tags} @${t.project}`.toLowerCase();
+      let ok = true;
+      for (let j = 0; j < terms.length; j++) {
+        if (!hay.includes(terms[j])) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        result.push(t);
+      }
+    }
+    return result;
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row({ space: 10 }) {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => {
+              this.navPathStack.pop();
+            })
+
+          TextInput({ placeholder: '搜索待办、便签、#标签 或 @项目', text: this.query })
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .backgroundColor($r('app.color.bg_input'))
+            .borderRadius(999)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .padding({ left: 14, right: 14 })
+            .onChange((val: string) => {
+              this.query = val;
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        if (this.query.trim().length === 0) {
+          Column({ space: 6 }) {
+            Text('输入关键字进行全局搜索')
+              .fontSize(14)
+              .fontColor($r('app.color.text_muted'))
+            Text('支持多词“且”查询，例如：@鸿蒙版 #评审')
+              .fontSize(12)
+              .fontColor($r('app.color.text_faint'))
+          }
+          .width('100%')
+          .padding({ top: 60 })
+          .alignItems(HorizontalAlign.Center)
+        } else if (this.getMatchedTasks().length === 0) {
+          Text('未找到匹配内容')
+            .fontSize(14)
+            .fontColor($r('app.color.text_muted'))
+            .margin({ top: 60 })
+        } else {
+          List({ space: 10 }) {
+            ForEach(this.getMatchedTasks(), (task: SyncTaskRow) => {
+              ListItem() {
+                TaskItemCard({
+                  task: task,
+                  onToggleComplete: (t: SyncTaskRow) => {
+                    this.store.toggleTaskComplete(t).catch(() => {});
+                  },
+                  onOpenDetail: (t: SyncTaskRow) => {
+                    const param: RouteParamId = { id: t.id };
+                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                  }
+                })
+              }
+            }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}`)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomAvoidVp + 16 })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct CompletedView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+
+  private getCompletedTasks(): SyncTaskRow[] {
+    return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status === TaskStatus.COMPLETED);
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text(`已办归档 (${this.getCompletedTasks().length})`)
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          Text('    ')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        if (this.getCompletedTasks().length === 0) {
+          Text('暂无已完成待办')
+            .fontSize(14)
+            .fontColor($r('app.color.text_muted'))
+            .margin({ top: 64 })
+        } else {
+          List({ space: 10 }) {
+            ForEach(this.getCompletedTasks(), (task: SyncTaskRow) => {
+              ListItem() {
+                TaskItemCard({
+                  task: task,
+                  onToggleComplete: (t: SyncTaskRow) => {
+                    this.store.toggleTaskComplete(t).catch(() => {});
+                  },
+                  onOpenDetail: (t: SyncTaskRow) => {
+                    const param: RouteParamId = { id: t.id };
+                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                  }
+                })
+              }
+            }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}`)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomAvoidVp + 16 })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct RecordsView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+
+  private actionLabel(action: string): string {
+    if (action === ReminderAction.COMPLETED) {
+      return '已完成';
+    }
+    if (action === ReminderAction.DISMISSED) {
+      return '已忽略';
+    }
+    if (action === ReminderAction.SNOOZED) {
+      return '已推迟';
+    }
+    if (action === ReminderAction.PENDING) {
+      return '待处理';
+    }
+    return action;
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text(`提醒记录 (${this.store.records.length})`)
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          Text('    ')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        if (this.store.records.length === 0) {
+          Text('暂无提醒触发记录')
+            .fontSize(14)
+            .fontColor($r('app.color.text_muted'))
+            .margin({ top: 64 })
+        } else {
+          List({ space: 10 }) {
+            ForEach(this.store.records, (rec: SyncReminderRecordRow) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Column({ space: 4 }) {
+                    Text(rec.description.length > 0 ? rec.description : '提醒记录')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_title'))
+                    Text(formatRelativeBusinessTime(rec.triggerTime))
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.actionLabel(rec.action))
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_text'))
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(999)
+
+                  Text('删')
+                    .fontSize(12)
+                    .fontColor($r('app.color.semantic_danger_text'))
+                    .padding(6)
+                    .onClick(() => {
+                      this.store.deleteRecord(rec.id).catch(() => {});
+                    })
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor($r('app.color.bg_surface'))
+                .borderRadius(14)
+                .border({ width: 1, color: $r('app.color.border_subtle') })
+              }
+            }, (rec: SyncReminderRecordRow) => `${rec.id}:${rec.updatedAt ?? ''}`)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomAvoidVp + 16 })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct StatsView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+
+  private countTasksByStatus(status: string): number {
+    return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status === status).length;
+  }
+
+  private countRecordsByAction(action: string): number {
+    return this.store.records.filter((r: SyncReminderRecordRow): boolean => r.action === action).length;
+  }
+
+  @Builder
+  private buildMetricBox(label: string, value: number, colorRes: Resource) {
+    Column({ space: 6 }) {
+      Text(label)
+        .fontSize(12)
+        .fontColor($r('app.color.text_muted'))
+      Text(`${value}`)
+        .fontSize(26)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(colorRes)
+    }
+    .layoutWeight(1)
+    .padding(16)
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(16)
+    .border({ width: 1, color: $r('app.color.border_subtle') })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text('数据统计')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          Text('    ')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            Row({ space: 12 }) {
+              this.buildMetricBox('待办中', this.countTasksByStatus(TaskStatus.PENDING), $r('app.color.brand_primary'));
+              this.buildMetricBox('已完成', this.countTasksByStatus(TaskStatus.COMPLETED), $r('app.color.semantic_success'));
+            }
+            .width('100%')
+
+            Row({ space: 12 }) {
+              this.buildMetricBox('循环规则', this.store.recurrings.length, $r('app.color.semantic_violet'));
+              this.buildMetricBox('历史提醒', this.store.records.length, $r('app.color.semantic_warning'));
+            }
+            .width('100%')
+
+            Column({ space: 12 }) {
+              Text('提醒处理结果分布')
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.text_title'))
+                .width('100%')
+
+              Row() {
+                Text('按时完成').fontSize(13).fontColor($r('app.color.text_muted'))
+                Blank()
+                Text(`${this.countRecordsByAction(ReminderAction.COMPLETED)}`)
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.semantic_success'))
+              }.width('100%')
+
+              Row() {
+                Text('稍后推迟').fontSize(13).fontColor($r('app.color.text_muted'))
+                Blank()
+                Text(`${this.countRecordsByAction(ReminderAction.SNOOZED)}`)
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.semantic_warning'))
+              }.width('100%')
+
+              Row() {
+                Text('直接忽略').fontSize(13).fontColor($r('app.color.text_muted'))
+                Blank()
+                Text(`${this.countRecordsByAction(ReminderAction.DISMISSED)}`)
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor($r('app.color.brand_primary'))
+              }.width('100%')
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(16)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: this.store.bottomAvoidVp + 24 })
+        }
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct TrashView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text('回收站')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          Text('    ')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        if (this.store.deletedTasks.length === 0 && this.store.deletedRecurrings.length === 0) {
+          Column({ space: 6 }) {
+            Text('回收站为空')
+              .fontSize(15)
+              .fontColor($r('app.color.text_muted'))
+            Text('云端同步模式下已删除条目保留 60 天')
+              .fontSize(12)
+              .fontColor($r('app.color.text_faint'))
+          }
+          .width('100%')
+          .padding({ top: 64 })
+          .alignItems(HorizontalAlign.Center)
+        } else {
+          List({ space: 10 }) {
+            ForEach(this.store.deletedTasks, (task: SyncTaskRow) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Column({ space: 4 }) {
+                    Text(task.description.length > 0 ? task.description : '已删除待办')
+                      .fontSize(15)
+                      .fontColor($r('app.color.text_title'))
+                    Text(`删除于 ${formatRelativeBusinessTime(task.deletedAt)}`)
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_faint'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Button('恢复')
+                    .type(ButtonType.Capsule)
+                    .height(28)
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_text'))
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .onClick(() => {
+                      this.store.restoreTask(task.id).catch(() => {});
+                    })
+
+                  Button('彻底删除')
+                    .type(ButtonType.Capsule)
+                    .height(28)
+                    .fontSize(12)
+                    .fontColor($r('app.color.semantic_danger_text'))
+                    .backgroundColor($r('app.color.semantic_danger_soft'))
+                    .onClick(() => {
+                      this.store.permanentlyDeleteTask(task.id).catch(() => {});
+                    })
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor($r('app.color.bg_surface'))
+                .borderRadius(14)
+                .border({ width: 1, color: $r('app.color.border_subtle') })
+              }
+            }, (task: SyncTaskRow) => `${task.id}:${task.deletedAt ?? ''}`)
+
+            ForEach(this.store.deletedRecurrings, (rec: SyncRecurringTaskRow) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Column({ space: 4 }) {
+                    Text(`[循环] ${rec.description}`)
+                      .fontSize(15)
+                      .fontColor($r('app.color.text_title'))
+                    Text(`删除于 ${formatRelativeBusinessTime(rec.deletedAt)}`)
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_faint'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Button('恢复')
+                    .type(ButtonType.Capsule)
+                    .height(28)
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_text'))
+                    .backgroundColor($r('app.color.brand_soft'))
+                    .onClick(() => {
+                      this.store.restoreRecurring(rec.id).catch(() => {});
+                    })
+
+                  Button('彻底删除')
+                    .type(ButtonType.Capsule)
+                    .height(28)
+                    .fontSize(12)
+                    .fontColor($r('app.color.semantic_danger_text'))
+                    .backgroundColor($r('app.color.semantic_danger_soft'))
+                    .onClick(() => {
+                      this.store.permanentlyDeleteRecurring(rec.id).catch(() => {});
+                    })
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor($r('app.color.bg_surface'))
+                .borderRadius(14)
+                .border({ width: 1, color: $r('app.color.border_subtle') })
+              }
+            }, (rec: SyncRecurringTaskRow) => `${rec.id}:${rec.deletedAt ?? ''}`)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomAvoidVp + 16 })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct ChatContactsView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Param mode: string = 'direct';
+  @Local store: AppStore = AppStore.obtain();
+  @Local contacts: ChatContact[] = [];
+  @Local groupName: string = '';
+  @Local selectedIds: string[] = [];
+
+  aboutToAppear(): void {
+    this.store.listChatContacts().then((list: ChatContact[]) => {
+      this.contacts = list.filter((c: ChatContact): boolean => c.id !== this.store.userId);
+    }).catch(() => {
+      this.store.showToast('获取通讯录失败');
+    });
+  }
+
+  private toggleSelect(userId: string): void {
+    if (this.selectedIds.includes(userId)) {
+      this.selectedIds = this.selectedIds.filter((id: string): boolean => id !== userId);
+    } else {
+      const next = this.selectedIds.slice();
+      next.push(userId);
+      this.selectedIds = next;
+    }
+  }
+
+  private async handleCreateGroup(): Promise<void> {
+    if (this.groupName.trim().length === 0) {
+      this.store.showToast('请输入群名称');
+      return;
+    }
+    try {
+      const summary = await this.store.createGroupChat(this.groupName.trim(), this.selectedIds);
+      this.navPathStack.pop();
+      const param: RouteParamId = { id: summary.id };
+      this.navPathStack.pushPathByName('ChatThreadPage', param);
+    } catch (error) {
+      this.store.showToast((error as Error).message || '建群失败');
+    }
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text(this.mode === 'group' ? '新建群聊' : '团队通讯录')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          if (this.mode === 'group') {
+            Text('创建')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => {
+                this.handleCreateGroup().catch(() => {});
+              })
+          } else {
+            Text('    ')
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        if (this.mode === 'group') {
+          TextInput({ placeholder: '输入群聊名称（最多 40 字）', text: this.groupName })
+            .height(44)
+            .fontSize(14)
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(12)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .margin({ left: 16, right: 16, top: 12 })
+            .padding({ left: 14, right: 14 })
+            .onChange((val: string) => {
+              this.groupName = val;
+            })
+        }
+
+        List({ space: 8 }) {
+          ForEach(this.contacts, (contact: ChatContact) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    Circle()
+                      .width(40)
+                      .height(40)
+                      .fill($r('app.color.brand_soft'))
+                    Text(contact.nickname.slice(0, 1))
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor($r('app.color.brand_text'))
+                  }
+                  Circle()
+                    .width(9)
+                    .height(9)
+                    .fill(contact.online ? $r('app.color.semantic_success') : $r('app.color.text_faint'))
+                    .stroke($r('app.color.bg_surface'))
+                    .strokeWidth(1.5)
+                }
+
+                Column({ space: 2 }) {
+                  Text(contact.nickname)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_title'))
+                  Text(`@${contact.username}`)
+                    .fontSize(12)
+                    .fontColor($r('app.color.text_muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.mode === 'group') {
+                  Text(this.selectedIds.includes(contact.id) ? '已选 ✓' : '选择')
+                    .fontSize(12)
+                    .fontColor(this.selectedIds.includes(contact.id)
+                      ? $r('app.color.text_on_brand')
+                      : $r('app.color.brand_text'))
+                    .backgroundColor(this.selectedIds.includes(contact.id)
+                      ? $r('app.color.brand_primary')
+                      : $r('app.color.brand_soft'))
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .borderRadius(999)
+                } else {
+                  Text('发消息 ›')
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_primary'))
+                }
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(14)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onClick(() => {
+                if (this.mode === 'group') {
+                  this.toggleSelect(contact.id);
+                } else {
+                  this.store.openDirectChat(contact.id).then((summary: ChatConversationSummary) => {
+                    this.navPathStack.pop();
+                    const param: RouteParamId = { id: summary.id };
+                    this.navPathStack.pushPathByName('ChatThreadPage', param);
+                  }).catch(() => {
+                    this.store.showToast('打开私聊失败');
+                  });
+                }
+              })
+            }
+          }, (c: ChatContact) => `${c.id}:${c.online}`)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomAvoidVp + 16 })
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}
+
+@ComponentV2
+export struct SettingsPasswordView {
+  @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
+  @Local store: AppStore = AppStore.obtain();
+  @Local currentPassword: string = '';
+  @Local newPassword: string = '';
+  @Local confirmPassword: string = '';
+  @Local submitting: boolean = false;
+  @Local errorText: string = '';
+
+  private async handleSave(): Promise<void> {
+    if (this.currentPassword.length === 0 || this.newPassword.length < 6) {
+      this.errorText = '请输入当前密码，且新密码不少于 6 位';
+      return;
+    }
+    if (this.newPassword !== this.confirmPassword) {
+      this.errorText = '两次输入的新密码不一致';
+      return;
+    }
+    this.submitting = true;
+    this.errorText = '';
+    try {
+      await this.store.changePassword(this.currentPassword, this.newPassword);
+      this.navPathStack.pop();
+    } catch (error) {
+      this.errorText = (error as Error).message || '修改失败';
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Row() {
+          Text('‹ 返回')
+            .fontSize(15)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => this.navPathStack.pop())
+          Text('修改登录密码')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+          Text('    ')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
+        .backgroundColor($r('app.color.bg_base'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        Column() {
+          Column({ space: 12 }) {
+            TextInput({ placeholder: '当前密码', text: this.currentPassword })
+              .type(InputType.Password)
+              .height(46)
+              .backgroundColor($r('app.color.bg_input'))
+              .borderRadius(12)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onChange((v: string) => {
+                this.currentPassword = v;
+              })
+
+            TextInput({ placeholder: '新密码（不少于 6 位）', text: this.newPassword })
+              .type(InputType.Password)
+              .height(46)
+              .backgroundColor($r('app.color.bg_input'))
+              .borderRadius(12)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onChange((v: string) => {
+                this.newPassword = v;
+              })
+
+            TextInput({ placeholder: '再次输入新密码', text: this.confirmPassword })
+              .type(InputType.Password)
+              .height(46)
+              .backgroundColor($r('app.color.bg_input'))
+              .borderRadius(12)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onChange((v: string) => {
+                this.confirmPassword = v;
+              })
+
+            if (this.errorText.length > 0) {
+              Text(this.errorText)
+                .fontSize(12)
+                .fontColor($r('app.color.semantic_danger_text'))
+                .width('100%')
+            }
+
+            Button(this.submitting ? '保存中…' : '保存新密码')
+              .type(ButtonType.Capsule)
+              .width('100%')
+              .height(46)
+              .fontSize(15)
+              .fontColor($r('app.color.text_on_brand'))
+              .backgroundColor($r('app.color.brand_primary'))
+              .enabled(!this.submitting)
+              .onClick(() => {
+                this.handleSave().catch(() => {});
+              })
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundColor($r('app.color.bg_surface'))
+          .borderRadius(16)
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 16 })
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+    }
+    .hideTitleBar(true)
+  }
+}

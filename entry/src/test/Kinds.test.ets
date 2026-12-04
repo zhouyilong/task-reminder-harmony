@@ -1,0 +1,83 @@
+import { describe, expect, it } from '@ohos/hypium';
+import { maskSecret } from '../main/ets/common/logger';
+import { ChatEventPayload } from '../main/ets/models/chatModels';
+import {
+  ChatConversationChange, ChatConversationKind, ChatMemberRole, ChatMessageType, isKnownChatConversationChange,
+  isKnownChatConversationKind, isKnownChatMemberRole, isKnownChatMessageType, isKnownReminderAction,
+  isKnownReminderKind, isKnownRepeatMode, isKnownSyncStatusCode, isKnownTaskStatus, isKnownTaskType, isKnownThemeMode,
+  parseChatConversationChange, parseChatConversationKind, parseChatMemberRole, parseChatMessageType,
+  parseReminderAction, parseReminderKind, parseRepeatMode, parseSyncStatusCode, parseTaskStatus, parseTaskType,
+  parseThemeMode, ReminderAction, ReminderKind, RepeatMode, SyncStatusCode, TaskStatus, TaskType, ThemeMode
+} from '../main/ets/models/kinds';
+import { cloneRecurringRow, cloneTaskRow, createDefaultRecurringRow, createDefaultTaskRow,
+  SyncRecurringTaskRow, SyncTaskRow } from '../main/ets/models/syncModels';
+
+export default function kindsTest(): void {
+  describe('Kinds', () => {
+    it('recognizesTheCanonicalProtocolValues', 0, () => {
+      expect(isKnownTaskStatus(TaskStatus.COMPLETED)).assertTrue();
+      expect(isKnownTaskType(TaskType.RECURRING)).assertTrue();
+      expect(isKnownReminderKind(ReminderKind.TASK)).assertTrue();
+      expect(isKnownReminderAction(ReminderAction.SNOOZED)).assertTrue();
+      expect(isKnownRepeatMode(RepeatMode.CRON)).assertTrue();
+      expect(isKnownChatConversationKind(ChatConversationKind.CHANNEL)).assertTrue();
+      expect(isKnownChatMessageType(ChatMessageType.TEXT)).assertTrue();
+      expect(isKnownChatMemberRole(ChatMemberRole.OWNER)).assertTrue();
+      expect(isKnownChatConversationChange(ChatConversationChange.PREFERENCES)).assertTrue();
+      expect(isKnownSyncStatusCode(SyncStatusCode.AUTH_REQUIRED)).assertTrue();
+      expect(isKnownThemeMode(ThemeMode.SYSTEM)).assertTrue();
+    });
+
+    it('preservesFutureValuesAndLegacyRepeatAliases', 0, () => {
+      expect(isKnownTaskStatus(parseTaskStatus('completed'))).assertFalse();
+      expect(parseTaskType('MULTI_STEP')).assertEqual('MULTI_STEP');
+      expect(parseReminderKind('EXTERNAL')).assertEqual('EXTERNAL');
+      expect(parseReminderAction('MUTED')).assertEqual('MUTED');
+      expect(parseRepeatMode('  biWeekly  ')).assertEqual('  biWeekly  ');
+      expect(parseRepeatMode('  interval-range  ')).assertEqual(RepeatMode.INTERVAL_RANGE);
+      expect(parseRepeatMode(' workday ')).assertEqual(RepeatMode.WORKDAY);
+      expect(parseChatConversationKind('broadcast')).assertEqual('broadcast');
+      expect(parseChatMessageType('image')).assertEqual('image');
+      expect(parseChatMemberRole('moderator')).assertEqual('moderator');
+      expect(parseChatConversationChange('pinned')).assertEqual('pinned');
+      expect(parseSyncStatusCode('degraded')).assertEqual('degraded');
+      expect(parseThemeMode('system_high_contrast')).assertEqual('system_high_contrast');
+    });
+
+    it('keepsFutureValuesAndDesktopFieldsDuringJsonRoundTrip', 0, () => {
+      const task = createDefaultTaskRow('task');
+      task.status = 'ARCHIVED';
+      task.stickyPosX = 513.5;
+      task.stickyIsOpen = true;
+      task.stickyColor = 'teal';
+      const taskJson = JSON.stringify(task);
+      const copiedTask = cloneTaskRow(JSON.parse(taskJson) as SyncTaskRow);
+      expect(copiedTask.status).assertEqual('ARCHIVED');
+      expect(copiedTask.stickyPosX).assertEqual(513.5);
+      expect(copiedTask.stickyIsOpen).assertTrue();
+      expect(copiedTask.stickyColor).assertEqual('teal');
+      expect(JSON.stringify(copiedTask)).assertEqual(taskJson);
+
+      const row = createDefaultRecurringRow('future');
+      row.repeatMode = 'BIWEEKLY';
+      row.tempReplaces = row.nextTrigger;
+      const rowJson = JSON.stringify(row);
+      const copiedRow = cloneRecurringRow(JSON.parse(rowJson) as SyncRecurringTaskRow);
+      expect(isKnownRepeatMode(copiedRow.repeatMode)).assertFalse();
+      expect(JSON.stringify(copiedRow)).assertEqual(rowJson);
+    });
+
+    it('usesTheChatEventWireKeysAndMasksCredentials', 0, () => {
+      const payload: ChatEventPayload = {
+        type: 'conversation_read',
+        conversationId: 'public-lobby',
+        userId: 'u',
+        lastReadMsgId: 7
+      };
+      expect(JSON.stringify(payload)).assertEqual(
+        '{"type":"conversation_read","conversationId":"public-lobby","userId":"u","lastReadMsgId":7}');
+      expect(maskSecret('test-credential')).assertEqual('********');
+      expect(maskSecret('')).assertEqual('');
+    });
+  });
+}
