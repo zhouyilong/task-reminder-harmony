@@ -1,11 +1,26 @@
 {
   "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001B47FFAD6F681D7D8F575ED36CDFA5DBCBC94E58F34398FF4B8CA99B7E63B418F47CB1A8FD6BDD2A",
+          "profile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p12",
+          "storePassword": "0000001BDA3F23E7896A480F4E48341C4D8D75824618569E7480F8F279175582A3F715334485CCADC87207"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",
         "signingConfig": "default",
         "targetSdkVersion": "26.0.1",
-        "compatibleSdkVersion": "26.0.1",
+        "compatibleSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS",
         "buildOption": {
           "strictMode": {
