@@ -154,7 +154,7 @@ export struct StickiesView {
                     this.navPathStack.pushPathByName('StickyDetailPage', param);
                   }
                 })
-              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}`)
+              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
@@ -169,7 +169,7 @@ export struct StickiesView {
                     this.navPathStack.pushPathByName('StickyDetailPage', param);
                   }
                 })
-              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}`)
+              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
@@ -179,6 +179,7 @@ export struct StickiesView {
           .padding({ left: 16, right: 16, bottom: 96 })
         }
         .layoutWeight(1)
+        .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
       }
     }

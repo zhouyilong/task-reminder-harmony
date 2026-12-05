@@ -1,6 +1,7 @@
-import { ChecklistProgress, extractChecklistProgress, markdownToPlainText, tagsFromDb } from '../common/normalize';
+import { ChecklistProgress, extractChecklistProgress, tagsFromDb } from '../common/normalize';
 import { formatRelativeBusinessTime } from '../common/time';
 import { SyncTaskRow } from '../models/syncModels';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { getStickyColorTheme, StickyColorTheme } from './StickyColorPalette';
 
 @ComponentV2
@@ -20,12 +21,13 @@ export struct StickyNoteCard {
     return progress;
   }
 
-  private getPreviewText(): string {
-    const plain = markdownToPlainText(this.task.stickyContent);
-    if (plain.length === 0) {
-      return '点击记录便签内容…';
+  private getChecklistPercent(): string {
+    const progress = this.getChecklist();
+    if (progress.total <= 0) {
+      return '0%';
     }
-    return plain;
+    const pct = Math.round((progress.completed / progress.total) * 100);
+    return `${pct}%`;
   }
 
   private getTimeFooter(): string {
@@ -56,19 +58,35 @@ export struct StickyNoteCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Text(this.getPreviewText())
-          .fontSize(13)
-          .lineHeight(19)
-          .fontColor(this.task.stickyContent.trim().length > 0
-            ? $r('app.color.text_primary')
-            : $r('app.color.text_faint'))
-          .maxLines(6)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        MarkdownRenderer({
+          content: this.task.stickyContent,
+          compact: true,
+          maxPreviewBlocks: 5,
+          interactiveChecklist: false,
+          accentColor: this.getTheme().accent,
+          emptyPlaceholder: '点击记录便签内容…'
+        })
+
+        if (this.getChecklist().total > 0) {
+          Column({ space: 4 }) {
+            Row() {
+              Row()
+                .width(this.getChecklistPercent())
+                .height(3)
+                .borderRadius(2)
+                .backgroundColor(this.getTheme().accent)
+            }
+            .width('100%')
+            .height(3)
+            .borderRadius(2)
+            .backgroundColor($r('app.color.md_code_bg'))
+          }
           .width('100%')
+        }
 
         Row({ space: 6 }) {
           if (this.getChecklist().total > 0) {
-            Text(`进度 ${this.getChecklist().completed}/${this.getChecklist().total}`)
+            Text(`清单 ${this.getChecklist().completed}/${this.getChecklist().total}`)
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_muted'))

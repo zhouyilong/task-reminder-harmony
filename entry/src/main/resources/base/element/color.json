@@ -203,6 +203,30 @@
     {
       "name": "shadow_float",
       "value": "#240F172A"
+    },
+    {
+      "name": "md_code_bg",
+      "value": "#120F172A"
+    },
+    {
+      "name": "md_code_border",
+      "value": "#240F172A"
+    },
+    {
+      "name": "md_quote_bar",
+      "value": "#663461EB"
+    },
+    {
+      "name": "md_quote_bg",
+      "value": "#0D0F172A"
+    },
+    {
+      "name": "md_table_header_bg",
+      "value": "#140F172A"
+    },
+    {
+      "name": "md_toolbar_bg",
+      "value": "#F8FAFC"
     }
   ]
 }

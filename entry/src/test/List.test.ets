@@ -1,6 +1,7 @@
 import kindsTest from './Kinds.test';
 import localUnitTest from './LocalUnit.test';
 import lwwTest from './Lww.test';
+import markdownTest from './Markdown.test';
 import nlpTest from './Nlp.test';
 import normalizeTest from './Normalize.test';
 import reminderPlanTest from './ReminderPlan.test';
@@ -12,6 +13,7 @@ export default function testsuite(): void {
   localUnitTest();
   timeTest();
   normalizeTest();
+  markdownTest();
   kindsTest();
   lwwTest();
   syncBatchTest();
