@@ -62,6 +62,7 @@ export class AppStore {
   @Trace agentAvailable: boolean = false;
   @Trace scheduledReminders: number = 0;
   @Trace maxReminderSlots: number = MAX_AGENT_REMINDER_SLOTS;
+  @Trace reminderLastError: string = '';
 
   @Trace tasks: SyncTaskRow[] = [];
   @Trace deletedTasks: SyncTaskRow[] = [];
@@ -112,10 +113,10 @@ export class AppStore {
         this.showToast('登录会话已失效，请重新登录');
       },
       onReminderQuotaChange: (status: ReminderQuotaStatus): void => {
-        this.notificationEnabled = status.notificationEnabled;
-        this.agentAvailable = status.agentAvailable;
-        this.scheduledReminders = status.scheduledCount;
-        this.maxReminderSlots = status.maxSlots;
+        this.updateReminderQuota(status);
+      },
+      onReminderFired: (_title: string, content: string): void => {
+        this.showToast('提醒：' + content);
       }
     };
     runtime.setCallbacks(callbacks);
@@ -396,13 +397,28 @@ export class AppStore {
       return;
     }
     const scheduler = AppRuntime.getInstance().getReminderScheduler();
-    await scheduler.checkAndRequestNotification();
+    const enabled = await scheduler.checkAndRequestNotification();
+    const requestError = enabled ? null : scheduler.getStatus().lastError;
     const status = await scheduler.reconcile();
+    this.updateReminderQuota(status);
+    if (!status.notificationEnabled) {
+      this.reminderLastError = status.lastError ?? requestError ?? '';
+      this.showToast(this.reminderLastError || '请先在系统设置中开启通知权限');
+    } else if (this.reminderLastError.length > 0) {
+      this.showToast(`已开启通知，将使用前台提醒。${this.reminderLastError}`);
+    } else if (!status.agentAvailable) {
+      this.showToast('已开启通知，将使用前台提醒');
+    } else {
+      this.showToast(`已开启通知，当前有 ${status.scheduledCount} 条系统提醒待触发`);
+    }
+  }
+
+  private updateReminderQuota(status: ReminderQuotaStatus): void {
     this.notificationEnabled = status.notificationEnabled;
     this.agentAvailable = status.agentAvailable;
     this.scheduledReminders = status.scheduledCount;
     this.maxReminderSlots = status.maxSlots;
-    this.showToast(status.notificationEnabled ? '已更新系统提醒调度' : '请先在系统设置中开启通知权限');
+    this.reminderLastError = status.lastError ?? '';
   }
 
   async refreshConversations(): Promise<void> {

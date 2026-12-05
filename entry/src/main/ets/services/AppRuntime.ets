@@ -19,6 +19,7 @@ import { HealthResponse, SyncEventPayload, UserInfo } from '../models/syncModels
 import { AuthService } from './auth/AuthService';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
+import { MIN_REMINDER_NOTIFICATION_ID } from './reminder/ReminderPlanUtils';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
 import { SyncEngine, SyncHooks, SyncResult } from './sync/SyncEngine';
@@ -30,6 +31,7 @@ export interface RuntimeCallbacks {
   onChatEvent?: (event: ChatEventPayload) => void;
   onAuthRequired?: () => void;
   onReminderQuotaChange?: (status: ReminderQuotaStatus) => void;
+  onReminderFired?: (title: string, content: string) => void;
 }
 
 class AccountRuntime {
@@ -50,14 +52,16 @@ class AccountRuntime {
   recoveryDelay = 1000;
 
   constructor(context: common.UIAbilityContext, prefs: AppPrefs, api: ApiClient, deviceId: string,
-    userId: string, hooks: SyncHooks, onLocalChange: () => void, onQuotaChange: (status: ReminderQuotaStatus) => void) {
+    userId: string, hooks: SyncHooks, onLocalChange: () => void, onQuotaChange: (status: ReminderQuotaStatus) => void,
+    onReminderFired: (title: string, content: string) => void) {
     this.db = new RdbManager(context, userId);
     this.meta = new SyncMetaDao(this.db);
     this.tasks = new TaskDao(this.db, this.meta, onLocalChange);
     this.recurring = new RecurringDao(this.db, this.meta, onLocalChange);
     this.records = new RecordDao(this.db, this.meta, onLocalChange);
     this.sync = new SyncEngine(api, this.db, this.tasks, this.recurring, this.records, this.meta, deviceId, hooks);
-    this.reminders = new ReminderScheduler(context, prefs, this.tasks, this.recurring, this.meta, onQuotaChange);
+    this.reminders = new ReminderScheduler(context, prefs, this.tasks, this.recurring, this.meta, onQuotaChange,
+      onReminderFired);
   }
 }
 
@@ -113,6 +117,7 @@ export class AppRuntime {
     this.observeNetwork();
     const account = this.account;
     if (account !== null) {
+      account.reminders.setForeground(true);
       account.recoveryDelay = 1000;
       this.recover(account);
     }
@@ -124,6 +129,7 @@ export class AppRuntime {
     this.sse.disconnect();
     const account = this.account;
     if (account !== null) {
+      account.reminders.setForeground(false);
       account.sync.cancelScheduledPush();
       this.cancelRecovery(account);
     }
@@ -277,6 +283,10 @@ export class AppRuntime {
       if (this.account === account) {
         this.notify(() => this.callbacks.onReminderQuotaChange?.(status));
       }
+    }, (title: string, content: string) => {
+      if (this.account === account && this.foreground) {
+        this.notify(() => this.callbacks.onReminderFired?.(title, content));
+      }
     });
     await account.db.open();
     try {
@@ -286,6 +296,8 @@ export class AppRuntime {
       throw error as Error;
     }
     this.account = account;
+    account.reminders.setForeground(this.foreground);
+    this.queueReminders(account);
     this.notify(() => this.callbacks.onDataChanged?.());
   }
 
@@ -297,6 +309,7 @@ export class AppRuntime {
     if (account === null) {
       return;
     }
+    account.reminders.setForeground(false);
     account.sync.stop();
     this.cancelRecovery(account);
     if (account.reminderTimer >= 0) {
@@ -451,7 +464,8 @@ export class AppRuntime {
       normal: { title: event.conversationName || '轻醒 · 聊天', text: '收到一条新消息' }
     };
     const request: notificationManager.NotificationRequest = {
-      id: message.id % 2147483647,
+      id: message.id % MIN_REMINDER_NOTIFICATION_ID,
+      label: `chat:${message.id}`,
       appMessageId: `chat:${settings.activeUserId}:${message.id}`,
       notificationSlotType: settings.chatSoundEnabled ? notificationManager.SlotType.SOCIAL_COMMUNICATION :
         notificationManager.SlotType.CONTENT_INFORMATION,

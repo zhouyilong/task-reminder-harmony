@@ -2,6 +2,101 @@ import { SyncStatusCode, ThemeMode } from '../../models/kinds';
 import { AppStore } from '../../stores/AppStore';
 
 @ComponentV2
+struct MineGridTile {
+  @Require @Param title: string;
+  @Param subtitle: string = '';
+  @Require @Param iconChar: string;
+  @Require @Param iconBg: Resource;
+  @Require @Param iconFg: Resource;
+  @Event onTap: () => void = () => {};
+
+  build() {
+    Column({ space: 6 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(42)
+          .height(42)
+          .borderRadius(12)
+          .backgroundColor(this.iconBg)
+        Text(this.iconChar)
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.iconFg)
+      }
+
+      Text(this.title)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_title'))
+
+      if (this.subtitle.length > 0) {
+        Text(this.subtitle)
+          .fontSize(11)
+          .fontColor($r('app.color.text_faint'))
+      }
+    }
+    .layoutWeight(1)
+    .padding({ top: 10, bottom: 10 })
+    .alignItems(HorizontalAlign.Center)
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+@ComponentV2
+struct MineSettingRow {
+  @Require @Param label: string;
+  @Param subtitle: string = '';
+  @Require @Param value: string;
+  @Require @Param valueColor: Resource;
+  @Param showDivider: boolean = true;
+  @Event onTap: () => void = () => {};
+
+  build() {
+    Column() {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text(this.label)
+            .fontSize(15)
+            .fontColor($r('app.color.text_title'))
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Row({ space: 4 }) {
+          Text(this.value)
+            .fontSize(13)
+            .fontColor(this.valueColor)
+          Text('›')
+            .fontSize(16)
+            .fontColor($r('app.color.text_faint'))
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .onClick(() => {
+        this.onTap();
+      })
+
+      if (this.showDivider) {
+        Divider()
+          .color($r('app.color.border_subtle'))
+          .margin({ left: 16, right: 16 })
+      }
+    }
+  }
+}
+
+@ComponentV2
 export struct MineView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
@@ -27,75 +122,37 @@ export struct MineView {
     if (!this.store.notificationEnabled) {
       return '未开启通知权限';
     }
+    if (!this.store.agentAvailable || this.store.reminderLastError.length > 0) {
+      return '已授权 · 前台提醒';
+    }
+    return `已授权 · ${this.store.scheduledReminders}/${this.store.maxReminderSlots} 待触发`;
+  }
+
+  private getReminderSubtitle(): string {
+    if (!this.store.notificationEnabled) {
+      return this.store.reminderLastError.length > 0
+        ? this.store.reminderLastError
+        : '点击申请系统通知授权，用于待办与循环提醒';
+    }
+    if (this.store.reminderLastError.length > 0) {
+      return `前台提醒已启用（${this.store.reminderLastError}）`;
+    }
     if (!this.store.agentAvailable) {
-      return '通知已开 · 仅前台提醒';
+      return '前台定时提醒已启用，当前设备不支持后台代理提醒';
     }
-    return `已授权 · ${this.store.scheduledReminders}/${this.store.maxReminderSlots} 调度中`;
+    return this.store.scheduledReminders > 0
+      ? `未来最近 ${this.store.scheduledReminders} 条已注册系统代理提醒（上限 ${this.store.maxReminderSlots} 条）`
+      : `当前暂无未来待触发提醒（代理窗口上限 ${this.store.maxReminderSlots} 条）`;
   }
 
-  @Builder
-  private buildGridTile(title: string, subtitle: string, iconChar: string, iconBg: Resource, iconFg: Resource,
-    onTap: () => void) {
-    Column({ space: 6 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width(42)
-          .height(42)
-          .borderRadius(12)
-          .backgroundColor(iconBg)
-        Text(iconChar)
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(iconFg)
-      }
-
-      Text(title)
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_title'))
-
-      if (subtitle.length > 0) {
-        Text(subtitle)
-          .fontSize(11)
-          .fontColor($r('app.color.text_faint'))
-      }
+  private getReminderValueColor(): Resource {
+    if (!this.store.notificationEnabled) {
+      return $r('app.color.semantic_warning_text');
     }
-    .layoutWeight(1)
-    .padding({ top: 10, bottom: 10 })
-    .alignItems(HorizontalAlign.Center)
-    .onClick(() => {
-      onTap();
-    })
-  }
-
-  @Builder
-  private buildSettingRow(label: string, value: string, valueColor: Resource, onTap: () => void, showDivider: boolean = true) {
-    Column() {
-      Row() {
-        Text(label)
-          .fontSize(15)
-          .fontColor($r('app.color.text_title'))
-        Blank()
-        Text(value)
-          .fontSize(13)
-          .fontColor(valueColor)
-          .margin({ right: 6 })
-        Text('›')
-          .fontSize(16)
-          .fontColor($r('app.color.text_faint'))
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-      .onClick(() => {
-        onTap();
-      })
-
-      if (showDivider) {
-        Divider()
-          .color($r('app.color.border_subtle'))
-          .margin({ left: 16, right: 16 })
-      }
+    if (!this.store.agentAvailable || this.store.reminderLastError.length > 0) {
+      return $r('app.color.brand_text');
     }
+    return $r('app.color.semantic_success_text');
   }
 
   build() {
@@ -193,34 +250,70 @@ export struct MineView {
               .padding({ left: 4, bottom: 2 })
 
             Row() {
-              this.buildGridTile('全局搜索', '聚合查找', '搜',
-                $r('app.color.brand_soft'), $r('app.color.brand_text'), () => {
+              MineGridTile({
+                title: '全局搜索',
+                subtitle: '聚合查找',
+                iconChar: '搜',
+                iconBg: $r('app.color.brand_soft'),
+                iconFg: $r('app.color.brand_text'),
+                onTap: () => {
                   this.navPathStack.pushPathByName('GlobalSearchPage', null);
-                });
-              this.buildGridTile('循环提醒', `${this.store.recurrings.length} 条规则`, '循',
-                $r('app.color.semantic_success_soft'), $r('app.color.semantic_success_text'), () => {
+                }
+              })
+              MineGridTile({
+                title: '循环提醒',
+                subtitle: `${this.store.recurrings.length} 条规则`,
+                iconChar: '循',
+                iconBg: $r('app.color.semantic_success_soft'),
+                iconFg: $r('app.color.semantic_success_text'),
+                onTap: () => {
                   this.store.activeTabIndex = 1;
-                });
-              this.buildGridTile('提醒记录', `${this.store.records.length} 条`, '记',
-                $r('app.color.semantic_warning_soft'), $r('app.color.semantic_warning_text'), () => {
+                }
+              })
+              MineGridTile({
+                title: '提醒记录',
+                subtitle: `${this.store.records.length} 条`,
+                iconChar: '记',
+                iconBg: $r('app.color.semantic_warning_soft'),
+                iconFg: $r('app.color.semantic_warning_text'),
+                onTap: () => {
                   this.navPathStack.pushPathByName('RecordsPage', null);
-                });
+                }
+              })
             }
             .width('100%')
 
             Row() {
-              this.buildGridTile('数据统计', '效率概览', '统',
-                $r('app.color.semantic_violet_soft'), $r('app.color.semantic_violet_text'), () => {
+              MineGridTile({
+                title: '数据统计',
+                subtitle: '效率概览',
+                iconChar: '统',
+                iconBg: $r('app.color.semantic_violet_soft'),
+                iconFg: $r('app.color.semantic_violet_text'),
+                onTap: () => {
                   this.navPathStack.pushPathByName('StatsPage', null);
-                });
-              this.buildGridTile('已办归档', '历史完成', '办',
-                $r('app.color.semantic_success_soft'), $r('app.color.semantic_success_text'), () => {
+                }
+              })
+              MineGridTile({
+                title: '已办归档',
+                subtitle: '历史完成',
+                iconChar: '办',
+                iconBg: $r('app.color.semantic_success_soft'),
+                iconFg: $r('app.color.semantic_success_text'),
+                onTap: () => {
                   this.navPathStack.pushPathByName('CompletedPage', null);
-                });
-              this.buildGridTile('回收站', '保留 60 天', '删',
-                $r('app.color.bg_muted'), $r('app.color.text_muted'), () => {
+                }
+              })
+              MineGridTile({
+                title: '回收站',
+                subtitle: '保留 60 天',
+                iconChar: '删',
+                iconBg: $r('app.color.bg_muted'),
+                iconFg: $r('app.color.text_muted'),
+                onTap: () => {
                   this.navPathStack.pushPathByName('TrashPage', null);
-                });
+                }
+              })
             }
             .width('100%')
           }
@@ -239,9 +332,14 @@ export struct MineView {
               .width('100%')
               .padding({ left: 16, right: 16, top: 14, bottom: 4 })
 
-            this.buildSettingRow('外观主题', this.getThemeLabel(), $r('app.color.text_muted'), () => {
-              this.cycleTheme();
-            });
+            MineSettingRow({
+              label: '外观主题',
+              value: this.getThemeLabel(),
+              valueColor: $r('app.color.text_muted'),
+              onTap: () => {
+                this.cycleTheme();
+              }
+            })
 
             Column() {
               Row() {
@@ -267,14 +365,15 @@ export struct MineView {
               Divider().color($r('app.color.border_subtle')).margin({ left: 16, right: 16 })
             }
 
-            this.buildSettingRow(
-              '系统通知与代理提醒',
-              this.getReminderSummary(),
-              this.store.notificationEnabled ? $r('app.color.semantic_success_text') : $r('app.color.semantic_warning_text'),
-              () => {
+            MineSettingRow({
+              label: '系统通知与代理提醒',
+              subtitle: this.getReminderSubtitle(),
+              value: this.getReminderSummary(),
+              valueColor: this.getReminderValueColor(),
+              onTap: () => {
                 this.store.requestNotificationAndReconcile().catch(() => {});
               }
-            );
+            })
 
             Column() {
               Row() {
@@ -294,13 +393,24 @@ export struct MineView {
               Divider().color($r('app.color.border_subtle')).margin({ left: 16, right: 16 })
             }
 
-            this.buildSettingRow('修改登录密码', '账号安全', $r('app.color.text_muted'), () => {
-              this.navPathStack.pushPathByName('SettingsPasswordPage', null);
-            });
+            MineSettingRow({
+              label: '修改登录密码',
+              value: '账号安全',
+              valueColor: $r('app.color.text_muted'),
+              onTap: () => {
+                this.navPathStack.pushPathByName('SettingsPasswordPage', null);
+              }
+            })
 
-            this.buildSettingRow('关于轻醒', 'v1.0.0', $r('app.color.text_muted'), () => {
-              this.store.showToast(`服务器：${this.store.serverUrl}`);
-            }, false);
+            MineSettingRow({
+              label: '关于轻醒',
+              value: 'v1.0.0',
+              valueColor: $r('app.color.text_muted'),
+              showDivider: false,
+              onTap: () => {
+                this.store.showToast(`服务器：${this.store.serverUrl}`);
+              }
+            })
           }
           .width('100%')
           .backgroundColor($r('app.color.bg_surface'))

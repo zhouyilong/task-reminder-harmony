@@ -2,22 +2,30 @@ import { common } from '@kit.AbilityKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
-import { Logger } from '../../common/logger';
 import { effectiveRecurringTrigger, isQuietTime } from '../../common/recurrence';
 import { now, parseBusinessDateTime } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { AgentReminderRecord, SyncMetaDao } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
+import { TaskStatus } from '../../models/kinds';
+import {
+  foregroundReminderDelay, isForegroundReminderDue, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan
+} from './ReminderPlanUtils';
 
 const REMINDER_GROUP = 'taskreminder-agent';
+const LOG_DOMAIN = 0x3200;
+const LOG_TAG = 'ReminderScheduler';
 const PERMISSION_DENIED = 201;
 const NOT_SUPPORTED = 801;
 const NOTIFICATION_DISABLED = 1700001;
 const QUOTA_EXCEEDED = 1700002;
 const REMINDER_NOT_FOUND = 1700003;
 const BUNDLE_NOT_FOUND = 1700004;
+const LOCAL_NOTIFICATION_DISABLED = 1600004;
+const LOCAL_SLOT_DISABLED = 1600005;
 
 export interface ReminderQuotaStatus {
   notificationEnabled: boolean;
@@ -27,14 +35,6 @@ export interface ReminderQuotaStatus {
   lastError: string | null;
 }
 
-interface ReminderPlan {
-  key: string;
-  triggerAt: string;
-  date: Date;
-  title: string;
-  content: string;
-}
-
 export class ReminderScheduler {
   private notificationEnabled = false;
   private agentAvailable = true;
@@ -42,6 +42,12 @@ export class ReminderScheduler {
   private lastError: string | null = null;
   private queue: Promise<void> = Promise.resolve();
   private permissionFlight: Promise<boolean> | null = null;
+  private foreground = false;
+  private foregroundTimer = -1;
+  private foregroundPlans = new Map<string, ReminderPlan>();
+  private readonly fired = new Set<string>();
+  private readonly notificationIds = new ReminderNotificationIds();
+  private cancelGeneration = 0;
 
   private readonly context: common.UIAbilityContext;
   private readonly prefs: AppPrefs;
@@ -49,16 +55,27 @@ export class ReminderScheduler {
   private readonly recurring: RecurringDao;
   private readonly meta: SyncMetaDao;
   private readonly onStatus: (status: ReminderQuotaStatus) => void;
+  private readonly onReminderFired?: (title: string, content: string) => void;
 
   constructor(context: common.UIAbilityContext, prefs: AppPrefs,
     tasks: TaskDao, recurring: RecurringDao, meta: SyncMetaDao,
-    onStatus: (status: ReminderQuotaStatus) => void = () => {}) {
+    onStatus: (status: ReminderQuotaStatus) => void = () => {},
+    onReminderFired?: (title: string, content: string) => void) {
     this.context = context;
     this.prefs = prefs;
     this.tasks = tasks;
     this.recurring = recurring;
     this.meta = meta;
     this.onStatus = onStatus;
+    this.onReminderFired = onReminderFired;
+  }
+
+  setForeground(foreground: boolean): void {
+    this.foreground = foreground;
+    if (!foreground) {
+      this.stopForegroundTimer();
+      this.foregroundPlans.clear();
+    }
   }
 
   getStatus(): ReminderQuotaStatus {
@@ -89,17 +106,34 @@ export class ReminderScheduler {
       this.lastError = null;
       try {
         this.notificationEnabled = await notificationManager.isNotificationEnabled();
+      } catch (error) {
+        this.notificationEnabled = false;
+        this.reportNotificationError(error as BusinessError, '检查通知权限失败');
+        this.stopForegroundTimer();
+        return this.emitStatus();
+      }
+      try {
         const plans = this.notificationEnabled ? await this.getPlans() : new Map<string, ReminderPlan>();
-        await this.applyPlans(plans);
+        if (this.foreground) {
+          this.foregroundPlans = plans;
+        }
+        await this.applyPlans(this.getAgentWindow(plans));
       } catch (error) {
         this.reportError(error as BusinessError);
+      } finally {
+        this.scheduleForegroundTimer();
       }
       return this.emitStatus();
     });
   }
 
   cancelAll(): Promise<ReminderQuotaStatus> {
+    this.cancelGeneration++;
+    this.stopForegroundTimer();
+    this.foregroundPlans.clear();
     return this.enqueue(async (): Promise<ReminderQuotaStatus> => {
+      this.stopForegroundTimer();
+      this.foregroundPlans.clear();
       this.lastError = null;
       try {
         await this.applyPlans(new Map<string, ReminderPlan>());
@@ -120,7 +154,7 @@ export class ReminderScheduler {
       }
     } catch (error) {
       this.notificationEnabled = false;
-      this.lastError = '通知权限未开启';
+      this.reportNotificationError(error as BusinessError, '申请通知权限失败');
     }
     this.emitStatus();
     return this.notificationEnabled;
@@ -139,8 +173,19 @@ export class ReminderScheduler {
     }
     plans.sort((left: ReminderPlan, right: ReminderPlan) => left.date.getTime() - right.date.getTime() ||
       left.key.localeCompare(right.key));
+    const ordered = new Map<string, ReminderPlan>();
+    for (const plan of plans) {
+      ordered.set(plan.key, plan);
+    }
+    return ordered;
+  }
+
+  private getAgentWindow(plans: Map<string, ReminderPlan>): Map<string, ReminderPlan> {
     const window = new Map<string, ReminderPlan>();
-    for (const plan of plans.slice(0, MAX_AGENT_REMINDER_SLOTS)) {
+    for (const plan of plans.values()) {
+      if (window.size >= MAX_AGENT_REMINDER_SLOTS) {
+        break;
+      }
       window.set(plan.key, plan);
     }
     return window;
@@ -149,15 +194,140 @@ export class ReminderScheduler {
   private addPlan(plans: ReminderPlan[], settings: AppPrefsSnapshot, currentTime: number, key: string,
     triggerAt: string | null, title: string, content: string): void {
     const date = parseBusinessDateTime(triggerAt);
-    if (triggerAt === null || date === null || date.getTime() <= currentTime ||
+    if (triggerAt === null || date === null ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, date))) {
       return;
     }
+    // Keep a pending foreground occurrence that became due during reconciliation.
+    if (date.getTime() <= currentTime && this.foregroundPlans.get(key)?.triggerAt !== triggerAt) {
+      return;
+    }
     const plan: ReminderPlan = {
-      key: key, triggerAt: triggerAt, date: new Date(Math.ceil(date.getTime() / 1000) * 1000),
-      title: title, content: content.trim().slice(0, 256) || title
+      key: key, triggerAt: triggerAt, date: date, title: title, content: this.formatContent(content, title)
     };
-    plans.push(plan);
+    if (!this.fired.has(reminderOccurrenceKey(plan))) {
+      plans.push(plan);
+    }
+  }
+
+  private stopForegroundTimer(): void {
+    if (this.foregroundTimer >= 0) {
+      clearTimeout(this.foregroundTimer);
+      this.foregroundTimer = -1;
+    }
+  }
+
+  private scheduleForegroundTimer(): void {
+    this.stopForegroundTimer();
+    if (!this.foreground || !this.notificationEnabled) {
+      return;
+    }
+    for (const plan of this.foregroundPlans.values()) {
+      this.foregroundTimer = setTimeout((): void => {
+        this.foregroundTimer = -1;
+        this.enqueue((): Promise<ReminderQuotaStatus> => this.fireDueReminders());
+      }, foregroundReminderDelay(plan, now().getTime()));
+      return;
+    }
+  }
+
+  private async fireDueReminders(): Promise<ReminderQuotaStatus> {
+    let refillWindow = false;
+    for (const plan of this.foregroundPlans.values()) {
+      if (!this.foreground || !this.notificationEnabled || plan.date.getTime() > now().getTime()) {
+        break;
+      }
+      this.foregroundPlans.delete(plan.key);
+      try {
+        refillWindow = await this.fireForegroundReminder(plan) || refillWindow;
+      } catch (error) {
+        this.reportNotificationError(error as BusinessError, '处理前台提醒失败');
+      }
+    }
+    if (refillWindow && this.foreground && this.notificationEnabled && this.agentAvailable) {
+      try {
+        await this.applyPlans(this.getAgentWindow(this.foregroundPlans));
+      } catch (error) {
+        this.reportError(error as BusinessError);
+      }
+    }
+    this.scheduleForegroundTimer();
+    return this.emitStatus();
+  }
+
+  private async fireForegroundReminder(plan: ReminderPlan): Promise<boolean> {
+    const generation = this.cancelGeneration;
+    const description = await this.getCurrentDescription(plan);
+    if (description === null || !this.foreground) {
+      return false;
+    }
+    let record: AgentReminderRecord | undefined;
+    try {
+      const records = await this.meta.listAgentReminders();
+      record = records.find((item: AgentReminderRecord): boolean => item.itemKey === plan.key);
+    } catch (error) {
+      this.reportError(error as BusinessError);
+    }
+    this.notificationEnabled = await notificationManager.isNotificationEnabled();
+    const current = now();
+    const settings = this.prefs.getSnapshot();
+    if (!this.foreground || !this.notificationEnabled || generation !== this.cancelGeneration ||
+      !isForegroundReminderDue(plan, current.getTime(), this.fired) ||
+      (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, current))) {
+      return false;
+    }
+    this.fired.add(reminderOccurrenceKey(plan));
+    plan.content = this.formatContent(description, plan.title);
+    let clearedAgent = false;
+    try {
+      if (record !== undefined) {
+        await this.cancel(record.systemReminderId);
+        this.scheduledCount = Math.max(0, this.scheduledCount - 1);
+        clearedAgent = true;
+        await this.meta.removeAgentReminder(plan.key);
+      }
+    } catch (error) {
+      this.reportError(error as BusinessError);
+    }
+    if (generation === this.cancelGeneration) {
+      try {
+        await this.publishForeground(plan);
+      } catch (error) {
+        this.reportNotificationError(error as BusinessError, '发布前台通知失败');
+      }
+      if (this.foreground && generation === this.cancelGeneration) {
+        this.onReminderFired?.(plan.title, plan.content);
+      }
+    }
+    return clearedAgent;
+  }
+
+  private async getCurrentDescription(plan: ReminderPlan): Promise<string | null> {
+    if (plan.key.startsWith('task:')) {
+      const task = await this.tasks.getById(plan.key.slice('task:'.length));
+      return task !== null && task.status === TaskStatus.PENDING && task.deletedAt === null &&
+        task.reminderTime === plan.triggerAt ? task.description : null;
+    }
+    const task = await this.recurring.getById(plan.key.slice('recurring:'.length));
+    return task !== null && task.status === TaskStatus.PENDING && !task.isPaused &&
+      effectiveRecurringTrigger(task) === plan.triggerAt ? task.description : null;
+  }
+
+  private formatContent(description: string, title: string): string {
+    return description.trim().slice(0, 256) || title;
+  }
+
+  private publishForeground(plan: ReminderPlan): Promise<void> {
+    const request: notificationManager.NotificationRequest = {
+      id: this.notificationIds.forKey(plan.key),
+      appMessageId: reminderOccurrenceKey(plan),
+      notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: plan.title, text: plan.content }
+      }
+    };
+    return notificationManager.publish(request);
   }
 
   private async applyPlans(plans: Map<string, ReminderPlan>): Promise<void> {
@@ -181,7 +351,9 @@ export class ReminderScheduler {
       const current = active.get(record.systemReminderId);
       const plan = plans.get(record.itemKey);
       if (current !== undefined && plan !== undefined && record.triggerAt === plan.triggerAt &&
-        current.reminderReq.content === plan.content && current.reminderReq.title === plan.title) {
+        current.reminderReq.content === plan.content && current.reminderReq.title === plan.title &&
+        current.reminderReq.notificationId === this.notificationIds.forKey(plan.key) &&
+        current.reminderReq.slotType === notificationManager.SlotType.SOCIAL_COMMUNICATION) {
         plans.delete(record.itemKey);
         owned.delete(record.systemReminderId);
         continue;
@@ -206,9 +378,10 @@ export class ReminderScheduler {
   }
 
   private async publish(plan: ReminderPlan): Promise<void> {
+    const date = new Date(Math.ceil(plan.date.getTime() / 1000) * 1000);
     const dateTime: reminderAgentManager.LocalDateTime = {
-      year: plan.date.getFullYear(), month: plan.date.getMonth() + 1, day: plan.date.getDate(),
-      hour: plan.date.getHours(), minute: plan.date.getMinutes(), second: plan.date.getSeconds()
+      year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
+      hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds()
     };
     const request: reminderAgentManager.ReminderRequestCalendar = {
       reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_CALENDAR,
@@ -216,7 +389,11 @@ export class ReminderScheduler {
       title: plan.title,
       content: plan.content,
       groupId: REMINDER_GROUP,
-      slotType: notificationManager.SlotType.SERVICE_INFORMATION
+      notificationId: this.notificationIds.forKey(plan.key),
+      slotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+      wantAgent: { pkgName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name },
+      ringDuration: 5,
+      notificationRequestProxy: { appMessageId: reminderOccurrenceKey(plan) }
     };
     const systemId = await reminderAgentManager.publishReminder(request);
     const record: AgentReminderRecord = { itemKey: plan.key, systemReminderId: systemId, triggerAt: plan.triggerAt };
@@ -224,7 +401,11 @@ export class ReminderScheduler {
       await this.meta.saveAgentReminder(record);
       this.scheduledCount++;
     } catch (error) {
-      await this.cancel(systemId);
+      try {
+        await this.cancel(systemId);
+      } catch (cancelError) {
+        this.reportError(cancelError as BusinessError);
+      }
       throw error as Error;
     }
   }
@@ -240,24 +421,47 @@ export class ReminderScheduler {
   }
 
   private reportError(error: BusinessError): void {
+    let reason: string;
     switch (error.code) {
       case NOTIFICATION_DISABLED:
         this.notificationEnabled = false;
-        this.lastError = '通知权限未开启（1700001）';
+        reason = '通知权限未开启';
         break;
       case QUOTA_EXCEEDED:
-        this.lastError = '系统代理提醒名额已满（1700002）';
+        reason = '系统代理提醒名额已满或应用尚未获批代理提醒权限';
         break;
       case PERMISSION_DENIED:
+        this.agentAvailable = false;
+        reason = '应用缺少系统代理提醒权限，请检查 AGC 开放能力和应用签名';
+        break;
       case NOT_SUPPORTED:
+        this.agentAvailable = false;
+        reason = '当前设备或系统不支持代理提醒';
+        break;
       case BUNDLE_NOT_FOUND:
         this.agentAvailable = false;
-        this.lastError = '系统代理提醒能力不可用';
+        reason = '系统代理提醒服务未找到应用包名';
         break;
       default:
-        this.lastError = '代理提醒对账失败';
+        reason = '系统代理提醒操作失败';
     }
-    Logger.warn('ReminderScheduler', this.lastError);
+    this.recordError(error, reason);
+  }
+
+  private reportNotificationError(error: BusinessError, reason: string): void {
+    if (error.code === LOCAL_NOTIFICATION_DISABLED) {
+      this.notificationEnabled = false;
+      reason = '通知权限未开启';
+    } else if (error.code === LOCAL_SLOT_DISABLED) {
+      reason = '系统提醒通知类别已关闭';
+    }
+    this.recordError(error, reason);
+  }
+
+  private recordError(error: BusinessError, reason: string): void {
+    const code = error.code?.toString() ?? '未知';
+    this.lastError = `${reason}（错误码 ${code}）`;
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s，系统消息：%{private}s', this.lastError, error.message ?? '');
   }
 
   private emitStatus(): ReminderQuotaStatus {

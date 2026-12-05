@@ -1,5 +1,12 @@
 import { ParsedQuickTask, parseQuickTaskInput } from '../common/nlp';
-import { addDays, addMinutes, formatDateTime, formatRelativeBusinessTime, now } from '../common/time';
+import {
+  addDays,
+  addMinutes,
+  formatDateTime,
+  formatRelativeBusinessTime,
+  now,
+  parseBusinessDateTime
+} from '../common/time';
 
 export interface QuickAddPayload {
   title: string;
@@ -15,10 +22,10 @@ export interface QuickAddPayload {
 export struct QuickAddSheet {
   @Param initialText: string = '';
   @Event onSubmit: (payload: QuickAddPayload) => void = () => {};
-  @Event onClose: () => void = () => {};
 
   @Local inputText: string = '';
   @Local overrideTime: string | null = null;
+  @Local isCustomTime: boolean = false;
   @Local urgentToggle: boolean = false;
   @Local priorityOverride: number = -1;
 
@@ -46,12 +53,34 @@ export struct QuickAddSheet {
     const target = addMinutes(now(), minutes);
     target.setSeconds(0, 0);
     this.overrideTime = formatDateTime(target);
+    this.isCustomTime = false;
   }
 
   private setPresetDayHour(dayOffset: number, hour: number): void {
     const target = addDays(now(), dayOffset);
     target.setHours(hour, 0, 0, 0);
     this.overrideTime = formatDateTime(target);
+    this.isCustomTime = false;
+  }
+
+  private openCustomTimePicker(): void {
+    const effective = this.getEffectiveTime();
+    const parsedEffective = effective !== null ? parseBusinessDateTime(effective) : null;
+    const initialDate = parsedEffective !== null ? parsedEffective : now();
+    const options: DatePickerDialogOptions = {
+      start: new Date(2020, 0, 1),
+      end: new Date(2099, 11, 31),
+      selected: initialDate,
+      showTime: true,
+      useMilitaryTime: true,
+      onDateAccept: (value: Date) => {
+        const picked = new Date(value.getTime());
+        picked.setSeconds(0, 0);
+        this.overrideTime = formatDateTime(picked);
+        this.isCustomTime = true;
+      }
+    };
+    this.getUIContext().showDatePickerDialog(options);
   }
 
   private handleSave(): void {
@@ -73,6 +102,7 @@ export struct QuickAddSheet {
     this.onSubmit(payload);
     this.inputText = '';
     this.overrideTime = null;
+    this.isCustomTime = false;
     this.urgentToggle = false;
     this.priorityOverride = -1;
   }
@@ -84,16 +114,9 @@ export struct QuickAddSheet {
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_title'))
-        Blank()
-        Text('取消')
-          .fontSize(14)
-          .fontColor($r('app.color.text_muted'))
-          .padding({ left: 8, right: 4, top: 4, bottom: 4 })
-          .onClick(() => {
-            this.onClose();
-          })
       }
       .width('100%')
+      .padding({ right: 44 })
 
       TextArea({
         placeholder: '输入待办，支持「明天 15:00 评审 !高 #后端 @鸿蒙版」',
@@ -122,6 +145,9 @@ export struct QuickAddSheet {
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
             .borderRadius(999)
             .margin({ right: 6, bottom: 6 })
+            .onClick(() => {
+              this.openCustomTimePicker();
+            })
         }
 
         if (this.getEffectiveUrgent()) {
@@ -170,6 +196,20 @@ export struct QuickAddSheet {
       // 快捷时间与属性选择
       Scroll() {
         Row({ space: 8 }) {
+          Button(this.isCustomTime ? '自定义时间 ✓' : '自定义时间')
+            .type(ButtonType.Capsule)
+            .height(30)
+            .fontSize(12)
+            .fontColor(this.isCustomTime
+              ? $r('app.color.brand_text')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.isCustomTime
+              ? $r('app.color.brand_soft')
+              : $r('app.color.bg_muted'))
+            .onClick(() => {
+              this.openCustomTimePicker();
+            })
+
           Button('30分钟后')
             .type(ButtonType.Capsule)
             .height(30)
@@ -237,6 +277,7 @@ export struct QuickAddSheet {
               .backgroundColor($r('app.color.bg_muted'))
               .onClick(() => {
                 this.overrideTime = null;
+                this.isCustomTime = false;
               })
           }
         }

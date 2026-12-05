@@ -56,9 +56,6 @@ struct Index {
         }).catch(() => {
           this.store.showToast('创建待办失败');
         });
-      },
-      onClose: () => {
-        this.store.closeQuickAdd();
       }
     })
   }

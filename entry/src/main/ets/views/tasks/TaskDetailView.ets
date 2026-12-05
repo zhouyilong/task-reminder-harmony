@@ -1,4 +1,12 @@
-import { addDays, addMinutes, formatDateTime, formatRelativeBusinessTime, now, nowString } from '../../common/time';
+import {
+  addDays,
+  addMinutes,
+  formatDateTime,
+  formatRelativeBusinessTime,
+  now,
+  nowString,
+  parseBusinessDateTime
+} from '../../common/time';
 import { TaskUpdatePatch } from '../../data/rdb/TaskDao';
 import { TaskStatus } from '../../models/kinds';
 import { SyncTaskRow } from '../../models/syncModels';
@@ -76,6 +84,27 @@ export struct TaskDetailView {
     this.dueAt = ts;
   }
 
+  private openCustomTimePicker(): void {
+    const currentText = this.reminderTime ?? this.dueAt;
+    const parsed = currentText !== null ? parseBusinessDateTime(currentText) : null;
+    const initialDate = parsed !== null ? parsed : now();
+    const options: DatePickerDialogOptions = {
+      start: new Date(2020, 0, 1),
+      end: new Date(2099, 11, 31),
+      selected: initialDate,
+      showTime: true,
+      useMilitaryTime: true,
+      onDateAccept: (value: Date) => {
+        const picked = new Date(value.getTime());
+        picked.setSeconds(0, 0);
+        const ts = formatDateTime(picked);
+        this.reminderTime = ts;
+        this.dueAt = ts;
+      }
+    };
+    this.getUIContext().showDatePickerDialog(options);
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -143,15 +172,33 @@ export struct TaskDetailView {
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.text_title'))
                 Blank()
-                Text(this.reminderTime !== null ? formatRelativeBusinessTime(this.reminderTime) : '未设置')
-                  .fontSize(13)
-                  .fontColor(this.reminderTime !== null
-                    ? $r('app.color.brand_text')
-                    : $r('app.color.text_faint'))
+                Row({ space: 4 }) {
+                  Text(this.reminderTime !== null ? formatRelativeBusinessTime(this.reminderTime) : '未设置')
+                    .fontSize(13)
+                    .fontColor(this.reminderTime !== null
+                      ? $r('app.color.brand_text')
+                      : $r('app.color.text_faint'))
+                  Text('›')
+                    .fontSize(15)
+                    .fontColor($r('app.color.text_faint'))
+                }
+                .padding({ left: 8, top: 2, bottom: 2 })
+                .onClick(() => {
+                  this.openCustomTimePicker();
+                })
               }
               .width('100%')
 
               Flex({ wrap: FlexWrap.Wrap }) {
+                Button('自定义时间')
+                  .type(ButtonType.Capsule)
+                  .height(30)
+                  .fontSize(12)
+                  .fontColor($r('app.color.brand_text'))
+                  .backgroundColor($r('app.color.brand_soft'))
+                  .margin({ right: 8, bottom: 8 })
+                  .onClick(() => this.openCustomTimePicker())
+
                 Button('15分钟后')
                   .type(ButtonType.Capsule)
                   .height(30)
