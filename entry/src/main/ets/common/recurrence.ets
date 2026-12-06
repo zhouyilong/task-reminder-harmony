@@ -1,7 +1,49 @@
 import { isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue } from '../models/kinds';
-import { SyncRecurringTaskRow } from '../models/syncModels';
+import { cloneRecurringRow, createDefaultRecurringRow, SyncRecurringTaskRow } from '../models/syncModels';
+import { tagsToDb } from './normalize';
 import { addDays, addMinutes, compareBusinessDateTime, formatDate, formatDateTime, now, parseBusinessDateTime } from './time';
 
+export const MAX_REPEAT_COUNT: number = 9999;
+export const WEEKDAY_MASK_ALL: number = 0x7f;
+export const WEEKDAY_MASK_WORKDAYS: number = 0x1f;
+
+export interface RepeatModeOption {
+  value: RepeatModeValue;
+  label: string;
+}
+
+export const REPEAT_MODE_OPTIONS: RepeatModeOption[] = [
+  { value: RepeatMode.INTERVAL_RANGE, label: '区间间隔' },
+  { value: RepeatMode.DAILY, label: '每天固定时间' },
+  { value: RepeatMode.WORKDAY, label: '法定工作日' },
+  { value: RepeatMode.WEEKLY, label: '每周固定时间' },
+  { value: RepeatMode.MONTHLY, label: '每月固定时间' },
+  { value: RepeatMode.MONTHLY_LAST_DAY, label: '每月最后一天' },
+  { value: RepeatMode.MONTHLY_LAST_WORKDAY, label: '每月最后一个工作日' },
+  { value: RepeatMode.CRON, label: 'Cron 表达式' }
+];
+
+export interface RecurringDraft {
+  description: string;
+  repeatMode: RepeatModeValue;
+  intervalMinutes: number;
+  startTime: string;
+  endTime: string;
+  scheduleTime: string;
+  scheduleWeekdays: number;
+  scheduleDay: number;
+  cronExpression: string;
+  tagsText: string;
+  endsOn: string;
+  remainingCount: number | null;
+}
+
+export interface PreparedRecurringResult {
+  row: SyncRecurringTaskRow | null;
+  error: string | null;
+}
+
+const READ_ONLY_MODE_ERROR: string = '该循环模式当前版本仅支持只读展示';
 const WEEKDAY_LABELS: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const CRON_WEEKDAYS: string[] = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const CRON_MONTHS: string[] = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -34,17 +76,9 @@ const MAKEUP_WORKDAYS: string[] = [
 ];
 
 export function describeRepeatMode(value: RepeatModeValue): string {
-  switch (parseRepeatMode(value)) {
-    case RepeatMode.INTERVAL_RANGE: return '区间间隔';
-    case RepeatMode.DAILY: return '每天固定时间';
-    case RepeatMode.WEEKLY: return '每周固定时间';
-    case RepeatMode.MONTHLY: return '每月固定时间';
-    case RepeatMode.WORKDAY: return '法定工作日';
-    case RepeatMode.MONTHLY_LAST_DAY: return '每月最后一天';
-    case RepeatMode.MONTHLY_LAST_WORKDAY: return '每月最后一个工作日';
-    case RepeatMode.CRON: return 'Cron 表达式';
-    default: return `需升级（${value}）`;
-  }
+  const mode = parseRepeatMode(value);
+  const option = REPEAT_MODE_OPTIONS.find((item: RepeatModeOption): boolean => item.value === mode);
+  return option?.label ?? `需升级（${value}）`;
 }
 
 export function weekdaysToMask(weekdays: ReadonlyArray<number>): number {
@@ -74,6 +108,237 @@ export function earliestWeekdayFromMask(mask: number): number | null {
     }
   }
   return null;
+}
+
+function recurringWeekdayMask(row: SyncRecurringTaskRow): number {
+  const mask = (row.scheduleWeekdays ?? 0) & WEEKDAY_MASK_ALL;
+  return mask !== 0 || row.scheduleWeekday === null ? mask : weekdaysToMask([row.scheduleWeekday]);
+}
+
+export function createDefaultRecurringDraft(): RecurringDraft {
+  return {
+    description: '',
+    repeatMode: RepeatMode.INTERVAL_RANGE,
+    intervalMinutes: 60,
+    startTime: '08:00',
+    endTime: '17:30',
+    scheduleTime: '09:00',
+    scheduleWeekdays: WEEKDAY_MASK_WORKDAYS,
+    scheduleDay: 1,
+    cronExpression: '0 9 * * *',
+    tagsText: '',
+    endsOn: '',
+    remainingCount: null
+  };
+}
+
+function datePart(value: string | null): string {
+  return value?.trim().slice(0, 10) ?? '';
+}
+
+export function recurringDraftFromRow(row: SyncRecurringTaskRow): RecurringDraft {
+  return {
+    description: row.description,
+    repeatMode: parseRepeatMode(row.repeatMode),
+    intervalMinutes: row.intervalMinutes,
+    startTime: row.startTime ?? '',
+    endTime: row.endTime ?? '',
+    scheduleTime: row.scheduleTime ?? '09:00',
+    scheduleWeekdays: recurringWeekdayMask(row) || WEEKDAY_MASK_WORKDAYS,
+    scheduleDay: row.scheduleDay ?? 1,
+    cronExpression: row.cronExpression ?? '',
+    tagsText: row.tags,
+    endsOn: datePart(row.endsOn),
+    remainingCount: row.remainingCount
+  };
+}
+
+function isRecurringDate(value: string): boolean {
+  return value.length === 10 && parseBusinessDateTime(`${value}T00:00`) !== null;
+}
+
+export function isRecurringEnded(row: SyncRecurringTaskRow): boolean {
+  if (row.remainingCount !== null && row.remainingCount <= 0) {
+    return true;
+  }
+  const end = datePart(row.endsOn);
+  return isRecurringDate(end) && parseBusinessDateTime(row.nextTrigger) !== null && datePart(row.nextTrigger) > end;
+}
+
+function normalizeRecurringClock(value: string | null): string | null {
+  const parts = /^(\d{1,2}):(\d{1,2})(?::[0-5]\d)?$/.exec(value?.trim() ?? '');
+  if (parts === null || Number(parts[1]) > 23 || Number(parts[2]) > 59) {
+    return null;
+  }
+  return `${parts[1].padStart(2, '0')}:${parts[2].padStart(2, '0')}`;
+}
+
+export function formatRecurringRule(row: SyncRecurringTaskRow): string {
+  const time = normalizeRecurringClock(row.scheduleTime) ?? '-';
+  switch (parseRepeatMode(row.repeatMode)) {
+    case RepeatMode.DAILY: return `每天 ${time}`;
+    case RepeatMode.WEEKLY: return `${weekdayMaskToLabels(recurringWeekdayMask(row)).join('、') || '-'} ${time}`;
+    case RepeatMode.WORKDAY: return `法定工作日 ${time}`;
+    case RepeatMode.MONTHLY: return `每月 ${row.scheduleDay || '-'} 日 ${time}`;
+    case RepeatMode.MONTHLY_LAST_DAY: return `每月最后一天 ${time}`;
+    case RepeatMode.MONTHLY_LAST_WORKDAY: return `每月最后一个工作日 ${time}`;
+    case RepeatMode.CRON: return row.cronExpression || '-';
+    case RepeatMode.INTERVAL_RANGE: {
+      const start = normalizeRecurringClock(row.startTime) ?? '00:00';
+      const end = normalizeRecurringClock(row.endTime) ?? '23:59';
+      return `每 ${row.intervalMinutes} 分钟（${start} - ${end}）`;
+    }
+    default: return `需升级（${row.repeatMode}）`;
+  }
+}
+
+export function formatRecurringEnd(row: SyncRecurringTaskRow, ref: Date = now()): string {
+  const parts: string[] = [];
+  const end = datePart(row.endsOn);
+  if (isRecurringDate(end)) {
+    const year = Number(end.slice(0, 4));
+    const yearLabel = year === ref.getFullYear() ? '' : `${year}年`;
+    parts.push(`到 ${yearLabel}${Number(end.slice(5, 7))}月${Number(end.slice(8, 10))}日`);
+  }
+  if (row.remainingCount !== null) {
+    parts.push(`剩 ${Math.max(0, row.remainingCount)} 次`);
+  }
+  return parts.join('，');
+}
+
+function validateRecurringRule(draft: RecurringDraft): string | null {
+  if (draft.repeatMode === RepeatMode.INTERVAL_RANGE) {
+    if (!Number.isFinite(draft.intervalMinutes) || draft.intervalMinutes < 1) {
+      return '间隔分钟数必须大于 0';
+    }
+    const start = normalizeRecurringClock(draft.startTime);
+    const end = normalizeRecurringClock(draft.endTime);
+    if ((start === null && draft.startTime.trim() !== '') || (end === null && draft.endTime.trim() !== '')) {
+      return '开始和结束时间格式无效，应为 HH:MM';
+    }
+    return start !== null && end !== null && start > end ? '开始时间不能晚于结束时间' : null;
+  }
+  if (draft.repeatMode === RepeatMode.CRON) {
+    return draft.cronExpression.trim() === '' ? 'Cron 表达式不能为空' : null;
+  }
+  if (normalizeRecurringClock(draft.scheduleTime) === null) {
+    return '触发时间格式无效，应为 HH:MM';
+  }
+  if (draft.repeatMode === RepeatMode.WEEKLY) {
+    const mask = draft.scheduleWeekdays;
+    if (!Number.isInteger(mask) || mask < 0 || mask > WEEKDAY_MASK_ALL) {
+      return '每周模式中的周几无效';
+    }
+    return mask === 0 ? '每周模式至少需要选择一天' : null;
+  }
+  if (draft.repeatMode === RepeatMode.MONTHLY &&
+    (!Number.isInteger(draft.scheduleDay) || draft.scheduleDay < 1 || draft.scheduleDay > 31)) {
+    return '每月模式中的几号必须是 1 到 31 之间的整数';
+  }
+  return null;
+}
+
+export function validateRecurringDraft(draft: RecurringDraft): string | null {
+  if (draft.description.trim() === '') {
+    return '请输入循环提醒内容';
+  }
+  if (!isKnownRepeatMode(draft.repeatMode)) {
+    return '未知的循环模式';
+  }
+  const ruleError = validateRecurringRule(draft);
+  if (ruleError !== null) {
+    return ruleError;
+  }
+  const endsOn = draft.endsOn.trim();
+  if (endsOn !== '' && !isRecurringDate(endsOn)) {
+    return '结束日期格式无效';
+  }
+  const count = draft.remainingCount;
+  if (count !== null && (!Number.isInteger(count) || count < 0 || count > MAX_REPEAT_COUNT)) {
+    return `次数需为 0 到 ${MAX_REPEAT_COUNT} 之间的整数`;
+  }
+  return null;
+}
+
+function applyRecurringDraft(row: SyncRecurringTaskRow, draft: RecurringDraft): void {
+  const mode = draft.repeatMode;
+  const interval = draft.intervalMinutes;
+  row.description = draft.description.trim();
+  row.repeatMode = mode;
+  row.intervalMinutes = Number.isFinite(interval) ? Math.max(1, Math.trunc(interval)) : 1;
+  row.startTime = mode === RepeatMode.INTERVAL_RANGE ? normalizeRecurringClock(draft.startTime) : null;
+  row.endTime = mode === RepeatMode.INTERVAL_RANGE ? normalizeRecurringClock(draft.endTime) : null;
+  row.scheduleTime = mode === RepeatMode.INTERVAL_RANGE || mode === RepeatMode.CRON ?
+    null : normalizeRecurringClock(draft.scheduleTime);
+  row.scheduleWeekdays = mode === RepeatMode.WEEKLY ? draft.scheduleWeekdays : null;
+  row.scheduleWeekday = row.scheduleWeekdays === null ? null : earliestWeekdayFromMask(row.scheduleWeekdays);
+  row.scheduleDay = mode === RepeatMode.MONTHLY ? draft.scheduleDay : null;
+  row.cronExpression = mode === RepeatMode.CRON ? draft.cronExpression.trim() : null;
+  row.tags = tagsToDb(draft.tagsText.split(/[,，]/));
+  row.endsOn = draft.endsOn.trim() || null;
+  row.remainingCount = draft.remainingCount;
+}
+
+function prepareRecurringTrigger(row: SyncRecurringTaskRow, base: Date): PreparedRecurringResult {
+  const next = computeRawNextTrigger(row, base);
+  if (next === null) {
+    const error = parseRepeatMode(row.repeatMode) === RepeatMode.CRON ?
+      'Cron 表达式无效或没有未来触发时间' : '无法计算下次提醒时间';
+    return { row: null, error: error };
+  }
+  row.nextTrigger = next;
+  return { row: row, error: null };
+}
+
+export function prepareCreateRecurring(draft: RecurringDraft, base: Date = now(), id?: string,
+  timestamp?: string): PreparedRecurringResult {
+  const error = validateRecurringDraft(draft);
+  if (error !== null) {
+    return { row: null, error: error };
+  }
+  const row = createDefaultRecurringRow(id, timestamp ?? formatDateTime(base));
+  applyRecurringDraft(row, draft);
+  const prepared = prepareRecurringTrigger(row, base);
+  if (prepared.row !== null && isRecurringEnded(row)) {
+    const reason = row.remainingCount === 0 ? '提醒次数需大于 0' :
+      `结束日期早于第一次提醒（${row.nextTrigger.replace('T', ' ')}）`;
+    return { row: null, error: reason };
+  }
+  return prepared;
+}
+
+export function prepareUpdateRecurring(existing: SyncRecurringTaskRow, draft: RecurringDraft,
+  base: Date = now()): PreparedRecurringResult {
+  if (!isKnownRepeatMode(parseRepeatMode(existing.repeatMode))) {
+    return { row: null, error: READ_ONLY_MODE_ERROR };
+  }
+  const error = validateRecurringDraft(draft);
+  if (error !== null) {
+    return { row: null, error: error };
+  }
+  const row = cloneRecurringRow(existing);
+  applyRecurringDraft(row, draft);
+  const prepared = prepareRecurringTrigger(row, base);
+  if (prepared.row !== null) {
+    const wasEnded = existing.isPaused && isRecurringEnded(existing);
+    row.isPaused = isRecurringEnded(row) || (existing.isPaused && !wasEnded);
+  }
+  return prepared;
+}
+
+export function prepareResumeRecurring(existing: SyncRecurringTaskRow, base: Date = now()): PreparedRecurringResult {
+  if (!isKnownRepeatMode(parseRepeatMode(existing.repeatMode))) {
+    return { row: null, error: READ_ONLY_MODE_ERROR };
+  }
+  const row = cloneRecurringRow(existing);
+  const prepared = prepareRecurringTrigger(row, base);
+  if (prepared.row !== null) {
+    if (isRecurringEnded(row)) {
+      return { row: null, error: `已到结束条件（${formatRecurringEnd(row, base)}），请先编辑结束条件` };
+    }
+    row.isPaused = false;
+  }
+  return prepared;
 }
 
 function isWorkday(date: Date): boolean {
@@ -117,7 +382,8 @@ export function isQuietTime(start: string, end: string, ref: Date = now()): bool
   return from < to ? minute >= from && minute < to : minute >= from || minute < to;
 }
 
-function regularEnded(row: SyncRecurringTaskRow, candidate: Date): boolean {
+// 调度沿用旧行为，遇到无法解析的结束日期时停止常规提醒。
+function regularEnded(row: SyncRecurringTaskRow, candidateDay: string): boolean {
   if (row.remainingCount !== null && row.remainingCount <= 0) {
     return true;
   }
@@ -126,7 +392,7 @@ function regularEnded(row: SyncRecurringTaskRow, candidate: Date): boolean {
     return false;
   }
   const date = parseBusinessDateTime(end.length === 10 ? end + 'T00:00' : end);
-  return date === null || formatDate(candidate) > formatDate(date);
+  return date === null || candidateDay > formatDate(date);
 }
 
 export function effectiveRecurringTrigger(row: SyncRecurringTaskRow): string | null {
@@ -134,7 +400,7 @@ export function effectiveRecurringTrigger(row: SyncRecurringTaskRow): string | n
     return null;
   }
   const next = parseBusinessDateTime(row.nextTrigger);
-  const regular = row.isPaused || next === null || regularEnded(row, next) ? null : row.nextTrigger;
+  const regular = row.isPaused || next === null || regularEnded(row, formatDate(next)) ? null : row.nextTrigger;
   if (row.tempTrigger === null || parseBusinessDateTime(row.tempTrigger) === null) {
     return regular;
   }
@@ -168,10 +434,7 @@ function intervalNext(row: SyncRecurringTaskRow, base: Date): Date | null {
 }
 
 function calendarDayNext(mode: RepeatModeValue, row: SyncRecurringTaskRow, base: Date, minute: number): Date | null {
-  let mask = (row.scheduleWeekdays ?? 0) & 0x7f;
-  if (mask === 0 && row.scheduleWeekday !== null) {
-    mask = weekdaysToMask([row.scheduleWeekday]);
-  }
+  const mask = recurringWeekdayMask(row);
   const maxDays = mode === RepeatMode.WORKDAY ? 60 : mode === RepeatMode.WEEKLY ? 7 : 1;
   for (let offset = 0; offset <= maxDays; offset++) {
     const candidate = atMinute(addDays(base, offset), minute);
@@ -333,7 +596,7 @@ function cronNext(expression: string | null, base: Date): Date | null {
   return null;
 }
 
-export function computeNextTrigger(row: SyncRecurringTaskRow, base: Date = now()): string | null {
+function computeRawNextTrigger(row: SyncRecurringTaskRow, base: Date): string | null {
   if (row.deletedAt !== null || !Number.isFinite(base.getTime())) {
     return null;
   }
@@ -363,10 +626,15 @@ export function computeNextTrigger(row: SyncRecurringTaskRow, base: Date = now()
         return null;
     }
   }
-  if (next === null || !Number.isFinite(next.getTime()) || next.getTime() <= base.getTime() || regularEnded(row, next)) {
+  if (next === null || !Number.isFinite(next.getTime()) || next.getTime() <= base.getTime()) {
     return null;
   }
   const formatted = formatDateTime(next);
   // 秒精度的存储值同样必须严格晚于基准。
   return compareBusinessDateTime(formatted, formatDateTime(base)) > 0 ? formatted : null;
+}
+
+export function computeNextTrigger(row: SyncRecurringTaskRow, base: Date = now()): string | null {
+  const next = computeRawNextTrigger(row, base);
+  return next === null || regularEnded(row, datePart(next)) ? null : next;
 }

@@ -1,5 +1,7 @@
 import { tagsFromDb } from '../../common/normalize';
-import { describeRepeatMode, effectiveRecurringTrigger } from '../../common/recurrence';
+import {
+  describeRepeatMode, effectiveRecurringTrigger, formatRecurringEnd, formatRecurringRule, isRecurringEnded
+} from '../../common/recurrence';
 import {
   addDays, compareBusinessDateTime, formatDate, formatRelativeBusinessTime, isSameLocalDay, now, parseBusinessDateTime
 } from '../../common/time';
@@ -21,9 +23,33 @@ interface DayCell {
 export struct TasksView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
-  @Local segmentIndex: number = 0; // 0: 待办, 1: 循环, 2: 日历
   @Local activeFilter: string = 'all';
   @Local selectedDayOffset: number = 0;
+
+  private openRecurringEditor(id: string): void {
+    const param: RouteParamId = { id: id };
+    this.navPathStack.pushPathByName('RecurringDetailPage', param);
+  }
+
+  private getRecurringSubtitle(item: SyncRecurringTaskRow): string {
+    const rule = formatRecurringRule(item);
+    const endText = formatRecurringEnd(item);
+    return endText.length > 0 ? `${rule} · ${endText}` : rule;
+  }
+
+  private getRecurringNextText(item: SyncRecurringTaskRow): string {
+    if (!isKnownRepeatMode(parseRepeatMode(item.repeatMode))) {
+      return '当前版本不支持调度';
+    }
+    if (item.isPaused && isRecurringEnded(item)) {
+      return '已到结束条件，点击可重新配置';
+    }
+    const trigger = effectiveRecurringTrigger(item);
+    if (trigger === null) {
+      return item.isPaused ? '已暂停' : '暂无后续触发';
+    }
+    return `下次：${formatRelativeBusinessTime(trigger)}`;
+  }
 
   private getPendingTasks(): SyncTaskRow[] {
     return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status !== TaskStatus.COMPLETED);
@@ -109,13 +135,13 @@ export struct TasksView {
   private buildSegmentPill(label: string, idx: number) {
     Text(label)
       .fontSize(13)
-      .fontWeight(this.segmentIndex === idx ? FontWeight.Bold : FontWeight.Medium)
-      .fontColor(this.segmentIndex === idx ? $r('app.color.text_on_brand') : $r('app.color.text_muted'))
-      .backgroundColor(this.segmentIndex === idx ? $r('app.color.brand_primary') : Color.Transparent)
+      .fontWeight(this.store.tasksSegmentIndex === idx ? FontWeight.Bold : FontWeight.Medium)
+      .fontColor(this.store.tasksSegmentIndex === idx ? $r('app.color.text_on_brand') : $r('app.color.text_muted'))
+      .backgroundColor(this.store.tasksSegmentIndex === idx ? $r('app.color.brand_primary') : Color.Transparent)
       .padding({ left: 14, right: 14, top: 7, bottom: 7 })
       .borderRadius(999)
       .onClick(() => {
-        this.segmentIndex = idx;
+        this.store.tasksSegmentIndex = idx;
       })
   }
 
@@ -157,6 +183,20 @@ export struct TasksView {
 
         Blank()
 
+        if (this.store.tasksSegmentIndex === 1) {
+          Button('+ 新建')
+            .type(ButtonType.Capsule)
+            .height(34)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_on_brand'))
+            .backgroundColor($r('app.color.brand_primary'))
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.openRecurringEditor('');
+            })
+        }
+
         Button('搜')
           .type(ButtonType.Circle)
           .width(34)
@@ -172,7 +212,7 @@ export struct TasksView {
       .width('100%')
       .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
 
-      if (this.segmentIndex === 0) {
+      if (this.store.tasksSegmentIndex === 0) {
         // 筛选芯片条
         Scroll() {
           Row({ space: 8 }) {
@@ -225,20 +265,32 @@ export struct TasksView {
           .padding({ left: 16, right: 16, bottom: 96 })
           .scrollBar(BarState.Off)
         }
-      } else if (this.segmentIndex === 1) {
+      } else if (this.store.tasksSegmentIndex === 1) {
         // 循环提醒列表
         if (this.store.recurrings.length === 0) {
-          Column({ space: 8 }) {
+          Column({ space: 10 }) {
             Text('暂无循环提醒')
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_primary'))
-            Text('桌面端创建的全部循环提醒将自动同步至此')
+            Text('点击下方按钮或右下角 + 创建循环提醒，云端多端实时同步')
               .fontSize(12)
               .fontColor($r('app.color.text_muted'))
+            Button('+ 新建循环提醒')
+              .type(ButtonType.Capsule)
+              .height(38)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_on_brand'))
+              .backgroundColor($r('app.color.brand_primary'))
+              .padding({ left: 18, right: 18 })
+              .margin({ top: 6 })
+              .onClick(() => {
+                this.openRecurringEditor('');
+              })
           }
           .width('100%')
-          .padding({ top: 64 })
+          .padding({ top: 64, left: 24, right: 24 })
           .alignItems(HorizontalAlign.Center)
         } else {
           List({ space: 10 }) {
@@ -251,12 +303,21 @@ export struct TasksView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(item.isPaused ? $r('app.color.text_faint') : $r('app.color.text_title'))
                       .layoutWeight(1)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
 
                     if (!isKnownRepeatMode(parseRepeatMode(item.repeatMode))) {
                       Text('只读模式')
                         .fontSize(11)
                         .fontColor($r('app.color.semantic_warning_text'))
                         .backgroundColor($r('app.color.semantic_warning_soft'))
+                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .borderRadius(999)
+                    } else if (item.isPaused && isRecurringEnded(item)) {
+                      Text('已结束')
+                        .fontSize(11)
+                        .fontColor($r('app.color.text_muted'))
+                        .backgroundColor($r('app.color.bg_muted'))
                         .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                         .borderRadius(999)
                     } else {
@@ -273,18 +334,34 @@ export struct TasksView {
                   }
                   .width('100%')
 
+                  Text(this.getRecurringSubtitle(item))
+                    .fontSize(12)
+                    .fontColor($r('app.color.text_muted'))
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+
                   Row({ space: 8 }) {
                     Text(describeRepeatMode(item.repeatMode))
-                      .fontSize(12)
+                      .fontSize(11)
                       .fontColor($r('app.color.semantic_success_text'))
                       .backgroundColor($r('app.color.semantic_success_soft'))
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(999)
 
-                    Text(`下次：${formatRelativeBusinessTime(effectiveRecurringTrigger(item))}`)
+                    Text(this.getRecurringNextText(item))
                       .fontSize(12)
                       .fontColor($r('app.color.text_muted'))
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                    Text(isKnownRepeatMode(parseRepeatMode(item.repeatMode)) ? '编辑 ›' : '查看 ›')
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_faint'))
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
 
                   if (tagsFromDb(item.tags).length > 0) {
                     Flex({ wrap: FlexWrap.Wrap }) {
@@ -306,8 +383,11 @@ export struct TasksView {
                 .borderRadius(16)
                 .border({ width: 1, color: $r('app.color.border_subtle') })
                 .alignItems(HorizontalAlign.Start)
+                .onClick(() => {
+                  this.openRecurringEditor(item.id);
+                })
               }
-            }, (item: SyncRecurringTaskRow) => `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}`)
+            }, (item: SyncRecurringTaskRow) => `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}:${item.nextTrigger}`)
           }
           .width('100%')
           .layoutWeight(1)

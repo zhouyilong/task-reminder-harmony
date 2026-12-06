@@ -267,6 +267,7 @@ export struct MineView {
                 iconBg: $r('app.color.semantic_success_soft'),
                 iconFg: $r('app.color.semantic_success_text'),
                 onTap: () => {
+                  this.store.tasksSegmentIndex = 1;
                   this.store.activeTabIndex = 1;
                 }
               })

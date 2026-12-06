@@ -3,6 +3,7 @@ import { AppStorageV2 } from '@kit.ArkUI';
 import { DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS } from '../common/constants';
 import { Logger } from '../common/logger';
 import { normalizeProject, normalizeStickyColor, tagsToDb } from '../common/normalize';
+import { prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft } from '../common/recurrence';
 import { formatTimeHM, now, nowString } from '../common/time';
 import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
@@ -78,6 +79,7 @@ export class AppStore {
   @Trace showQuickAdd: boolean = false;
   @Trace quickAddInitialText: string = '';
   @Trace activeTabIndex: number = 0;
+  @Trace tasksSegmentIndex: number = 0;
 
   private appContext: common.UIAbilityContext | null = null;
   private toastTimer: number = -1;
@@ -335,16 +337,78 @@ export class AppStore {
     await this.reloadLocalData();
   }
 
-  async toggleRecurringPause(item: SyncRecurringTaskRow): Promise<void> {
+  getRecurringById(id: string): SyncRecurringTaskRow | null {
+    return this.recurrings.find((row: SyncRecurringTaskRow): boolean => row.id === id) ?? null;
+  }
+
+  async createRecurring(draft: RecurringDraft): Promise<SyncRecurringTaskRow> {
+    const prepared = prepareCreateRecurring(draft);
+    const row = prepared.row;
+    if (row === null) {
+      throw new Error(prepared.error ?? '无法创建循环提醒');
+    }
+    await AppRuntime.getInstance().getRecurringDao().insert(row);
+    await this.reloadLocalData();
+    this.showToast('已创建循环提醒');
+    return row;
+  }
+
+  async updateRecurring(id: string, draft: RecurringDraft): Promise<void> {
+    const dao = AppRuntime.getInstance().getRecurringDao();
+    const existing = await dao.getById(id) ?? this.getRecurringById(id);
+    if (existing === null || existing.deletedAt !== null) {
+      throw new Error('循环提醒不存在');
+    }
+    const prepared = prepareUpdateRecurring(existing, draft);
+    const row = prepared.row;
+    if (row === null) {
+      throw new Error(prepared.error ?? '无法保存循环提醒');
+    }
     const patch: RecurringUpdatePatch = {
-      isPaused: !item.isPaused
+      description: row.description,
+      repeatMode: row.repeatMode,
+      intervalMinutes: row.intervalMinutes,
+      startTime: row.startTime,
+      endTime: row.endTime,
+      scheduleTime: row.scheduleTime,
+      scheduleWeekday: row.scheduleWeekday,
+      scheduleWeekdays: row.scheduleWeekdays,
+      scheduleDay: row.scheduleDay,
+      cronExpression: row.cronExpression,
+      tags: row.tags,
+      endsOn: row.endsOn,
+      remainingCount: row.remainingCount,
+      nextTrigger: row.nextTrigger,
+      isPaused: row.isPaused
     };
-    const updated = await AppRuntime.getInstance().getRecurringDao().update(item.id, patch);
+    if (!await dao.update(id, patch)) {
+      throw new Error('循环提醒不存在或当前不可编辑');
+    }
+    await this.reloadLocalData();
+    this.showToast('已保存循环提醒');
+  }
+
+  async toggleRecurringPause(item: SyncRecurringTaskRow): Promise<void> {
+    const dao = AppRuntime.getInstance().getRecurringDao();
+    const patch: RecurringUpdatePatch = { isPaused: !item.isPaused };
+    if (item.isPaused) {
+      const existing = await dao.getById(item.id) ?? item;
+      const prepared = prepareResumeRecurring(existing);
+      if (prepared.row === null) {
+        this.showToast(prepared.error ?? '无法恢复循环提醒');
+        return;
+      }
+      patch.nextTrigger = prepared.row.nextTrigger;
+    }
+    const updated = await dao.update(item.id, patch);
     if (!updated) {
       this.showToast('该循环模式当前版本仅支持只读展示');
       return;
     }
     await this.reloadLocalData();
+    if (item.isPaused) {
+      this.showToast('已恢复循环提醒');
+    }
   }
 
   async deleteRecurring(id: string): Promise<void> {

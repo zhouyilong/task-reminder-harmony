@@ -1,0 +1,449 @@
+import { describe, expect, it } from '@ohos/hypium';
+import {
+  computeNextTrigger, createDefaultRecurringDraft, formatRecurringEnd, formatRecurringRule, isRecurringEnded,
+  MAX_REPEAT_COUNT, PreparedRecurringResult, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring,
+  REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, validateRecurringDraft, WEEKDAY_MASK_ALL,
+  WEEKDAY_MASK_WORKDAYS, weekdaysToMask
+} from '../main/ets/common/recurrence';
+import { RepeatMode, RepeatModeValue, TaskStatus, TaskType } from '../main/ets/models/kinds';
+import { createDefaultRecurringRow, SyncRecurringTaskRow } from '../main/ets/models/syncModels';
+
+const RECURRING_ID: string = 'recurring-test';
+const RECURRING_TIMESTAMP: string = '2026-02-13T10:15:00';
+
+interface RecurringCreateCase {
+  mode: RepeatModeValue;
+  trigger: string;
+  rule: string;
+}
+
+function recurringBase(): Date {
+  return new Date(2026, 1, 13, 10, 15);
+}
+
+function dailyRecurringDraft(): RecurringDraft {
+  const draft = createDefaultRecurringDraft();
+  draft.description = '例行提醒';
+  draft.repeatMode = RepeatMode.DAILY;
+  return draft;
+}
+
+function requireRecurringRow(prepared: PreparedRecurringResult): SyncRecurringTaskRow {
+  expect(prepared.error).assertNull();
+  if (prepared.row === null) {
+    throw new Error(prepared.error ?? '缺少循环提醒');
+  }
+  return prepared.row;
+}
+
+export default function recurringTest(): void {
+  describe('RecurringDraft', () => {
+    it('providesDefaultValuesAndAllModeOptionsInOrder', 0, () => {
+      const draft = createDefaultRecurringDraft();
+      expect(draft.description).assertEqual('');
+      expect(draft.repeatMode).assertEqual(RepeatMode.INTERVAL_RANGE);
+      expect(draft.intervalMinutes).assertEqual(60);
+      expect(draft.startTime).assertEqual('08:00');
+      expect(draft.endTime).assertEqual('17:30');
+      expect(draft.scheduleTime).assertEqual('09:00');
+      expect(draft.scheduleWeekdays).assertEqual(0x1f);
+      expect(draft.scheduleDay).assertEqual(1);
+      expect(draft.cronExpression).assertEqual('0 9 * * *');
+      expect(draft.tagsText).assertEqual('');
+      expect(draft.endsOn).assertEqual('');
+      expect(draft.remainingCount).assertNull();
+      const expectedModes: RepeatModeValue[] = [
+        RepeatMode.INTERVAL_RANGE, RepeatMode.DAILY, RepeatMode.WORKDAY, RepeatMode.WEEKLY, RepeatMode.MONTHLY,
+        RepeatMode.MONTHLY_LAST_DAY, RepeatMode.MONTHLY_LAST_WORKDAY, RepeatMode.CRON
+      ];
+      expect(REPEAT_MODE_OPTIONS.length).assertEqual(expectedModes.length);
+      for (let index = 0; index < expectedModes.length; index++) {
+        expect(REPEAT_MODE_OPTIONS[index].value).assertEqual(expectedModes[index]);
+      }
+    });
+
+    it('readsStoredFieldsAndKeepsLegacyWeekdaysEditable', 0, () => {
+      const row = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      row.description = '旧循环';
+      row.repeatMode = RepeatMode.WEEKLY;
+      row.intervalMinutes = 30;
+      row.scheduleTime = '12:15';
+      row.scheduleWeekday = 7;
+      row.tags = 'one,二';
+      row.endsOn = '2026-12-31T22:00:00';
+      row.remainingCount = 0;
+      const draft = recurringDraftFromRow(row);
+      expect(draft.description).assertEqual(row.description);
+      expect(draft.repeatMode).assertEqual(RepeatMode.WEEKLY);
+      expect(draft.intervalMinutes).assertEqual(30);
+      expect(draft.scheduleTime).assertEqual('12:15');
+      expect(draft.scheduleWeekdays).assertEqual(0x40);
+      expect(draft.endsOn).assertEqual('2026-12-31');
+      expect(draft.remainingCount).assertEqual(0);
+      expect(draft.tagsText).assertEqual(row.tags);
+      expect(formatRecurringRule(row)).assertEqual('周日 12:15');
+
+      row.scheduleWeekdays = 0x05;
+      expect(recurringDraftFromRow(row).scheduleWeekdays).assertEqual(0x05);
+      row.scheduleWeekdays = 0x80;
+      row.scheduleWeekday = 8;
+      row.endsOn = null;
+      row.remainingCount = null;
+      const fallback = recurringDraftFromRow(row);
+      expect(fallback.scheduleWeekdays).assertEqual(WEEKDAY_MASK_WORKDAYS);
+      expect(fallback.endsOn).assertEqual('');
+      expect(fallback.remainingCount).assertNull();
+    });
+
+    it('validatesDescriptionsModesAndIntervalClocks', 0, () => {
+      const draft = createDefaultRecurringDraft();
+      draft.description = ' \t ';
+      expect(validateRecurringDraft(draft)).assertEqual('请输入循环提醒内容');
+      draft.description = '有效提醒';
+      draft.repeatMode = 'BIWEEKLY';
+      expect(validateRecurringDraft(draft)).assertEqual('未知的循环模式');
+      draft.repeatMode = RepeatMode.INTERVAL_RANGE;
+      draft.intervalMinutes = 0;
+      expect(validateRecurringDraft(draft)).assertEqual('间隔分钟数必须大于 0');
+      draft.intervalMinutes = Number.POSITIVE_INFINITY;
+      expect(validateRecurringDraft(draft)).assertEqual('间隔分钟数必须大于 0');
+      draft.intervalMinutes = 1;
+      draft.startTime = '24:00';
+      expect(validateRecurringDraft(draft)).assertEqual('开始和结束时间格式无效，应为 HH:MM');
+      draft.startTime = '9:60';
+      expect(validateRecurringDraft(draft)).assertEqual('开始和结束时间格式无效，应为 HH:MM');
+      draft.startTime = '9:5';
+      draft.endTime = '08:59';
+      expect(validateRecurringDraft(draft)).assertEqual('开始时间不能晚于结束时间');
+      draft.endTime = '09:05';
+      expect(validateRecurringDraft(draft)).assertNull();
+    });
+
+    it('validatesCalendarModeFieldsAndCronPresence', 0, () => {
+      const draft = dailyRecurringDraft();
+      draft.scheduleTime = '';
+      expect(validateRecurringDraft(draft)).assertEqual('触发时间格式无效，应为 HH:MM');
+      draft.scheduleTime = '09:05';
+      draft.repeatMode = RepeatMode.WEEKLY;
+      draft.scheduleWeekdays = 0;
+      expect(validateRecurringDraft(draft)).assertEqual('每周模式至少需要选择一天');
+      draft.scheduleWeekdays = WEEKDAY_MASK_ALL + 2;
+      expect(validateRecurringDraft(draft)).assertEqual('每周模式中的周几无效');
+      draft.scheduleWeekdays = WEEKDAY_MASK_ALL;
+      expect(validateRecurringDraft(draft)).assertNull();
+      draft.repeatMode = RepeatMode.MONTHLY;
+      const invalidDays: number[] = [0, 1.5, 32];
+      for (const day of invalidDays) {
+        draft.scheduleDay = day;
+        expect(validateRecurringDraft(draft)).assertEqual('每月模式中的几号必须是 1 到 31 之间的整数');
+      }
+      draft.scheduleDay = 31;
+      expect(validateRecurringDraft(draft)).assertNull();
+      draft.repeatMode = RepeatMode.CRON;
+      draft.cronExpression = '   ';
+      expect(validateRecurringDraft(draft)).assertEqual('Cron 表达式不能为空');
+    });
+
+    it('validatesRealCalendarDatesAndIntegerRepeatCounts', 0, () => {
+      const draft = dailyRecurringDraft();
+      const invalidDates: string[] = ['2026-02-30', '2026-02-29', '2026-13-01', '2026-1-01', '2026-01-01T12:00:00'];
+      for (const date of invalidDates) {
+        draft.endsOn = date;
+        expect(validateRecurringDraft(draft)).assertEqual('结束日期格式无效');
+      }
+      draft.endsOn = '2028-02-29';
+      const invalidCounts: number[] = [-1, 1.5, MAX_REPEAT_COUNT + 1, Number.NaN];
+      for (const count of invalidCounts) {
+        draft.remainingCount = count;
+        expect(validateRecurringDraft(draft)).assertEqual('次数需为 0 到 9999 之间的整数');
+      }
+      draft.remainingCount = MAX_REPEAT_COUNT;
+      expect(validateRecurringDraft(draft)).assertNull();
+      draft.remainingCount = 0;
+      expect(validateRecurringDraft(draft)).assertNull();
+    });
+  });
+
+  describe('RecurringPreparation', () => {
+    it('createsAndEditsAnIntervalWithoutTimeBounds', 0, () => {
+      const draft = createDefaultRecurringDraft();
+      draft.description = '全天提醒';
+      draft.startTime = '';
+      draft.endTime = '';
+      expect(validateRecurringDraft(draft)).assertNull();
+      const created = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      expect(created.startTime).assertNull();
+      expect(created.endTime).assertNull();
+      expect(created.nextTrigger).assertEqual('2026-02-13T11:15:00');
+
+      const synced = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      synced.description = '桌面端同步的全天提醒';
+      const edit = recurringDraftFromRow(synced);
+      expect(edit.startTime).assertEqual('');
+      expect(edit.endTime).assertEqual('');
+      edit.description = '更新全天提醒';
+      const updated = requireRecurringRow(prepareUpdateRecurring(synced, edit, recurringBase()));
+      expect(updated.description).assertEqual('更新全天提醒');
+      expect(updated.startTime).assertNull();
+      expect(updated.endTime).assertNull();
+      expect(updated.nextTrigger).assertEqual('2026-02-13T11:15:00');
+    });
+
+    it('acceptsEitherTimeBoundAndRejectsInvalidNonemptyClocks', 0, () => {
+      const draft = createDefaultRecurringDraft();
+      draft.description = '单侧时段';
+      draft.startTime = ' 11:5 ';
+      draft.endTime = ' \t ';
+      const startOnly = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      expect(startOnly.startTime).assertEqual('11:05');
+      expect(startOnly.endTime).assertNull();
+      expect(startOnly.nextTrigger).assertEqual('2026-02-13T11:05:00');
+
+      draft.startTime = ' \t ';
+      draft.endTime = ' 10:00 ';
+      const endOnly = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      expect(endOnly.startTime).assertNull();
+      expect(endOnly.endTime).assertEqual('10:00');
+      expect(endOnly.nextTrigger).assertEqual('2026-02-14T00:00:00');
+
+      draft.startTime = '24:00';
+      draft.endTime = '';
+      expect(validateRecurringDraft(draft)).assertEqual('开始和结束时间格式无效，应为 HH:MM');
+      draft.startTime = '';
+      draft.endTime = ' 24:00 ';
+      expect(validateRecurringDraft(draft)).assertEqual('开始和结束时间格式无效，应为 HH:MM');
+    });
+
+    it('trimsEndDatesBeforeValidationAndStorage', 0, () => {
+      const draft = dailyRecurringDraft();
+      draft.endsOn = ' 2026-02-14\t';
+      const created = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      expect(created.endsOn).assertEqual('2026-02-14');
+
+      draft.endsOn = ' \t ';
+      const updated = requireRecurringRow(prepareUpdateRecurring(created, draft, recurringBase()));
+      expect(updated.endsOn).assertNull();
+
+      draft.endsOn = ' 2026-02-30 ';
+      expect(validateRecurringDraft(draft)).assertEqual('结束日期格式无效');
+    });
+
+    it('createsAllModesWithOnlyTheirScheduleFieldsAndNormalizesTags', 0, () => {
+      const cases: RecurringCreateCase[] = [
+        { mode: RepeatMode.INTERVAL_RANGE, trigger: '2026-02-13T11:15:00', rule: '每 60 分钟（08:05 - 17:03）' },
+        { mode: RepeatMode.DAILY, trigger: '2026-02-14T09:05:00', rule: '每天 09:05' },
+        { mode: RepeatMode.WORKDAY, trigger: '2026-02-14T09:05:00', rule: '法定工作日 09:05' },
+        { mode: RepeatMode.WEEKLY, trigger: '2026-02-15T09:05:00', rule: '周三、周五、周日 09:05' },
+        { mode: RepeatMode.MONTHLY, trigger: '2026-02-28T09:05:00', rule: '每月 31 日 09:05' },
+        { mode: RepeatMode.MONTHLY_LAST_DAY, trigger: '2026-02-28T09:05:00', rule: '每月最后一天 09:05' },
+        { mode: RepeatMode.MONTHLY_LAST_WORKDAY, trigger: '2026-02-28T09:05:00', rule: '每月最后一个工作日 09:05' },
+        { mode: RepeatMode.CRON, trigger: '2026-02-14T09:05:00', rule: '5 9 * * *' }
+      ];
+      const draft = dailyRecurringDraft();
+      draft.description = ' 例行提醒 ';
+      draft.startTime = ' 8:5 ';
+      draft.endTime = '17:3';
+      draft.scheduleTime = '9:5:00';
+      draft.scheduleWeekdays = weekdaysToMask([7, 3, 5]);
+      draft.scheduleDay = 31;
+      draft.cronExpression = ' 5 9 * * * ';
+      draft.tagsText = ' #Work，＃复盘,,work， 每周，';
+      for (const item of cases) {
+        draft.repeatMode = item.mode;
+        const row = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID, RECURRING_TIMESTAMP));
+        expect(row.id).assertEqual(RECURRING_ID);
+        expect(row.createdAt).assertEqual(RECURRING_TIMESTAMP);
+        expect(row.updatedAt).assertEqual(RECURRING_TIMESTAMP);
+        expect(row.type).assertEqual(TaskType.RECURRING);
+        expect(row.status).assertEqual(TaskStatus.PENDING);
+        expect(row.isPaused).assertFalse();
+        expect(row.description).assertEqual('例行提醒');
+        expect(row.repeatMode).assertEqual(item.mode);
+        expect(row.tags).assertEqual('Work,复盘,每周');
+        expect(row.nextTrigger).assertEqual(item.trigger);
+        expect(row.endsOn).assertNull();
+        expect(row.remainingCount).assertNull();
+        expect(formatRecurringRule(row)).assertEqual(item.rule);
+        const interval = item.mode === RepeatMode.INTERVAL_RANGE;
+        const weekly = item.mode === RepeatMode.WEEKLY;
+        const cron = item.mode === RepeatMode.CRON;
+        if (interval) {
+          expect(row.startTime).assertEqual('08:05');
+          expect(row.endTime).assertEqual('17:03');
+        } else {
+          expect(row.startTime).assertNull();
+          expect(row.endTime).assertNull();
+        }
+        if (weekly) {
+          expect(row.scheduleWeekday).assertEqual(3);
+          expect(row.scheduleWeekdays).assertEqual(0x54);
+        } else {
+          expect(row.scheduleWeekday).assertNull();
+          expect(row.scheduleWeekdays).assertNull();
+        }
+        if (interval || cron) {
+          expect(row.scheduleTime).assertNull();
+        } else {
+          expect(row.scheduleTime).assertEqual('09:05');
+        }
+        if (item.mode === RepeatMode.MONTHLY) {
+          expect(row.scheduleDay).assertEqual(31);
+        } else {
+          expect(row.scheduleDay).assertNull();
+        }
+        if (cron) {
+          expect(row.cronExpression).assertEqual('5 9 * * *');
+        } else {
+          expect(row.cronExpression).assertNull();
+        }
+      }
+    });
+
+    it('rejectsInvalidOrExhaustedCronSchedules', 0, () => {
+      const draft = dailyRecurringDraft();
+      draft.repeatMode = RepeatMode.CRON;
+      const invalidSchedules: string[] = ['*/0 9 * * *', '0 0 9 1 1 * 2020'];
+      for (const schedule of invalidSchedules) {
+        draft.cronExpression = schedule;
+        const prepared = prepareCreateRecurring(draft, recurringBase(), RECURRING_ID);
+        expect(prepared.row).assertNull();
+        expect(prepared.error).assertEqual('Cron 表达式无效或没有未来触发时间');
+      }
+    });
+
+    it('rejectsCreationAfterTheEndConditionAndIncludesTheEndDay', 0, () => {
+      const draft = dailyRecurringDraft();
+      draft.remainingCount = 0;
+      const exhausted = prepareCreateRecurring(draft, recurringBase(), RECURRING_ID);
+      expect(exhausted.row).assertNull();
+      expect(exhausted.error).assertEqual('提醒次数需大于 0');
+
+      draft.remainingCount = 3;
+      draft.endsOn = '2026-02-13';
+      const expired = prepareCreateRecurring(draft, recurringBase(), RECURRING_ID);
+      expect(expired.row).assertNull();
+      expect(expired.error).assertEqual('结束日期早于第一次提醒（2026-02-14 09:00:00）');
+
+      draft.endsOn = '2026-02-14';
+      const row = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      expect(row.nextTrigger).assertEqual('2026-02-14T09:00:00');
+      expect(row.endsOn).assertEqual('2026-02-14');
+      expect(row.remainingCount).assertEqual(3);
+      expect(isRecurringEnded(row)).assertFalse();
+    });
+
+    it('reopensEndedRowsOnEditAndPreservesTheirHistoryAndTemporaryTrigger', 0, () => {
+      const draft = dailyRecurringDraft();
+      const existing = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      existing.isPaused = true;
+      existing.remainingCount = 0;
+      existing.lastTriggered = '2026-02-13T09:00:00';
+      existing.tempTrigger = '2026-02-15T10:00:00';
+      existing.tempReplaces = '2026-02-15T09:00:00';
+      existing.status = TaskStatus.COMPLETED;
+      existing.completedAt = '2026-02-13T09:05:00';
+      draft.repeatMode = RepeatMode.CRON;
+      const row = requireRecurringRow(prepareUpdateRecurring(existing, draft, recurringBase()));
+      expect(row.isPaused).assertFalse();
+      expect(row.remainingCount).assertNull();
+      expect(row.scheduleTime).assertNull();
+      expect(row.cronExpression).assertEqual('0 9 * * *');
+      expect(row.nextTrigger).assertEqual('2026-02-14T09:00:00');
+      expect(row.id).assertEqual(existing.id);
+      expect(row.createdAt).assertEqual(existing.createdAt);
+      expect(row.updatedAt).assertEqual(existing.updatedAt);
+      expect(row.lastTriggered).assertEqual(existing.lastTriggered);
+      expect(row.tempTrigger).assertEqual(existing.tempTrigger);
+      expect(row.tempReplaces).assertEqual(existing.tempReplaces);
+      expect(row.status).assertEqual(existing.status);
+      expect(row.completedAt).assertEqual(existing.completedAt);
+      expect(existing.isPaused).assertTrue();
+      expect(existing.repeatMode).assertEqual(RepeatMode.DAILY);
+    });
+
+    it('pausesRunningRowsWhenEditTightensTheEndAndKeepsManualPauses', 0, () => {
+      const draft = dailyRecurringDraft();
+      const existing = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      draft.endsOn = '2026-02-13';
+      const ended = requireRecurringRow(prepareUpdateRecurring(existing, draft, recurringBase()));
+      expect(ended.isPaused).assertTrue();
+      expect(ended.nextTrigger).assertEqual('2026-02-14T09:00:00');
+      expect(isRecurringEnded(ended)).assertTrue();
+      expect(computeNextTrigger(ended, recurringBase())).assertNull();
+
+      draft.endsOn = '2026-02-15';
+      const reopened = requireRecurringRow(prepareUpdateRecurring(ended, draft, recurringBase()));
+      expect(reopened.isPaused).assertFalse();
+      existing.isPaused = true;
+      const manuallyPaused = requireRecurringRow(prepareUpdateRecurring(existing, draft, recurringBase()));
+      expect(manuallyPaused.isPaused).assertTrue();
+      expect(isRecurringEnded(manuallyPaused)).assertFalse();
+    });
+
+    it('recomputesTheNextTriggerBeforeCheckingWhetherResumeCanProceed', 0, () => {
+      const draft = dailyRecurringDraft();
+      draft.endsOn = '2026-02-14';
+      const existing = requireRecurringRow(prepareCreateRecurring(draft, recurringBase(), RECURRING_ID));
+      existing.isPaused = true;
+      const later = new Date(2026, 1, 14, 10);
+      expect(isRecurringEnded(existing)).assertFalse();
+      const expired = prepareResumeRecurring(existing, later);
+      expect(expired.row).assertNull();
+      expect(expired.error).assertEqual('已到结束条件（到 2月14日），请先编辑结束条件');
+
+      existing.endsOn = '2026-02-15';
+      existing.remainingCount = 0;
+      const exhausted = prepareResumeRecurring(existing, later);
+      expect(exhausted.row).assertNull();
+      expect(exhausted.error).assertEqual('已到结束条件（到 2月15日，剩 0 次），请先编辑结束条件');
+
+      existing.remainingCount = 1;
+      const resumed = requireRecurringRow(prepareResumeRecurring(existing, later));
+      expect(resumed.isPaused).assertFalse();
+      expect(resumed.nextTrigger).assertEqual('2026-02-15T09:00:00');
+      expect(resumed.remainingCount).assertEqual(1);
+      expect(existing.nextTrigger).assertEqual('2026-02-14T09:00:00');
+      expect(existing.isPaused).assertTrue();
+    });
+
+    it('preservesUnknownModesAndRejectsEditingAndResumingThem', 0, () => {
+      const existing = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      existing.repeatMode = 'BIWEEKLY';
+      existing.isPaused = true;
+      expect(recurringDraftFromRow(existing).repeatMode).assertEqual('BIWEEKLY');
+      expect(formatRecurringRule(existing)).assertEqual('需升级（BIWEEKLY）');
+      const updated = prepareUpdateRecurring(existing, dailyRecurringDraft(), recurringBase());
+      const resumed = prepareResumeRecurring(existing, recurringBase());
+      expect(updated.row).assertNull();
+      expect(resumed.row).assertNull();
+      expect(updated.error).assertEqual('该循环模式当前版本仅支持只读展示');
+      expect(resumed.error).assertEqual(updated.error);
+    });
+  });
+
+  describe('RecurringFormatting', () => {
+    it('formatsOpenIntervalsAndMissingCron', 0, () => {
+      const row = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      expect(formatRecurringRule(row)).assertEqual('每 60 分钟（00:00 - 23:59）');
+      row.repeatMode = RepeatMode.CRON;
+      expect(formatRecurringRule(row)).assertEqual('-');
+    });
+
+    it('formatsEndDateAndCountIndependentlyOrTogether', 0, () => {
+      const row = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      const ref = recurringBase();
+      expect(formatRecurringEnd(row, ref)).assertEqual('');
+      row.remainingCount = 3;
+      expect(formatRecurringEnd(row, ref)).assertEqual('剩 3 次');
+      row.endsOn = '2026-12-31T23:59:00';
+      expect(formatRecurringEnd(row, ref)).assertEqual('到 12月31日，剩 3 次');
+      row.remainingCount = null;
+      row.endsOn = '2027-01-15';
+      expect(formatRecurringEnd(row, ref)).assertEqual('到 2027年1月15日');
+      row.nextTrigger = '2027-01-16T00:00:00';
+      expect(isRecurringEnded(row)).assertTrue();
+      row.nextTrigger = '2027-01-15T23:59:59';
+      expect(isRecurringEnded(row)).assertFalse();
+    });
+  });
+}

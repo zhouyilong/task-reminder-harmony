@@ -1,4 +1,4 @@
-import { describeRepeatMode, effectiveRecurringTrigger } from '../../common/recurrence';
+import { effectiveRecurringTrigger, formatRecurringRule } from '../../common/recurrence';
 import { compareBusinessDateTime, formatTimeHM, isOverdue, isToday, now, parseBusinessDateTime } from '../../common/time';
 import { SyncStatusBadge } from '../../components/SyncStatusBadge';
 import { TaskItemCard } from '../../components/TaskItemCard';
@@ -111,7 +111,7 @@ export struct TodayView {
       const trigger = effectiveRecurringTrigger(rec);
       const dt = parseBusinessDateTime(trigger);
       const entry: TimelineEntry = {
-        key: `rec:${rec.id}`,
+        key: `rec:${rec.id}:${rec.updatedAt ?? ''}:${trigger ?? ''}`,
         timeText: dt !== null ? formatTimeHM(dt) : '--:--',
         sortKey: trigger ?? '',
         isRecurring: true,
@@ -210,7 +210,7 @@ export struct TodayView {
           }
           .width('100%')
 
-          Text(describeRepeatMode(entry.recurring.repeatMode))
+          Text(formatRecurringRule(entry.recurring))
             .fontSize(12)
             .fontColor($r('app.color.text_muted'))
         }
@@ -221,6 +221,12 @@ export struct TodayView {
         .border({ width: 1, color: $r('app.color.border_subtle') })
         .shadow({ radius: 6, color: $r('app.color.shadow_card'), offsetX: 0, offsetY: 2 })
         .alignItems(HorizontalAlign.Start)
+        .onClick(() => {
+          if (entry.recurring !== null) {
+            const param: RouteParamId = { id: entry.recurring.id };
+            this.navPathStack.pushPathByName('RecurringDetailPage', param);
+          }
+        })
       }
     }
     .width('100%')

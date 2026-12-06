@@ -10,6 +10,7 @@ import {
 } from '../views/more/MoreSubViews';
 import { StickiesView } from '../views/stickies/StickiesView';
 import { StickyDetailView } from '../views/stickies/StickyDetailView';
+import { RecurringDetailView } from '../views/tasks/RecurringDetailView';
 import { TaskDetailView } from '../views/tasks/TaskDetailView';
 import { TasksView } from '../views/tasks/TasksView';
 import { TodayView } from '../views/today/TodayView';
@@ -64,6 +65,8 @@ struct Index {
   private pageMap(name: string, param: Object | null) {
     if (name === 'TaskDetailPage') {
       TaskDetailView({ taskId: (param as RouteParamId).id });
+    } else if (name === 'RecurringDetailPage') {
+      RecurringDetailView({ recurringId: (param as RouteParamId).id });
     } else if (name === 'StickyDetailPage') {
       StickyDetailView({ taskId: (param as RouteParamId).id });
     } else if (name === 'ChatThreadPage') {
@@ -209,6 +212,9 @@ struct Index {
                   if (this.store.activeTabIndex === 2) {
                     const param: RouteParamId = { id: '' };
                     this.navPathStack.pushPathByName('StickyDetailPage', param);
+                  } else if (this.store.activeTabIndex === 1 && this.store.tasksSegmentIndex === 1) {
+                    const param: RouteParamId = { id: '' };
+                    this.navPathStack.pushPathByName('RecurringDetailPage', param);
                   } else {
                     this.store.openQuickAdd('');
                   }
