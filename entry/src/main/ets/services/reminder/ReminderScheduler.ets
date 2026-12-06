@@ -4,15 +4,17 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
-import { effectiveRecurringTrigger, isQuietTime } from '../../common/recurrence';
-import { now, parseBusinessDateTime } from '../../common/time';
+import { isQuietTime } from '../../common/recurrence';
+import { now } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { AgentReminderRecord, SyncMetaDao } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
-import { TaskStatus } from '../../models/kinds';
+import { SyncTaskRow } from '../../models/syncModels';
 import {
-  foregroundReminderDelay, isForegroundReminderDue, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan
+  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, parseReminderPlanTarget,
+  pendingTaskReminderCursor, recurringReminderPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
+  taskReminderPlans
 } from './ReminderPlanUtils';
 
 const REMINDER_GROUP = 'taskreminder-agent';
@@ -113,7 +115,12 @@ export class ReminderScheduler {
         return this.emitStatus();
       }
       try {
-        const plans = this.notificationEnabled ? await this.getPlans() : new Map<string, ReminderPlan>();
+        const ref = now();
+        const candidates = await this.tasks.listReminderCandidates();
+        for (const task of candidates) {
+          await this.advanceTaskCursor(task, ref);
+        }
+        const plans = this.notificationEnabled ? await this.getPlans(candidates, ref) : new Map<string, ReminderPlan>();
         if (this.foreground) {
           this.foregroundPlans = plans;
         }
@@ -160,16 +167,26 @@ export class ReminderScheduler {
     return this.notificationEnabled;
   }
 
-  private async getPlans(): Promise<Map<string, ReminderPlan>> {
+  private async advanceTaskCursor(task: SyncTaskRow, ref: Date): Promise<void> {
+    const next = pendingTaskReminderCursor(task, ref);
+    if (next !== null && next !== task.reminderTime) {
+      await this.tasks.update(task.id, { reminderTime: next }, task);
+    }
+  }
+
+  private async getPlans(tasks: SyncTaskRow[], ref: Date): Promise<Map<string, ReminderPlan>> {
     const settings = this.prefs.getSnapshot();
-    const currentTime = now().getTime();
+    const currentTime = ref.getTime();
     const plans: ReminderPlan[] = [];
-    for (const task of await this.tasks.listReminderCandidates()) {
-      this.addPlan(plans, settings, currentTime, 'task:' + task.id, task.reminderTime, '待办提醒', task.description);
+    for (const task of tasks) {
+      for (const plan of taskReminderPlans(task)) {
+        this.addPlan(plans, settings, currentTime, plan);
+      }
     }
     for (const task of await this.recurring.listReminderCandidates()) {
-      this.addPlan(plans, settings, currentTime, 'recurring:' + task.id, effectiveRecurringTrigger(task),
-        '循环提醒', task.description);
+      for (const plan of recurringReminderPlans(task, ref)) {
+        this.addPlan(plans, settings, currentTime, plan);
+      }
     }
     plans.sort((left: ReminderPlan, right: ReminderPlan) => left.date.getTime() - right.date.getTime() ||
       left.key.localeCompare(right.key));
@@ -191,21 +208,16 @@ export class ReminderScheduler {
     return window;
   }
 
-  private addPlan(plans: ReminderPlan[], settings: AppPrefsSnapshot, currentTime: number, key: string,
-    triggerAt: string | null, title: string, content: string): void {
-    const date = parseBusinessDateTime(triggerAt);
-    if (triggerAt === null || date === null ||
-      (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, date))) {
+  private addPlan(plans: ReminderPlan[], settings: AppPrefsSnapshot, currentTime: number, plan: ReminderPlan): void {
+    if (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, plan.date)) {
       return;
     }
     // Keep a pending foreground occurrence that became due during reconciliation.
-    if (date.getTime() <= currentTime && this.foregroundPlans.get(key)?.triggerAt !== triggerAt) {
+    if (plan.date.getTime() <= currentTime && this.foregroundPlans.get(plan.key)?.triggerAt !== plan.triggerAt) {
       return;
     }
-    const plan: ReminderPlan = {
-      key: key, triggerAt: triggerAt, date: date, title: title, content: this.formatContent(content, title)
-    };
     if (!this.fired.has(reminderOccurrenceKey(plan))) {
+      plan.content = this.formatContent(plan.content, plan.title);
       plans.push(plan);
     }
   }
@@ -298,19 +310,32 @@ export class ReminderScheduler {
       if (this.foreground && generation === this.cancelGeneration) {
         this.onReminderFired?.(plan.title, plan.content);
       }
+      const target = parseReminderPlanTarget(plan.key);
+      if (target !== null && !target.recurring && target.offset !== null) {
+        try {
+          const task = await this.tasks.getById(target.id);
+          if (task !== null) {
+            await this.advanceTaskCursor(task, now());
+          }
+        } catch (error) {
+          this.reportNotificationError(error as BusinessError, '推进待办提醒时间失败');
+        }
+      }
     }
     return clearedAgent;
   }
 
   private async getCurrentDescription(plan: ReminderPlan): Promise<string | null> {
-    if (plan.key.startsWith('task:')) {
-      const task = await this.tasks.getById(plan.key.slice('task:'.length));
-      return task !== null && task.status === TaskStatus.PENDING && task.deletedAt === null &&
-        task.reminderTime === plan.triggerAt ? task.description : null;
+    const target = parseReminderPlanTarget(plan.key);
+    if (target === null) {
+      return null;
     }
-    const task = await this.recurring.getById(plan.key.slice('recurring:'.length));
-    return task !== null && task.status === TaskStatus.PENDING && !task.isPaused &&
-      effectiveRecurringTrigger(task) === plan.triggerAt ? task.description : null;
+    if (target.recurring) {
+      const recurring = await this.recurring.getById(target.id);
+      return recurring === null ? null : findReminderOccurrence(recurringReminderPlans(recurring), plan)?.content ?? null;
+    }
+    const task = await this.tasks.getById(target.id);
+    return task === null ? null : findReminderOccurrence(taskReminderPlans(task), plan)?.content ?? null;
   }
 
   private formatContent(description: string, title: string): string {

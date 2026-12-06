@@ -76,10 +76,19 @@ export enum RepeatMode {
   WORKDAY = 'WORKDAY',
   MONTHLY_LAST_DAY = 'MONTHLY_LAST_DAY',
   MONTHLY_LAST_WORKDAY = 'MONTHLY_LAST_WORKDAY',
+  YEARLY = 'YEARLY',
+  LUNAR_YEARLY = 'LUNAR_YEARLY',
+  EVERY_N_WEEKS = 'EVERY_N_WEEKS',
+  EVERY_N_MONTHS = 'EVERY_N_MONTHS',
   CRON = 'CRON'
 }
 
 export type RepeatModeValue = string;
+
+export function isExtendedRepeatMode(value: RepeatModeValue): boolean {
+  return value === RepeatMode.YEARLY || value === RepeatMode.LUNAR_YEARLY ||
+    value === RepeatMode.EVERY_N_WEEKS || value === RepeatMode.EVERY_N_MONTHS;
+}
 
 export function isKnownRepeatMode(value: RepeatModeValue): boolean {
   return value === RepeatMode.INTERVAL_RANGE ||
@@ -89,7 +98,7 @@ export function isKnownRepeatMode(value: RepeatModeValue): boolean {
     value === RepeatMode.WORKDAY ||
     value === RepeatMode.MONTHLY_LAST_DAY ||
     value === RepeatMode.MONTHLY_LAST_WORKDAY ||
-    value === RepeatMode.CRON;
+    value === RepeatMode.CRON || isExtendedRepeatMode(value);
 }
 
 export function parseRepeatMode(value: string): RepeatModeValue {

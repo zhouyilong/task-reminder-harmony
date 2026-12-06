@@ -405,7 +405,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.0.0',
+              value: 'v1.1.0',
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

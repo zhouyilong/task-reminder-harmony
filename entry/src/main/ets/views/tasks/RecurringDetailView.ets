@@ -1,11 +1,23 @@
+import { SYNC_FEATURE_RECURRING_REPEAT_OPTIONS } from '../../common/constants';
 import {
+  LUNAR_DAY_OPTIONS,
+  LUNAR_MONTH_OPTIONS,
+  lunarDayName,
+  lunarMonthName,
+  LunarSelectOption
+} from '../../common/lunar';
+import {
+  ADVANCE_DAYS_OPTIONS,
   createDefaultRecurringDraft,
   describeRepeatMode,
   effectiveRecurringTrigger,
+  formatRecurringAnniversary,
   formatRecurringEnd,
   formatRecurringRule,
   isRecurringEnded,
   MAX_REPEAT_COUNT,
+  maxAdvanceDays,
+  monthKeyOf,
   PreparedRecurringResult,
   prepareCreateRecurring,
   prepareUpdateRecurring,
@@ -13,12 +25,27 @@ import {
   recurringDraftFromRow,
   REPEAT_MODE_OPTIONS,
   RepeatModeOption,
+  upcomingRecurringTriggers,
   WEEKDAY_MASK_ALL,
-  WEEKDAY_MASK_WORKDAYS
+  WEEKDAY_MASK_WORKDAYS,
+  weekMondayOf
 } from '../../common/recurrence';
-import { formatDate, formatRelativeBusinessTime, now, parseBusinessDateTime } from '../../common/time';
-import { isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue } from '../../models/kinds';
-import { SyncRecurringTaskRow } from '../../models/syncModels';
+import {
+  addDays,
+  formatDate,
+  formatRelativeBusinessTime,
+  formatTimeHM,
+  now,
+  parseBusinessDateTime
+} from '../../common/time';
+import {
+  isExtendedRepeatMode,
+  isKnownRepeatMode,
+  parseRepeatMode,
+  RepeatMode,
+  RepeatModeValue
+} from '../../models/kinds';
+import { cloneRecurringRow, SyncRecurringTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
 
 interface WeekdayItem {
@@ -29,6 +56,11 @@ interface WeekdayItem {
 interface CronPreset {
   label: string;
   expr: string;
+}
+
+interface MonthIntervalPreset {
+  value: number;
+  label: string;
 }
 
 const WEEKDAY_ITEMS: WeekdayItem[] = [
@@ -42,10 +74,20 @@ const WEEKDAY_ITEMS: WeekdayItem[] = [
 ];
 
 const WEEKDAY_MASK_WEEKEND: number = 32 | 64;
+const WEEK_NAMES: string[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 const INTERVAL_PRESETS: number[] = [15, 30, 60, 90, 120];
 const SCHEDULE_TIME_PRESETS: string[] = ['09:00', '12:00', '14:00', '18:00', '21:00'];
 const MONTH_DAY_PRESETS: number[] = [1, 5, 10, 15, 20, 28];
+const SOLAR_MONTHS: number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const LUNAR_DAY_PRESETS: number[] = [1, 5, 8, 15, 23, 30];
+const WEEK_INTERVAL_PRESETS: number[] = [2, 3, 4];
+const MONTH_INTERVAL_PRESETS: MonthIntervalPreset[] = [
+  { value: 2, label: '每 2 个月' },
+  { value: 3, label: '每季度' },
+  { value: 6, label: '每半年' },
+  { value: 12, label: '每 12 个月' }
+];
 
 const CRON_PRESETS: CronPreset[] = [
   { label: '每天 09:00', expr: '0 9 * * *' },
@@ -72,6 +114,17 @@ export struct RecurringDetailView {
   @Local tagsText: string = '';
   @Local endsOn: string = '';
   @Local remainingCountText: string = '';
+
+  // v3.2.0 扩展规则字段
+  @Local scheduleMonth: number = 1;
+  @Local lunarLeap: boolean = false;
+  @Local lunarIncludeLeap: boolean = false;
+  @Local repeatIntervalText: string = '2';
+  @Local anchorDate: string = '';
+  @Local anchorMonth: string = '';
+  @Local advanceDays: number = 0;
+  @Local sinceYearText: string = '';
+
   @Local readOnlyUnknownMode: boolean = false;
   @Local unknownModeRaw: string = '';
   @Local saving: boolean = false;
@@ -97,6 +150,7 @@ export struct RecurringDetailView {
   }
 
   private applyDraftToLocal(draft: RecurringDraft): void {
+    const ref = now();
     this.description = draft.description;
     this.repeatMode = draft.repeatMode;
     this.intervalText = `${draft.intervalMinutes}`;
@@ -109,6 +163,22 @@ export struct RecurringDetailView {
     this.tagsText = draft.tagsText;
     this.endsOn = draft.endsOn;
     this.remainingCountText = draft.remainingCount !== null ? `${draft.remainingCount}` : '';
+    this.scheduleMonth = draft.scheduleMonth ?? (ref.getMonth() + 1);
+    this.lunarLeap = draft.lunarLeap ?? false;
+    this.lunarIncludeLeap = draft.lunarIncludeLeap ?? false;
+    this.repeatIntervalText = `${draft.repeatInterval ?? 2}`;
+    this.anchorDate = draft.anchorDate ?? weekMondayOf(ref);
+    this.anchorMonth = draft.anchorMonth ?? monthKeyOf(ref);
+    this.advanceDays = draft.advanceDays ?? 0;
+    this.sinceYearText = draft.sinceYear !== null && draft.sinceYear !== undefined ? `${draft.sinceYear}` : '';
+  }
+
+  private supportsRepeatOptions(): boolean {
+    return this.store.supportsSyncFeature(SYNC_FEATURE_RECURRING_REPEAT_OPTIONS);
+  }
+
+  private isModeDisabled(mode: RepeatModeValue): boolean {
+    return isExtendedRepeatMode(mode) && !this.supportsRepeatOptions();
   }
 
   private isEditMode(): boolean {
@@ -138,6 +208,25 @@ export struct RecurringDetailView {
     return Number(trimmed);
   }
 
+  private parseRepeatInterval(): number {
+    const trimmed = this.repeatIntervalText.trim();
+    if (trimmed.length === 0 || !/^\d+$/.test(trimmed)) {
+      return 0;
+    }
+    return Number(trimmed);
+  }
+
+  private parseSinceYear(): number | null {
+    const trimmed = this.sinceYearText.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return -1;
+    }
+    return Number(trimmed);
+  }
+
   private parseRemainingCount(): number | null {
     const trimmed = this.remainingCountText.trim();
     if (trimmed.length === 0) {
@@ -149,7 +238,56 @@ export struct RecurringDetailView {
     return Number(trimmed);
   }
 
+  private getCurrentMaxAdvanceDays(): number {
+    const interval = this.parseRepeatInterval();
+    return maxAdvanceDays(this.repeatMode, interval >= 2 ? interval : 2);
+  }
+
+  private getAvailableAdvanceOptions(): number[] {
+    const limit = this.getCurrentMaxAdvanceDays();
+    return ADVANCE_DAYS_OPTIONS.filter((days: number): boolean => days <= limit);
+  }
+
+  private clampAdvanceDays(): void {
+    const limit = this.getCurrentMaxAdvanceDays();
+    if (this.advanceDays > limit) {
+      this.advanceDays = 0;
+    }
+  }
+
+  private selectRepeatMode(mode: RepeatModeValue): void {
+    if (this.isModeDisabled(mode)) {
+      this.store.showToast('请先把服务端升级到 v3.2.0');
+      return;
+    }
+    this.repeatMode = mode;
+    if (mode === RepeatMode.LUNAR_YEARLY && this.parseScheduleDay() > 30) {
+      this.scheduleDayText = '30';
+    }
+    if (mode === RepeatMode.EVERY_N_WEEKS) {
+      const n = this.parseRepeatInterval();
+      if (n < 2 || n > 52) {
+        this.repeatIntervalText = '2';
+      }
+      if (this.anchorDate.trim().length === 0) {
+        this.anchorDate = weekMondayOf(now());
+      }
+    } else if (mode === RepeatMode.EVERY_N_MONTHS) {
+      const n = this.parseRepeatInterval();
+      if (n < 2 || n > 12) {
+        this.repeatIntervalText = '3';
+      }
+      if (this.anchorMonth.trim().length === 0) {
+        this.anchorMonth = monthKeyOf(now());
+      }
+    }
+    this.clampAdvanceDays();
+  }
+
   private buildDraft(): RecurringDraft {
+    const isAnnual = this.repeatMode === RepeatMode.YEARLY || this.repeatMode === RepeatMode.LUNAR_YEARLY;
+    const maxAdv = this.getCurrentMaxAdvanceDays();
+    const safeAdvance = maxAdv > 0 && this.advanceDays <= maxAdv ? this.advanceDays : 0;
     return {
       description: this.description,
       repeatMode: this.repeatMode,
@@ -162,7 +300,15 @@ export struct RecurringDetailView {
       cronExpression: this.cronExpression,
       tagsText: this.tagsText,
       endsOn: this.endsOn,
-      remainingCount: this.parseRemainingCount()
+      remainingCount: this.parseRemainingCount(),
+      scheduleMonth: this.scheduleMonth,
+      lunarLeap: this.lunarLeap,
+      lunarIncludeLeap: this.lunarLeap ? false : this.lunarIncludeLeap,
+      repeatInterval: this.parseRepeatInterval(),
+      anchorDate: this.anchorDate,
+      anchorMonth: this.anchorMonth,
+      advanceDays: safeAdvance,
+      sinceYear: isAnnual ? this.parseSinceYear() : null
     };
   }
 
@@ -180,7 +326,15 @@ export struct RecurringDetailView {
       cronExpression: draft.cronExpression,
       tagsText: draft.tagsText,
       endsOn: draft.endsOn,
-      remainingCount: draft.remainingCount
+      remainingCount: draft.remainingCount,
+      scheduleMonth: draft.scheduleMonth,
+      lunarLeap: draft.lunarLeap,
+      lunarIncludeLeap: draft.lunarIncludeLeap,
+      repeatInterval: draft.repeatInterval,
+      anchorDate: draft.anchorDate,
+      anchorMonth: draft.anchorMonth,
+      advanceDays: draft.advanceDays,
+      sinceYear: draft.sinceYear
     };
     const existing = this.getExistingRow();
     if (existing !== null) {
@@ -189,13 +343,25 @@ export struct RecurringDetailView {
     return prepareCreateRecurring(previewDraft);
   }
 
+  private getUpcomingPreviewList(row: SyncRecurringTaskRow): string[] {
+    if (isRecurringEnded(row)) {
+      return [];
+    }
+    const activeCopy = cloneRecurringRow(row);
+    activeCopy.isPaused = false;
+    return upcomingRecurringTriggers(activeCopy, 3);
+  }
+
+  private formatTriggerWithWeekday(triggerAt: string): string {
+    const dt = parseBusinessDateTime(triggerAt);
+    if (dt === null) {
+      return triggerAt;
+    }
+    return `${formatDate(dt)}（${WEEK_NAMES[dt.getDay()]}）${formatTimeHM(dt)}`;
+  }
+
   private needsScheduleTime(): boolean {
-    return this.repeatMode === RepeatMode.DAILY ||
-      this.repeatMode === RepeatMode.WORKDAY ||
-      this.repeatMode === RepeatMode.WEEKLY ||
-      this.repeatMode === RepeatMode.MONTHLY ||
-      this.repeatMode === RepeatMode.MONTHLY_LAST_DAY ||
-      this.repeatMode === RepeatMode.MONTHLY_LAST_WORKDAY;
+    return this.repeatMode !== RepeatMode.INTERVAL_RANGE && this.repeatMode !== RepeatMode.CRON;
   }
 
   private parseClockToDate(clock: string, fallbackHour: number, fallbackMinute: number): Date {
@@ -244,6 +410,55 @@ export struct RecurringDetailView {
     this.getUIContext().showDatePickerDialog(options);
   }
 
+  private openAnchorWeekPicker(): void {
+    const parsed = this.anchorDate.trim().length > 0
+      ? parseBusinessDateTime(`${this.anchorDate.trim()}T00:00:00`)
+      : null;
+    const initialDate = parsed !== null ? parsed : now();
+    const options: DatePickerDialogOptions = {
+      start: new Date(2020, 0, 1),
+      end: new Date(2099, 11, 31),
+      selected: initialDate,
+      showTime: false,
+      onDateAccept: (value: Date) => {
+        this.anchorDate = weekMondayOf(value);
+      }
+    };
+    this.getUIContext().showDatePickerDialog(options);
+  }
+
+  private openAnchorMonthPicker(): void {
+    const parsed = this.anchorMonth.trim().length === 7
+      ? parseBusinessDateTime(`${this.anchorMonth.trim()}-01T00:00:00`)
+      : null;
+    const initialDate = parsed !== null ? parsed : now();
+    const options: DatePickerDialogOptions = {
+      start: new Date(2020, 0, 1),
+      end: new Date(2099, 11, 31),
+      selected: initialDate,
+      showTime: false,
+      onDateAccept: (value: Date) => {
+        this.anchorMonth = monthKeyOf(value);
+      }
+    };
+    this.getUIContext().showDatePickerDialog(options);
+  }
+
+  private openLunarDayPicker(): void {
+    const range: string[] = LUNAR_DAY_OPTIONS.map((item: LunarSelectOption): string => item.label);
+    const currentDay = this.parseScheduleDay();
+    const selectedIndex = currentDay >= 1 && currentDay <= 30 ? currentDay - 1 : 0;
+    const options: TextPickerDialogOptions = {
+      range: range,
+      selected: selectedIndex,
+      onAccept: (value: TextPickerResult) => {
+        const index = typeof value.index === 'number' ? value.index : 0;
+        this.scheduleDayText = `${index + 1}`;
+      }
+    };
+    this.getUIContext().showTextPickerDialog(options);
+  }
+
   private toggleWeekdayBit(bit: number): void {
     if ((this.scheduleWeekdays & bit) !== 0) {
       this.scheduleWeekdays = this.scheduleWeekdays & (~bit & WEEKDAY_MASK_ALL);
@@ -252,11 +467,30 @@ export struct RecurringDetailView {
     }
   }
 
-  private stepScheduleDay(delta: number): void {
+  private stepScheduleDay(delta: number, maxDay: number = 31): void {
     const current = this.parseScheduleDay();
-    const base = current >= 1 && current <= 31 ? current : 1;
-    const next = Math.min(31, Math.max(1, base + delta));
+    const base = current >= 1 && current <= maxDay ? current : 1;
+    const next = Math.min(maxDay, Math.max(1, base + delta));
     this.scheduleDayText = `${next}`;
+  }
+
+  private stepRepeatInterval(delta: number, maxVal: number): void {
+    const current = this.parseRepeatInterval();
+    const base = current >= 2 && current <= maxVal ? current : 2;
+    const next = Math.min(maxVal, Math.max(2, base + delta));
+    this.repeatIntervalText = `${next}`;
+    this.clampAdvanceDays();
+  }
+
+  private getSolarMaxDayForMonth(month: number): number {
+    return new Date(2000, month, 0).getDate();
+  }
+
+  private getNextMonthKey(offsetMonths: number): string {
+    const d = now();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + offsetMonths);
+    return monthKeyOf(d);
   }
 
   private getStatusLabel(row: SyncRecurringTaskRow): string {
@@ -584,10 +818,10 @@ export struct RecurringDetailView {
   }
 
   @Builder
-  private buildMonthlySection() {
+  private buildMonthlySection(label: string = '每月几号', maxDay: number = 31) {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text('每月几号')
+        Text(label)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_title'))
@@ -600,10 +834,10 @@ export struct RecurringDetailView {
           .fontColor($r('app.color.text_primary'))
           .backgroundColor($r('app.color.bg_muted'))
           .onClick(() => {
-            this.stepScheduleDay(-1);
+            this.stepScheduleDay(-1, maxDay);
           })
 
-        TextInput({ text: this.scheduleDayText, placeholder: '1-31' })
+        TextInput({ text: this.scheduleDayText, placeholder: `1-${maxDay}` })
           .type(InputType.Number)
           .width(64)
           .height(36)
@@ -625,7 +859,7 @@ export struct RecurringDetailView {
           .fontColor($r('app.color.text_primary'))
           .backgroundColor($r('app.color.bg_muted'))
           .onClick(() => {
-            this.stepScheduleDay(1);
+            this.stepScheduleDay(1, maxDay);
           })
 
         Text('日')
@@ -655,10 +889,604 @@ export struct RecurringDetailView {
       }
       .width('100%')
 
-      Text('若某月天数不足所选日期（如 2 月），自动落在当月最后一天')
+      if (this.repeatMode === RepeatMode.YEARLY) {
+        Text('2 月 29 日在平年自动按 2 月 28 日提醒')
+          .fontSize(12)
+          .fontColor($r('app.color.text_faint'))
+          .width('100%')
+      } else {
+        Text('若某月天数不足所选日期（如 2 月），自动落在当月最后一天')
+          .fontSize(12)
+          .fontColor($r('app.color.text_faint'))
+          .width('100%')
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildSinceYearRow() {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text('起始年份（可选）')
+          .fontSize(14)
+          .fontColor($r('app.color.text_title'))
+        Text(this.repeatMode === RepeatMode.LUNAR_YEARLY
+          ? '填写后按农历年展示“第 N 周年”'
+          : '填写后在列表与提醒中展示“第 N 周年”')
+          .fontSize(11)
+          .fontColor($r('app.color.text_faint'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (this.sinceYearText.trim().length > 0) {
+        Text('清除')
+          .fontSize(12)
+          .fontColor($r('app.color.text_muted'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.sinceYearText = '';
+          })
+      }
+
+      TextInput({ text: this.sinceYearText, placeholder: '如 2020' })
+        .type(InputType.Number)
+        .width(86)
+        .height(36)
+        .fontSize(14)
+        .textAlign(TextAlign.Center)
+        .fontColor($r('app.color.text_primary'))
+        .backgroundColor($r('app.color.bg_input'))
+        .borderRadius(10)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .onChange((val: string) => {
+          this.sinceYearText = val;
+        })
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildYearlySection() {
+    Column({ space: 12 }) {
+      Text('每年月份')
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_title'))
+        .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(SOLAR_MONTHS, (month: number) => {
+          Text(`${month}月`)
+            .fontSize(12)
+            .fontWeight(this.scheduleMonth === month ? FontWeight.Bold : FontWeight.Regular)
+            .fontColor(this.scheduleMonth === month
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.scheduleMonth === month
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(999)
+            .margin({ right: 8, bottom: 8 })
+            .onClick(() => {
+              this.scheduleMonth = month;
+              const maxDay = this.getSolarMaxDayForMonth(month);
+              if (this.parseScheduleDay() > maxDay) {
+                this.scheduleDayText = `${maxDay}`;
+              }
+            })
+        }, (month: number) => `m-${month}`)
+      }
+      .width('100%')
+
+      Divider().color($r('app.color.border_subtle'))
+
+      this.buildMonthlySection('日期（几号）', this.getSolarMaxDayForMonth(this.scheduleMonth));
+
+      Divider().color($r('app.color.border_subtle'))
+
+      this.buildSinceYearRow();
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildLunarYearlySection() {
+    Column({ space: 12 }) {
+      Text('农历月份')
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_title'))
+        .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(LUNAR_MONTH_OPTIONS, (opt: LunarSelectOption) => {
+          Text(this.lunarLeap && this.scheduleMonth === opt.value
+            ? lunarMonthName(opt.value, true)
+            : opt.label)
+            .fontSize(12)
+            .fontWeight(this.scheduleMonth === opt.value ? FontWeight.Bold : FontWeight.Regular)
+            .fontColor(this.scheduleMonth === opt.value
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.scheduleMonth === opt.value
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(999)
+            .margin({ right: 8, bottom: 8 })
+            .onClick(() => {
+              this.scheduleMonth = opt.value;
+            })
+        }, (opt: LunarSelectOption) => `lm-${opt.value}`)
+      }
+      .width('100%')
+
+      Divider().color($r('app.color.border_subtle'))
+
+      // 农历日期选择
+      Row({ space: 8 }) {
+        Text('农历日期')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Button('-')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepScheduleDay(-1, 30);
+          })
+
+        Row({ space: 4 }) {
+          Text(lunarDayName(this.parseScheduleDay()) || '请选择')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+          Text('›')
+            .fontSize(15)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .padding({ left: 12, right: 10, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius(10)
+        .onClick(() => {
+          this.openLunarDayPicker();
+        })
+
+        Button('+')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepScheduleDay(1, 30);
+          })
+      }
+      .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(LUNAR_DAY_PRESETS, (day: number) => {
+          Text(lunarDayName(day))
+            .fontSize(12)
+            .fontWeight(this.parseScheduleDay() === day ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.parseScheduleDay() === day
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.parseScheduleDay() === day
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .margin({ right: 8, bottom: 6 })
+            .onClick(() => {
+              this.scheduleDayText = `${day}`;
+            })
+        }, (day: number) => `ld-${day}`)
+      }
+      .width('100%')
+
+      Row() {
+        Column({ space: 2 }) {
+          Text('目标为闰月')
+            .fontSize(14)
+            .fontColor($r('app.color.text_title'))
+          Text('当年没有该闰月时，按同名常规月提醒')
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.lunarLeap })
+          .selectedColor($r('app.color.brand_primary'))
+          .onChange((isOn: boolean) => {
+            this.lunarLeap = isOn;
+            if (isOn) {
+              this.lunarIncludeLeap = false;
+            }
+          })
+      }
+      .width('100%')
+
+      if (!this.lunarLeap) {
+        Row() {
+          Column({ space: 2 }) {
+            Text('闰月也提醒')
+              .fontSize(14)
+              .fontColor($r('app.color.text_title'))
+            Text('遇到同名闰月时，常规月与闰月各提醒一次')
+              .fontSize(11)
+              .fontColor($r('app.color.text_faint'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.lunarIncludeLeap })
+            .selectedColor($r('app.color.brand_primary'))
+            .onChange((isOn: boolean) => {
+              this.lunarIncludeLeap = isOn;
+            })
+        }
+        .width('100%')
+      }
+
+      Divider().color($r('app.color.border_subtle'))
+
+      this.buildSinceYearRow();
+
+      Text('农历小月没有三十时自动按廿九提醒，内置 1900–2100 年香港天文台农历数据')
         .fontSize(12)
+        .lineHeight(18)
         .fontColor($r('app.color.text_faint'))
         .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildEveryNWeeksSection() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('每隔几周')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Button('-')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepRepeatInterval(-1, 52);
+          })
+
+        TextInput({ text: this.repeatIntervalText, placeholder: '2-52' })
+          .type(InputType.Number)
+          .width(64)
+          .height(36)
+          .fontSize(14)
+          .textAlign(TextAlign.Center)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_input'))
+          .borderRadius(10)
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+          .onChange((val: string) => {
+            this.repeatIntervalText = val;
+            this.clampAdvanceDays();
+          })
+
+        Button('+')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepRepeatInterval(1, 52);
+          })
+
+        Text('周')
+          .fontSize(13)
+          .fontColor($r('app.color.text_muted'))
+      }
+      .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(WEEK_INTERVAL_PRESETS, (weeks: number) => {
+          Text(`每 ${weeks} 周`)
+            .fontSize(12)
+            .fontWeight(this.repeatIntervalText.trim() === `${weeks}` ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.repeatIntervalText.trim() === `${weeks}`
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.repeatIntervalText.trim() === `${weeks}`
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .margin({ right: 8, bottom: 6 })
+            .onClick(() => {
+              this.repeatIntervalText = `${weeks}`;
+              this.clampAdvanceDays();
+            })
+        }, (weeks: number) => `wk-${weeks}`)
+      }
+      .width('100%')
+
+      Divider().color($r('app.color.border_subtle'))
+
+      this.buildWeeklySection();
+
+      Divider().color($r('app.color.border_subtle'))
+
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('起始周（周一）')
+            .fontSize(14)
+            .fontColor($r('app.color.text_title'))
+          Text('用于决定从本周还是下周开始间隔循环')
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Row({ space: 4 }) {
+          Text(this.anchorDate.length > 0 ? this.anchorDate : weekMondayOf(now()))
+            .fontSize(13)
+            .fontColor($r('app.color.brand_text'))
+          Text('›')
+            .fontSize(15)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius(10)
+        .onClick(() => {
+          this.openAnchorWeekPicker();
+        })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Text('本周起')
+          .fontSize(12)
+          .fontColor(this.anchorDate === weekMondayOf(now())
+            ? $r('app.color.text_on_brand')
+            : $r('app.color.text_primary'))
+          .backgroundColor(this.anchorDate === weekMondayOf(now())
+            ? $r('app.color.brand_primary')
+            : $r('app.color.bg_muted'))
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.anchorDate = weekMondayOf(now());
+          })
+
+        Text('下周起')
+          .fontSize(12)
+          .fontColor(this.anchorDate === weekMondayOf(addDays(now(), 7))
+            ? $r('app.color.text_on_brand')
+            : $r('app.color.text_primary'))
+          .backgroundColor(this.anchorDate === weekMondayOf(addDays(now(), 7))
+            ? $r('app.color.brand_primary')
+            : $r('app.color.bg_muted'))
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.anchorDate = weekMondayOf(addDays(now(), 7));
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildEveryNMonthsSection() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('每隔几个月')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Button('-')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepRepeatInterval(-1, 12);
+          })
+
+        TextInput({ text: this.repeatIntervalText, placeholder: '2-12' })
+          .type(InputType.Number)
+          .width(64)
+          .height(36)
+          .fontSize(14)
+          .textAlign(TextAlign.Center)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_input'))
+          .borderRadius(10)
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+          .onChange((val: string) => {
+            this.repeatIntervalText = val;
+            this.clampAdvanceDays();
+          })
+
+        Button('+')
+          .type(ButtonType.Circle)
+          .width(32)
+          .height(32)
+          .fontSize(16)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.bg_muted'))
+          .onClick(() => {
+            this.stepRepeatInterval(1, 12);
+          })
+
+        Text('个月')
+          .fontSize(13)
+          .fontColor($r('app.color.text_muted'))
+      }
+      .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(MONTH_INTERVAL_PRESETS, (preset: MonthIntervalPreset) => {
+          Text(preset.label)
+            .fontSize(12)
+            .fontWeight(this.repeatIntervalText.trim() === `${preset.value}` ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.repeatIntervalText.trim() === `${preset.value}`
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.repeatIntervalText.trim() === `${preset.value}`
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .margin({ right: 8, bottom: 6 })
+            .onClick(() => {
+              this.repeatIntervalText = `${preset.value}`;
+              this.clampAdvanceDays();
+            })
+        }, (preset: MonthIntervalPreset) => `mo-${preset.value}`)
+      }
+      .width('100%')
+
+      Divider().color($r('app.color.border_subtle'))
+
+      this.buildMonthlySection('当月几号', 31);
+
+      Divider().color($r('app.color.border_subtle'))
+
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('起始月份')
+            .fontSize(14)
+            .fontColor($r('app.color.text_title'))
+          Text('决定从哪个月份开始按间隔推进')
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Row({ space: 4 }) {
+          Text(this.anchorMonth.length > 0 ? this.anchorMonth : monthKeyOf(now()))
+            .fontSize(13)
+            .fontColor($r('app.color.brand_text'))
+          Text('›')
+            .fontSize(15)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.brand_soft'))
+        .borderRadius(10)
+        .onClick(() => {
+          this.openAnchorMonthPicker();
+        })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Text('本月起')
+          .fontSize(12)
+          .fontColor(this.anchorMonth === this.getNextMonthKey(0)
+            ? $r('app.color.text_on_brand')
+            : $r('app.color.text_primary'))
+          .backgroundColor(this.anchorMonth === this.getNextMonthKey(0)
+            ? $r('app.color.brand_primary')
+            : $r('app.color.bg_muted'))
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.anchorMonth = this.getNextMonthKey(0);
+          })
+
+        Text('下月起')
+          .fontSize(12)
+          .fontColor(this.anchorMonth === this.getNextMonthKey(1)
+            ? $r('app.color.text_on_brand')
+            : $r('app.color.text_primary'))
+          .backgroundColor(this.anchorMonth === this.getNextMonthKey(1)
+            ? $r('app.color.brand_primary')
+            : $r('app.color.bg_muted'))
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(999)
+          .onClick(() => {
+            this.anchorMonth = this.getNextMonthKey(1);
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private buildAdvanceDaysSection() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('提前提醒')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Text(this.advanceDays > 0 ? `提前 ${this.advanceDays} 天再提醒一次` : '不提前')
+          .fontSize(12)
+          .fontColor(this.advanceDays > 0 ? $r('app.color.semantic_warning_text') : $r('app.color.text_faint'))
+      }
+      .width('100%')
+
+      if (this.supportsRepeatOptions()) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(this.getAvailableAdvanceOptions(), (days: number) => {
+            Text(days === 0 ? '不提前' : `提前 ${days} 天`)
+              .fontSize(12)
+              .fontWeight(this.advanceDays === days ? FontWeight.Medium : FontWeight.Regular)
+              .fontColor(this.advanceDays === days
+                ? $r('app.color.text_on_brand')
+                : $r('app.color.text_primary'))
+              .backgroundColor(this.advanceDays === days
+                ? $r('app.color.semantic_warning')
+                : $r('app.color.bg_muted'))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(999)
+              .margin({ right: 8, bottom: 6 })
+              .onClick(() => {
+                this.advanceDays = days;
+              })
+          }, (days: number) => `adv-${days}`)
+        }
+        .width('100%')
+
+        Text('到提前天数当天同一时刻先提醒一次，原定时间仍会正常提醒')
+          .fontSize(12)
+          .fontColor($r('app.color.text_faint'))
+          .width('100%')
+      } else {
+        Text('当前服务端未升级至 v3.2.0，暂不支持设置提前提醒')
+          .fontSize(12)
+          .fontColor($r('app.color.text_faint'))
+          .width('100%')
+      }
     }
     .width('100%')
   }
@@ -716,7 +1544,7 @@ export struct RecurringDetailView {
 
   @Builder
   private buildPreviewBanner(preview: PreparedRecurringResult) {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       if (preview.error !== null) {
         Text(preview.error)
           .fontSize(12)
@@ -742,10 +1570,29 @@ export struct RecurringDetailView {
             .fontColor($r('app.color.semantic_warning_text'))
             .width('100%')
         } else {
-          Text(`预计下次触发：${formatRelativeBusinessTime(preview.row.nextTrigger)}`)
+          Text('接下来 3 次提醒：')
             .fontSize(12)
-            .fontColor($r('app.color.text_muted'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
             .width('100%')
+
+          ForEach(this.getUpcomingPreviewList(preview.row), (triggerAt: string, index: number) => {
+            Row({ space: 6 }) {
+              Text(`${index + 1}. ${this.formatTriggerWithWeekday(triggerAt)}`)
+                .fontSize(12)
+                .fontColor($r('app.color.text_muted'))
+
+              if (formatRecurringAnniversary(preview.row as SyncRecurringTaskRow, triggerAt).length > 0) {
+                Text(formatRecurringAnniversary(preview.row as SyncRecurringTaskRow, triggerAt))
+                  .fontSize(11)
+                  .fontColor($r('app.color.semantic_violet_text'))
+                  .backgroundColor($r('app.color.semantic_violet_soft'))
+                  .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                  .borderRadius(999)
+              }
+            }
+            .width('100%')
+          }, (triggerAt: string, index: number) => `${index}-${triggerAt}`)
         }
       }
     }
@@ -773,6 +1620,16 @@ export struct RecurringDetailView {
           Text(describeRepeatMode(existing.repeatMode))
             .fontSize(12)
             .fontColor($r('app.color.text_muted'))
+
+          if (formatRecurringAnniversary(existing).length > 0) {
+            Text(formatRecurringAnniversary(existing))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.semantic_violet_text'))
+              .backgroundColor($r('app.color.semantic_violet_soft'))
+              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+              .borderRadius(999)
+          }
         }
 
         Text(existing.isPaused
@@ -877,7 +1734,7 @@ export struct RecurringDetailView {
                 .fontColor($r('app.color.text_muted'))
               TextArea({
                 text: this.description,
-                placeholder: '输入循环提醒内容，如：喝水拉伸、周会准备'
+                placeholder: '输入循环提醒内容，如：喝水拉伸、妈妈生日、季度报税'
               })
                 .height(76)
                 .fontSize(15)
@@ -900,27 +1757,36 @@ export struct RecurringDetailView {
             if (!this.readOnlyUnknownMode) {
               // 重复模式选择
               Column({ space: 10 }) {
-                Text('重复模式')
-                  .fontSize(12)
-                  .fontColor($r('app.color.text_muted'))
-                  .width('100%')
+                Row() {
+                  Text('重复模式')
+                    .fontSize(12)
+                    .fontColor($r('app.color.text_muted'))
+                  Blank()
+                  if (!this.supportsRepeatOptions()) {
+                    Text('部分模式需服务端 v3.2.0')
+                      .fontSize(11)
+                      .fontColor($r('app.color.semantic_warning_text'))
+                  }
+                }
+                .width('100%')
 
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(REPEAT_MODE_OPTIONS, (opt: RepeatModeOption) => {
-                    Text(opt.label)
+                    Text(this.isModeDisabled(opt.value) ? `${opt.label}（需升级）` : opt.label)
                       .fontSize(12)
                       .fontWeight(this.repeatMode === opt.value ? FontWeight.Bold : FontWeight.Medium)
                       .fontColor(this.repeatMode === opt.value
                         ? $r('app.color.text_on_brand')
-                        : $r('app.color.text_primary'))
+                        : (this.isModeDisabled(opt.value) ? $r('app.color.text_faint') : $r('app.color.text_primary')))
                       .backgroundColor(this.repeatMode === opt.value
                         ? $r('app.color.brand_primary')
                         : $r('app.color.bg_muted'))
+                      .opacity(this.isModeDisabled(opt.value) ? 0.55 : 1)
                       .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                       .borderRadius(999)
                       .margin({ right: 8, bottom: 8 })
                       .onClick(() => {
-                        this.repeatMode = opt.value;
+                        this.selectRepeatMode(opt.value);
                       })
                   }, (opt: RepeatModeOption) => opt.value)
                 }
@@ -948,12 +1814,29 @@ export struct RecurringDetailView {
                     this.buildWeeklySection();
                     Divider().color($r('app.color.border_subtle'))
                   } else if (this.repeatMode === RepeatMode.MONTHLY) {
-                    this.buildMonthlySection();
+                    this.buildMonthlySection('每月几号', 31);
+                    Divider().color($r('app.color.border_subtle'))
+                  } else if (this.repeatMode === RepeatMode.YEARLY) {
+                    this.buildYearlySection();
+                    Divider().color($r('app.color.border_subtle'))
+                  } else if (this.repeatMode === RepeatMode.LUNAR_YEARLY) {
+                    this.buildLunarYearlySection();
+                    Divider().color($r('app.color.border_subtle'))
+                  } else if (this.repeatMode === RepeatMode.EVERY_N_WEEKS) {
+                    this.buildEveryNWeeksSection();
+                    Divider().color($r('app.color.border_subtle'))
+                  } else if (this.repeatMode === RepeatMode.EVERY_N_MONTHS) {
+                    this.buildEveryNMonthsSection();
                     Divider().color($r('app.color.border_subtle'))
                   }
 
                   if (this.needsScheduleTime()) {
                     this.buildScheduleTimeSection();
+                  }
+
+                  if (this.getCurrentMaxAdvanceDays() > 0) {
+                    Divider().color($r('app.color.border_subtle'))
+                    this.buildAdvanceDaysSection();
                   }
 
                   if (this.repeatMode === RepeatMode.WORKDAY) {

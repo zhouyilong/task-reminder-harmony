@@ -1,9 +1,15 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
-import { DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS } from '../common/constants';
+import {
+  DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS,
+  SYNC_FEATURE_TASK_REMINDER_OFFSETS
+} from '../common/constants';
+import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
 import { Logger } from '../common/logger';
 import { normalizeProject, normalizeStickyColor, tagsToDb } from '../common/normalize';
-import { prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft } from '../common/recurrence';
+import {
+  prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft, recurringDraftNeedsRepeatOptions
+} from '../common/recurrence';
 import { formatTimeHM, now, nowString } from '../common/time';
 import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
@@ -21,6 +27,11 @@ import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 
 const STORE_KEY: string = 'TaskReminderAppStore';
+
+export interface ExtendedQuickAddPayload extends QuickAddPayload {
+  reminderOffsets?: number[] | null;
+  recurringDraft?: RecurringDraft | null;
+}
 
 export interface RouteParamId {
   id: string;
@@ -48,6 +59,8 @@ export class AppStore {
   @Trace deviceId: string = '';
   @Trace themeMode: ThemeModeValue = ThemeMode.SYSTEM;
   @Trace chatEnabled: boolean = false;
+  @Trace syncFeatures: string[] = [];
+  @Trace showCalendarLunar: boolean = true;
   @Trace quietEnabled: boolean = false;
   @Trace quietStart: string = '22:00';
   @Trace quietEnd: string = '07:00';
@@ -98,6 +111,14 @@ export class AppStore {
         this.serverSeq = seq;
         if (status === SyncStatusCode.CONNECTED) {
           this.lastSyncText = `${formatTimeHM(now())} 同步`;
+        }
+      },
+      onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[]): void => {
+        const becameAvailable = !this.chatEnabled && chatEnabled;
+        this.chatEnabled = chatEnabled;
+        this.syncFeatures = syncFeatures;
+        if (becameAvailable && this.loggedIn) {
+          this.refreshConversations().catch(() => {});
         }
       },
       onDataChanged: (): void => {
@@ -175,6 +196,8 @@ export class AppStore {
     this.role = snap.activeRole;
     this.themeMode = snap.themeMode;
     this.chatEnabled = snap.chatEnabled;
+    this.syncFeatures = snap.syncFeatures;
+    this.showCalendarLunar = snap.showCalendarLunar;
     this.quietEnabled = snap.quietEnabled;
     this.quietStart = snap.quietStart;
     this.quietEnd = snap.quietEnd;
@@ -271,10 +294,23 @@ export class AppStore {
   }
 
   async addQuickTask(payload: QuickAddPayload): Promise<void> {
+    const options = payload as ExtendedQuickAddPayload;
+    const draft = options.recurringDraft;
+    if (draft !== null && draft !== undefined) {
+      await this.createRecurring(draft);
+      return;
+    }
     const row = createDefaultTaskRow();
     row.description = payload.title.trim();
     row.reminderTime = payload.reminderTime;
     row.dueAt = payload.dueAt;
+    const offsets = options.reminderOffsets;
+    if (row.dueAt !== null && offsets !== null && offsets !== undefined) {
+      row.reminderTime = nextReminderCursor(row.dueAt, offsets) ?? row.reminderTime;
+      if (this.supportsSyncFeature(SYNC_FEATURE_TASK_REMINDER_OFFSETS)) {
+        row.reminderOffsets = reminderOffsetsToDb(offsets);
+      }
+    }
     row.priority = payload.priority;
     row.urgent = payload.urgent;
     row.tags = tagsToDb(payload.tags);
@@ -341,7 +377,18 @@ export class AppStore {
     return this.recurrings.find((row: SyncRecurringTaskRow): boolean => row.id === id) ?? null;
   }
 
+  supportsSyncFeature(feature: string): boolean {
+    return this.syncFeatures.includes(feature);
+  }
+
+  private requireRecurringSupport(draft: RecurringDraft): void {
+    if (recurringDraftNeedsRepeatOptions(draft) && !this.supportsSyncFeature(SYNC_FEATURE_RECURRING_REPEAT_OPTIONS)) {
+      throw new Error('当前服务端版本不支持该功能，请先将服务端升级到 v3.2.0');
+    }
+  }
+
   async createRecurring(draft: RecurringDraft): Promise<SyncRecurringTaskRow> {
+    this.requireRecurringSupport(draft);
     const prepared = prepareCreateRecurring(draft);
     const row = prepared.row;
     if (row === null) {
@@ -354,6 +401,7 @@ export class AppStore {
   }
 
   async updateRecurring(id: string, draft: RecurringDraft): Promise<void> {
+    this.requireRecurringSupport(draft);
     const dao = AppRuntime.getInstance().getRecurringDao();
     const existing = await dao.getById(id) ?? this.getRecurringById(id);
     if (existing === null || existing.deletedAt !== null) {
@@ -378,6 +426,7 @@ export class AppStore {
       tags: row.tags,
       endsOn: row.endsOn,
       remainingCount: row.remainingCount,
+      repeatOptions: row.repeatOptions,
       nextTrigger: row.nextTrigger,
       isPaused: row.isPaused
     };
@@ -432,6 +481,11 @@ export class AppStore {
   async deleteRecord(id: string): Promise<void> {
     await AppRuntime.getInstance().getRecordDao().softDelete(id);
     await this.reloadLocalData();
+  }
+
+  async setShowCalendarLunar(show: boolean): Promise<void> {
+    await AppRuntime.getInstance().getPrefs().setShowCalendarLunar(show);
+    this.showCalendarLunar = show;
   }
 
   async setThemeMode(mode: ThemeModeValue): Promise<void> {

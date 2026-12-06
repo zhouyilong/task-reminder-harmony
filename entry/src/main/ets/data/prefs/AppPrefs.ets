@@ -20,6 +20,21 @@ export interface AppPrefsSnapshot {
   chatNotificationEnabled: boolean;
   chatSoundEnabled: boolean;
   chatEnabled: boolean;
+  syncFeatures: string[];
+  showCalendarLunar: boolean;
+}
+
+export function normalizeSyncFeatures(value: string[] | undefined): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const features = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      features.add(item.trim());
+    }
+  }
+  return Array.from(features);
 }
 
 const DEFAULTS: AppPrefsSnapshot = {
@@ -35,7 +50,9 @@ const DEFAULTS: AppPrefsSnapshot = {
   quietEnd: '07:00',
   chatNotificationEnabled: true,
   chatSoundEnabled: true,
-  chatEnabled: false
+  chatEnabled: false,
+  syncFeatures: [],
+  showCalendarLunar: true
 };
 
 export class AppPrefs {
@@ -85,6 +102,7 @@ export class AppPrefs {
       if (settings.serverUrl !== normalized) {
         settings.serverUrl = normalized;
         settings.chatEnabled = false;
+        settings.syncFeatures = [];
         settings.activeUserId = '';
         settings.activeUsername = '';
         settings.activeNickname = '';
@@ -138,6 +156,29 @@ export class AppPrefs {
     });
   }
 
+  setSyncFeatures(features: string[]): Promise<void> {
+    const normalized = normalizeSyncFeatures(features);
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.syncFeatures = normalized;
+    });
+  }
+
+  setShowCalendarLunar(show: boolean): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.showCalendarLunar = show;
+    });
+  }
+
+  setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[]): Promise<void> {
+    const normalized = normalizeSyncFeatures(features);
+    return this.change((settings: AppPrefsSnapshot) => {
+      if (settings.serverUrl === serverUrl) {
+        settings.chatEnabled = chatEnabled;
+        settings.syncFeatures = normalized;
+      }
+    });
+  }
+
   private validClock(value: string): boolean {
     return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
   }
@@ -157,7 +198,9 @@ export class AppPrefs {
       quietEnd: this.validClock(data.quietEnd) ? data.quietEnd : DEFAULTS.quietEnd,
       chatNotificationEnabled: data.chatNotificationEnabled !== false,
       chatSoundEnabled: data.chatSoundEnabled !== false,
-      chatEnabled: data.chatEnabled === true
+      chatEnabled: data.chatEnabled === true,
+      syncFeatures: normalizeSyncFeatures(data.syncFeatures),
+      showCalendarLunar: data.showCalendarLunar !== false
     };
   }
 

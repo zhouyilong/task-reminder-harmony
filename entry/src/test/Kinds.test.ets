@@ -3,11 +3,11 @@ import { maskSecret } from '../main/ets/common/logger';
 import { ChatEventPayload } from '../main/ets/models/chatModels';
 import {
   ChatConversationChange, ChatConversationKind, ChatMemberRole, ChatMessageType, isKnownChatConversationChange,
-  isKnownChatConversationKind, isKnownChatMemberRole, isKnownChatMessageType, isKnownReminderAction,
+  isExtendedRepeatMode, isKnownChatConversationKind, isKnownChatMemberRole, isKnownChatMessageType, isKnownReminderAction,
   isKnownReminderKind, isKnownRepeatMode, isKnownSyncStatusCode, isKnownTaskStatus, isKnownTaskType, isKnownThemeMode,
   parseChatConversationChange, parseChatConversationKind, parseChatMemberRole, parseChatMessageType,
   parseReminderAction, parseReminderKind, parseRepeatMode, parseSyncStatusCode, parseTaskStatus, parseTaskType,
-  parseThemeMode, ReminderAction, ReminderKind, RepeatMode, SyncStatusCode, TaskStatus, TaskType, ThemeMode
+  parseThemeMode, ReminderAction, ReminderKind, RepeatMode, RepeatModeValue, SyncStatusCode, TaskStatus, TaskType, ThemeMode
 } from '../main/ets/models/kinds';
 import { cloneRecurringRow, cloneTaskRow, createDefaultRecurringRow, createDefaultTaskRow,
   SyncRecurringTaskRow, SyncTaskRow } from '../main/ets/models/syncModels';
@@ -78,6 +78,35 @@ export default function kindsTest(): void {
         '{"type":"conversation_read","conversationId":"public-lobby","userId":"u","lastReadMsgId":7}');
       expect(maskSecret('test-credential')).assertEqual('********');
       expect(maskSecret('')).assertEqual('');
+    });
+
+    it('recognizesAllFourExtendedModesAndKeepsTheProtocolOpen', 0, () => {
+      const modes: RepeatModeValue[] = [RepeatMode.YEARLY, RepeatMode.LUNAR_YEARLY,
+        RepeatMode.EVERY_N_WEEKS, RepeatMode.EVERY_N_MONTHS];
+      for (const mode of modes) {
+        expect(isKnownRepeatMode(mode)).assertTrue();
+        expect(isExtendedRepeatMode(mode)).assertTrue();
+        expect(parseRepeatMode(mode.toLowerCase())).assertEqual(mode);
+      }
+      expect(isExtendedRepeatMode(RepeatMode.MONTHLY)).assertFalse();
+      expect(isKnownRepeatMode('YEARLY_FUTURE')).assertFalse();
+    });
+
+    it('clonesAbsentNullAndPresentSyncColumnsVerbatim', 0, () => {
+      const task = createDefaultTaskRow('task');
+      const row = createDefaultRecurringRow('recurring');
+      expect(cloneTaskRow(task).reminderOffsets).assertNull();
+      expect(cloneRecurringRow(row).repeatOptions).assertNull();
+      task.reminderOffsets = undefined;
+      row.repeatOptions = undefined;
+      expect(cloneTaskRow(task).reminderOffsets === undefined).assertTrue();
+      expect(cloneRecurringRow(row).repeatOptions === undefined).assertTrue();
+      expect(JSON.stringify(cloneTaskRow(task)).includes('reminderOffsets')).assertFalse();
+      expect(JSON.stringify(cloneRecurringRow(row)).includes('repeatOptions')).assertFalse();
+      task.reminderOffsets = '[60, 0]';
+      row.repeatOptions = '{"future":{"keep":true}}';
+      expect(cloneTaskRow(task).reminderOffsets).assertEqual(task.reminderOffsets);
+      expect(cloneRecurringRow(row).repeatOptions).assertEqual(row.repeatOptions);
     });
   });
 }

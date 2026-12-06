@@ -1,3 +1,5 @@
+import { Countdown, dueCountdown } from '../common/countdown';
+import { reminderOffsetsFromDb } from '../common/due';
 import { ChecklistProgress, extractChecklistProgress, tagsFromDb } from '../common/normalize';
 import { formatRelativeBusinessTime, isOverdue } from '../common/time';
 import { TaskStatus } from '../models/kinds';
@@ -49,6 +51,45 @@ export struct TaskItemCard {
       return `${label} 截止`;
     }
     return label;
+  }
+
+  private getDueCountdown(): Countdown | null {
+    if (this.isCompleted() || this.task.dueAt === null) {
+      return null;
+    }
+    return dueCountdown(this.task.dueAt);
+  }
+
+  private getMultiReminderText(): string {
+    if (this.isCompleted() || this.task.dueAt === null) {
+      return '';
+    }
+    const offsets = reminderOffsetsFromDb(this.task.reminderOffsets);
+    if (offsets.length < 2) {
+      return '';
+    }
+    const nextText = this.task.reminderTime !== null ? formatRelativeBusinessTime(this.task.reminderTime) : '';
+    return nextText.length > 0 ? `下次 ${nextText} · 共 ${offsets.length} 次` : `共 ${offsets.length} 次提醒`;
+  }
+
+  private getCountdownTextColor(countdown: Countdown): Resource {
+    if (countdown.tone === 'overdue') {
+      return $r('app.color.semantic_danger_text');
+    }
+    if (countdown.tone === 'today' || countdown.tone === 'soon') {
+      return $r('app.color.semantic_warning_text');
+    }
+    return $r('app.color.text_muted');
+  }
+
+  private getCountdownBgColor(countdown: Countdown): Resource {
+    if (countdown.tone === 'overdue') {
+      return $r('app.color.semantic_danger_soft');
+    }
+    if (countdown.tone === 'today' || countdown.tone === 'soon') {
+      return $r('app.color.semantic_warning_soft');
+    }
+    return $r('app.color.bg_muted');
   }
 
   private getTags(): string[] {
@@ -141,6 +182,28 @@ export struct TaskItemCard {
                 .backgroundColor(this.isItemOverdue()
                   ? $r('app.color.semantic_danger_soft')
                   : $r('app.color.brand_soft'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 4 })
+            }
+
+            if (this.getDueCountdown() !== null) {
+              Text((this.getDueCountdown() as Countdown).label)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.getCountdownTextColor(this.getDueCountdown() as Countdown))
+                .backgroundColor(this.getCountdownBgColor(this.getDueCountdown() as Countdown))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 4 })
+            }
+
+            if (this.getMultiReminderText().length > 0) {
+              Text(this.getMultiReminderText())
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .backgroundColor($r('app.color.semantic_violet_soft'))
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                 .borderRadius(999)
                 .margin({ right: 6, bottom: 4 })

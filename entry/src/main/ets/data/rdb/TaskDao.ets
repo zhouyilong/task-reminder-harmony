@@ -1,4 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
+import { MAX_REMINDER_OFFSETS_BYTES } from '../../common/constants';
+import { nextReminderCursor, reminderOffsetsFromDb } from '../../common/due';
+import { isJsonField } from '../../common/jsonFields';
 import { normalizePriority, normalizeProject, normalizeStickyColor, tagsToDb } from '../../common/normalize';
 import { TaskStatus, TaskStatusValue, TaskTypeValue } from '../../models/kinds';
 import { SyncTaskRow } from '../../models/syncModels';
@@ -7,6 +10,7 @@ import { SyncMetaDao, SyncTable } from './SyncMetaDao';
 import { SyncRowDao } from './SyncRowDao';
 
 export interface TaskUpdatePatch {
+  reminderOffsets?: string | null;
   description?: string;
   type?: TaskTypeValue;
   status?: TaskStatusValue;
@@ -27,9 +31,12 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     super(db, SyncTable.TASKS, meta, onLocalChange);
   }
 
-  update(id: string, patch: TaskUpdatePatch): Promise<boolean> {
+  update(id: string, patch: TaskUpdatePatch, expectedCursor?: SyncTaskRow): Promise<boolean> {
     return this.updateLocal(id, (row: SyncTaskRow): relationalStore.ValuesBucket | null => {
-      if (row.deletedAt !== null) {
+      if (row.deletedAt !== null || (expectedCursor !== undefined &&
+        (row.status !== TaskStatus.PENDING || row.dueAt !== expectedCursor.dueAt ||
+          row.reminderOffsets !== expectedCursor.reminderOffsets || row.reminderTime !== expectedCursor.reminderTime ||
+          patch.reminderTime === row.reminderTime))) {
         return null;
       }
       const values: relationalStore.ValuesBucket = {};
@@ -72,17 +79,32 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       if (patch.urgent !== undefined) {
         values['urgent'] = patch.urgent;
       }
+      if (patch.reminderOffsets !== undefined || patch.dueAt === null) {
+        values['reminder_offsets'] = this.checkedOptions(patch.reminderOffsets ?? null);
+      }
+      if (patch.reminderOffsets !== undefined || patch.dueAt !== undefined) {
+        const dueAt = patch.dueAt === undefined ? row.dueAt : patch.dueAt;
+        const rawOffsets = patch.reminderOffsets === undefined ? row.reminderOffsets : patch.reminderOffsets;
+        const next = nextReminderCursor(dueAt, reminderOffsetsFromDb(rawOffsets));
+        if (next !== null) {
+          values['reminder_time'] = next;
+        }
+      }
       return Object.keys(values).length > 0 ? values : null;
     });
   }
 
   listReminderCandidates(): Promise<SyncTaskRow[]> {
-    return this.queryRows('WHERE deleted_at IS NULL AND status = ? AND reminder_time IS NOT NULL',
+    return this.queryRows('WHERE deleted_at IS NULL AND status = ? AND (reminder_time IS NOT NULL OR (due_at IS NOT NULL AND reminder_offsets IS NOT NULL))',
       [TaskStatus.PENDING]);
   }
 
   protected localColumns(row: SyncTaskRow): relationalStore.ValuesBucket {
     const values = this.columns(row);
+    const next = nextReminderCursor(row.dueAt, reminderOffsetsFromDb(row.reminderOffsets));
+    if (next !== null) {
+      values['reminder_time'] = next;
+    }
     values['tags'] = tagsToDb(row.tags.split(','));
     values['priority'] = normalizePriority(row.priority);
     values['sticky_color'] = normalizeStickyColor(row.stickyColor);
@@ -97,6 +119,7 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
   protected readRow(rows: relationalStore.ResultSet): SyncTaskRow {
     return {
       id: this.text(rows, 'id'),
+      reminderOffsets: this.nullableText(rows, 'reminder_offsets'),
       description: this.text(rows, 'description'),
       type: this.text(rows, 'type'),
       status: this.text(rows, 'status'),
@@ -145,7 +168,7 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       !this.validField(row.urgent, 'boolean')) {
       throw new Error('同步行字段不符合 tasks 协议');
     }
-    return {
+    const values: relationalStore.ValuesBucket = {
       description: row.description,
       type: row.type,
       status: row.status,
@@ -168,5 +191,16 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       project: row.project,
       urgent: row.urgent
     };
+    if (row.reminderOffsets !== undefined) {
+      values['reminder_offsets'] = this.checkedOptions(row.reminderOffsets);
+    }
+    return values;
+  }
+
+  private checkedOptions(value: string | null): string | null {
+    if (!isJsonField(value, MAX_REMINDER_OFFSETS_BYTES, true)) {
+      throw new Error('reminderOffsets 字段格式或长度无效');
+    }
+    return value;
   }
 }

@@ -159,3 +159,12 @@ export function monthsAgoCutoff(months: number, ref: Date = now()): string {
 export function generateUuidV4(): string {
   return util.generateRandomUUID();
 }
+
+export const CALENDAR_DAY_MS: number = 86400000;
+
+// 用 UTC 计算本地日历日编号，跨夏令时也恰好相差一天。
+export function localDayIndex(date: Date): number {
+  const utc = new Date(0);
+  utc.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+  return utc.getTime() / CALENDAR_DAY_MS;
+}

@@ -1,6 +1,13 @@
+import { recurringCountdown } from '../../common/countdown';
+import { lunarDayLabel, lunarDayName, lunarMonthName, solarToLunar } from '../../common/lunar';
 import { tagsFromDb } from '../../common/normalize';
 import {
-  describeRepeatMode, effectiveRecurringTrigger, formatRecurringEnd, formatRecurringRule, isRecurringEnded
+  describeRepeatMode,
+  effectiveRecurringTrigger,
+  formatRecurringAnniversary,
+  formatRecurringEnd,
+  formatRecurringRule,
+  isRecurringEnded
 } from '../../common/recurrence';
 import {
   addDays, compareBusinessDateTime, formatDate, formatRelativeBusinessTime, isSameLocalDay, now, parseBusinessDateTime
@@ -16,6 +23,8 @@ interface DayCell {
   dateKey: string;
   dayNum: string;
   weekLabel: string;
+  lunarText: string;
+  lunarFestival: boolean;
   count: number;
 }
 
@@ -110,17 +119,35 @@ export struct TasksView {
           count++;
         }
       }
+      const lunar = lunarDayLabel(d);
       const cell: DayCell = {
         offset: offset,
         date: d,
         dateKey: formatDate(d),
         dayNum: `${d.getDate()}`,
         weekLabel: weekNames[d.getDay()],
+        lunarText: lunar !== null ? lunar.text : '',
+        lunarFestival: lunar !== null && lunar.festival,
         count: count
       };
       cells.push(cell);
     }
     return cells;
+  }
+
+  private getSelectedDayHeader(): string {
+    const target = addDays(now(), this.selectedDayOffset);
+    const solar = `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日`;
+    if (!this.store.showCalendarLunar) {
+      return solar;
+    }
+    const lunar = solarToLunar(target);
+    if (lunar === null) {
+      return solar;
+    }
+    const label = lunarDayLabel(target);
+    const festivalPart = label !== null && label.festival ? ` · ${label.text}` : '';
+    return `${solar} · 农历${lunarMonthName(lunar.month, lunar.isLeap)}${lunarDayName(lunar.day)}${festivalPart}`;
   }
 
   private getSelectedDayTasks(): SyncTaskRow[] {
@@ -349,6 +376,26 @@ export struct TasksView {
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(999)
 
+                    if (recurringCountdown(item).length > 0) {
+                      Text(recurringCountdown(item))
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.brand_text'))
+                        .backgroundColor($r('app.color.brand_soft'))
+                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .borderRadius(999)
+                    }
+
+                    if (formatRecurringAnniversary(item).length > 0) {
+                      Text(formatRecurringAnniversary(item))
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.semantic_violet_text'))
+                        .backgroundColor($r('app.color.semantic_violet_soft'))
+                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .borderRadius(999)
+                    }
+
                     Text(this.getRecurringNextText(item))
                       .fontSize(12)
                       .fontColor($r('app.color.text_muted'))
@@ -396,10 +443,38 @@ export struct TasksView {
         }
       } else {
         // 日历横滑日程视图
+        Row({ space: 8 }) {
+          Text(this.getSelectedDayHeader())
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_muted'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Text(this.store.showCalendarLunar ? '隐藏农历' : '显示农历')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.store.showCalendarLunar
+              ? $r('app.color.brand_text')
+              : $r('app.color.text_muted'))
+            .backgroundColor(this.store.showCalendarLunar
+              ? $r('app.color.brand_soft')
+              : $r('app.color.bg_surface'))
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(999)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .onClick(() => {
+              this.store.setShowCalendarLunar(!this.store.showCalendarLunar).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 8 })
+
         Scroll() {
           Row({ space: 8 }) {
             ForEach(this.getWeekDays(), (cell: DayCell) => {
-              Column({ space: 4 }) {
+              Column({ space: 3 }) {
                 Text(cell.weekLabel)
                   .fontSize(11)
                   .fontColor(this.selectedDayOffset === cell.offset
@@ -411,6 +486,16 @@ export struct TasksView {
                   .fontColor(this.selectedDayOffset === cell.offset
                     ? $r('app.color.text_on_brand')
                     : $r('app.color.text_title'))
+                if (this.store.showCalendarLunar && cell.lunarText.length > 0) {
+                  Text(cell.lunarText)
+                    .fontSize(10)
+                    .fontWeight(cell.lunarFestival ? FontWeight.Medium : FontWeight.Regular)
+                    .fontColor(this.selectedDayOffset === cell.offset
+                      ? $r('app.color.text_on_brand')
+                      : (cell.lunarFestival ? $r('app.color.semantic_danger_text') : $r('app.color.text_faint')))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Clip })
+                }
                 Circle()
                   .width(5)
                   .height(5)
@@ -420,8 +505,8 @@ export struct TasksView {
                       : $r('app.color.brand_primary'))
                     : Color.Transparent)
               }
-              .width(46)
-              .padding({ top: 10, bottom: 10 })
+              .width(52)
+              .padding({ top: 9, bottom: 9 })
               .backgroundColor(this.selectedDayOffset === cell.offset
                 ? $r('app.color.brand_primary')
                 : $r('app.color.bg_surface'))

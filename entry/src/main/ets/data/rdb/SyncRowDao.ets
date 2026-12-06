@@ -87,6 +87,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       return this.db.transaction((tx: relationalStore.Transaction) => this.upsertFromRemote(row, tx, rejectedRevision));
     }
     this.validateId(row.id);
+    // 子类省略远端缺省的可选列，UPDATE 保留现值，INSERT 使用数据库默认的 NULL。
     const fields = this.columns(row);
     const existing = await this.getById(row.id, transaction);
     if (existing === null) {

@@ -10,6 +10,7 @@ export interface HealthResponse {
   version: string;
   schemaVersion: string;
   chatEnabled?: boolean;
+  syncFeatures?: string[];
 }
 
 export interface ServerTimeResponse {
@@ -96,6 +97,7 @@ export interface SyncTaskRow {
   tags: string;
   priority: number;
   dueAt: string | null;
+  reminderOffsets?: string | null;
   stickyColor: string;
   sortOrder: number | null;
   project: string;
@@ -128,6 +130,7 @@ export interface SyncRecurringTaskRow {
   remainingCount: number | null;
   tempTrigger: string | null;
   tempReplaces: string | null;
+  repeatOptions?: string | null;
 }
 
 export interface SyncReminderRecordRow {
@@ -191,6 +194,7 @@ export function createDefaultTaskRow(id: string = generateUuidV4(), timestamp: s
     tags: '',
     priority: 0,
     dueAt: null,
+    reminderOffsets: null,
     stickyColor: '',
     sortOrder: null,
     project: '',
@@ -225,7 +229,8 @@ export function createDefaultRecurringRow(id: string = generateUuidV4(),
     endsOn: null,
     remainingCount: null,
     tempTrigger: null,
-    tempReplaces: null
+    tempReplaces: null,
+    repeatOptions: null
   };
 }
 
@@ -272,6 +277,7 @@ export function cloneTaskRow(row: SyncTaskRow): SyncTaskRow {
     tags: row.tags,
     priority: row.priority,
     dueAt: row.dueAt,
+    reminderOffsets: row.reminderOffsets,
     stickyColor: row.stickyColor,
     sortOrder: row.sortOrder,
     project: row.project,
@@ -305,6 +311,7 @@ export function cloneRecurringRow(row: SyncRecurringTaskRow): SyncRecurringTaskR
     endsOn: row.endsOn,
     remainingCount: row.remainingCount,
     tempTrigger: row.tempTrigger,
-    tempReplaces: row.tempReplaces
+    tempReplaces: row.tempReplaces,
+    repeatOptions: row.repeatOptions
   };
 }

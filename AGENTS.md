@@ -167,14 +167,14 @@ ArkTS 为面向 ArkCompiler AOT 优化的严格静态类型语言，**禁止沿�
 ### 5.1 认证、设备标识与健康检查
 - **API 前缀**：`/api/v1`（服务端地址允许用户配置，规范化去掉末尾 `/` 并校验 `http://` / `https://` 前缀）。
 - **设备标识**：登录 `POST /api/v1/auth/login` 提交的 `deviceId` **必须使用 `harmony-` 前缀**（如 `harmony-<uuid>`，首次安装生成并持久化在 `Preferences`），`deviceName` 填写可读设备名称（如品牌 + 型号）。
-- **健康检查与特性探测**：启动或切换服务器时调用 `GET /api/v1/health`，读取 `schemaVersion`（当前 `"3.0.0"`）与 `chatEnabled`（缺省按 `false` 处理，控制聊天入口显隐）。
+- **健康检查与特性探测**：启动或切换服务器时调用 `GET /api/v1/health`，读取 `schemaVersion`（当前 `"3.0.0"`）、`chatEnabled`（缺省按 `false` 处理，控制聊天入口显隐）与 `syncFeatures`（v3.2.0 声明 `["task.reminderOffsets", "recurring.repeatOptions"]`，旧服务端缺省视为空，控制扩展循环规则、提前提醒与多次提醒的可用性）。
 - **令牌续期**：`POST /api/v1/auth/refresh` 使用 `refreshToken` 换取新令牌；若返回 401/会话失效，清理本地凭据并进入登录态拦截（`auth_required`）。
 - **严禁内嵌管理后台**：与桌面端一致，鸿蒙客户端**不得出现任何指向 Web 管理后台（`admin-web`）的入口、链接或地址**。
 
 ### 5.2 同步表结构、LWW 冲突裁决与墓碑规则
-- **三张业务同步表**（JSON 字段均为 `camelCase`，与 `SCHEMA_VERSION = "3.0.0"` 对齐）：
-  - `tasks`（22 个同步列；`type` 对应任务类型；便签桌面坐标/宽高/开关列在移动端不可展示时须**原样保留回传**，不得置零覆盖桌面端布局）。
-  - `recurring_tasks`（25 个同步列）。
+- **三张业务同步表**（JSON 字段均为 `camelCase`，与 `SCHEMA_VERSION = "3.0.0"` 及服务端 v3.2.0 扩展列对齐）：
+  - `tasks`（23 个同步列，含 v3.2.0 三态扩展列 `reminderOffsets`；`type` 对应任务类型；便签桌面坐标/宽高/开关列在移动端不可展示时须**原样保留回传**，不得置零覆盖桌面端布局）。
+  - `recurring_tasks`（26 个同步列，含 v3.2.0 三态扩展列 `repeatOptions`）。
   - `reminder_records`（9 个同步列）。
 - **增量同步协议**：
   - 拉取：`GET /api/v1/sync/pull?since=<serverSeq>&limit=500`，循环拉取直到 `hasMore === false` 再推进本地游标 `serverSeq`。

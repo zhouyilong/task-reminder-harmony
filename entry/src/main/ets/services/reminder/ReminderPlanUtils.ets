@@ -1,3 +1,10 @@
+import { daysUntil } from '../../common/countdown';
+import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
+import { computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary } from '../../common/recurrence';
+import { compareBusinessDateTime, now, parseBusinessDateTime } from '../../common/time';
+import { TaskStatus } from '../../models/kinds';
+import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
+
 export const MIN_REMINDER_NOTIFICATION_ID = 100000;
 const MAX_REMINDER_NOTIFICATION_ID = 2147483646;
 const REMINDER_NOTIFICATION_ID_COUNT = MAX_REMINDER_NOTIFICATION_ID - MIN_REMINDER_NOTIFICATION_ID + 1;
@@ -9,6 +16,98 @@ export interface ReminderPlan {
   date: Date;
   title: string;
   content: string;
+}
+
+export interface ReminderPlanTarget {
+  id: string;
+  recurring: boolean;
+  advance: boolean;
+  offset: number | null;
+}
+
+export function parseReminderPlanTarget(key: string): ReminderPlanTarget | null {
+  if (key.startsWith('task:')) {
+    const suffix = /@(\d+)$/.exec(key);
+    return {
+      id: suffix === null ? key.slice(5) : key.slice(5, suffix.index),
+      recurring: false, advance: false, offset: suffix === null ? null : Number(suffix[1])
+    };
+  }
+  if (key.startsWith('recurring:')) {
+    const advance = key.endsWith('#advance');
+    return { id: key.slice(10, advance ? -8 : key.length), recurring: true, advance: advance, offset: null };
+  }
+  return null;
+}
+
+function pushPlan(plans: ReminderPlan[], key: string, triggerAt: string | null, title: string, content: string): void {
+  const date = parseBusinessDateTime(triggerAt);
+  if (date !== null && triggerAt !== null) {
+    plans.push({ key: key, triggerAt: triggerAt, date: date, title: title, content: content });
+  }
+}
+
+export function taskReminderPlans(task: SyncTaskRow): ReminderPlan[] {
+  const plans: ReminderPlan[] = [];
+  if (task.deletedAt !== null || task.status !== TaskStatus.PENDING) {
+    return plans;
+  }
+  const key = 'task:' + task.id;
+  const offsets = reminderOffsetsFromDb(task.reminderOffsets);
+  const points = computeReminderPoints(task.dueAt, offsets);
+  if (points.length < 2) {
+    pushPlan(plans, key, task.reminderTime, '待办提醒', task.description);
+    return plans;
+  }
+  for (let index = 0; index < points.length; index++) {
+    const title = '待办提醒（第 ' + (index + 1).toString() + '/' + points.length.toString() + ' 次）';
+    pushPlan(plans, key + '@' + offsets[index].toString(), points[index], title, task.description);
+  }
+  return plans;
+}
+
+export function pendingTaskReminderCursor(task: SyncTaskRow, ref: Date = now()): string | null {
+  const offsets = reminderOffsetsFromDb(task.reminderOffsets);
+  const points = computeReminderPoints(task.dueAt, offsets);
+  if (points.length < 2 || task.status !== TaskStatus.PENDING || task.deletedAt !== null) {
+    return null;
+  }
+  const current = parseBusinessDateTime(task.reminderTime);
+  if (current !== null && current.getTime() > ref.getTime() &&
+    points.some((point: string): boolean => compareBusinessDateTime(point, task.reminderTime) === 0)) {
+    return null;
+  }
+  return points.find((point: string): boolean => (parseBusinessDateTime(point)?.getTime() ?? 0) > ref.getTime()) ?? null;
+}
+
+export function recurringReminderPlans(row: SyncRecurringTaskRow, ref: Date = now()): ReminderPlan[] {
+  const plans: ReminderPlan[] = [];
+  if (row.status !== TaskStatus.PENDING || row.isPaused || row.deletedAt !== null) {
+    return plans;
+  }
+  const key = 'recurring:' + row.id;
+  const trigger = effectiveRecurringTrigger(row);
+  if (trigger !== null) {
+    const anniversary = formatRecurringAnniversary(row, trigger);
+    const suffix = anniversary === '' ? '' : '（' + anniversary + '）';
+    pushPlan(plans, key, trigger, '循环提醒', row.description.trim().slice(0, 256 - suffix.length) + suffix);
+  }
+  const advance = computeRecurringAdvanceTrigger(row, ref);
+  const advanceDate = parseBusinessDateTime(advance);
+  if (advance !== null && advanceDate !== null) {
+    const days = daysUntil(row.nextTrigger, advanceDate);
+    const anniversary = formatRecurringAnniversary(row);
+    const suffix = anniversary === '' ? '' : '（' + anniversary + '）';
+    const header = '还有 ' + (days ?? 0).toString() + ' 天 · ' + row.nextTrigger.slice(0, 10) + ' · ';
+    const description = row.description.trim().slice(0, 256 - header.length - suffix.length);
+    pushPlan(plans, key + '#advance', advance, '提前提醒', header + description + suffix);
+  }
+  return plans;
+}
+
+export function findReminderOccurrence(plans: ReminderPlan[], target: ReminderPlan): ReminderPlan | null {
+  return plans.find((plan: ReminderPlan): boolean =>
+    plan.key === target.key && compareBusinessDateTime(plan.triggerAt, target.triggerAt) === 0) ?? null;
 }
 
 export class ReminderNotificationIds {

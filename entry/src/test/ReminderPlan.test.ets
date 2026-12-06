@@ -1,8 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  foregroundReminderDelay, isForegroundReminderDue, MIN_REMINDER_NOTIFICATION_ID, reminderOccurrenceKey,
-  ReminderNotificationIds, ReminderPlan
+  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, MIN_REMINDER_NOTIFICATION_ID, reminderOccurrenceKey,
+  parseReminderPlanTarget, pendingTaskReminderCursor, recurringReminderPlans, ReminderNotificationIds,
+  ReminderPlan, taskReminderPlans
 } from '../main/ets/services/reminder/ReminderPlanUtils';
+import { RepeatMode, TaskStatus } from '../main/ets/models/kinds';
+import { createDefaultRecurringRow, createDefaultTaskRow } from '../main/ets/models/syncModels';
 
 function planAt(hour: number): ReminderPlan {
   return {
@@ -61,6 +64,63 @@ export default function reminderPlanTest(): void {
       expect(foregroundReminderDelay(plan, deadline - 1700)).assertEqual(1700);
       expect(foregroundReminderDelay(plan, deadline)).assertEqual(0);
       expect(foregroundReminderDelay(plan, deadline + 25)).assertEqual(0);
+    });
+
+    it('makesIndependentPlansAndKeepsTheOrdinalWhenTheCursorAdvances', 0, () => {
+      const task = createDefaultTaskRow('sample', '2026-12-01T08:00:00');
+      task.dueAt = '2026-12-07T15:00:00';
+      task.reminderTime = '2026-12-07T14:00:00';
+      task.reminderOffsets = '[10,60,0]';
+      const plans = taskReminderPlans(task);
+      expect(plans.map<string>((plan: ReminderPlan): string => plan.key).join(','))
+        .assertEqual('task:sample@60,task:sample@10,task:sample@0');
+      expect(plans[1].title).assertEqual('待办提醒（第 2/3 次）');
+      expect(plans[1].triggerAt).assertEqual('2026-12-07T14:50:00');
+      expect(parseReminderPlanTarget(plans[1].key)?.id).assertEqual('sample');
+      expect(parseReminderPlanTarget(plans[1].key)?.offset).assertEqual(10);
+      const ref = new Date(2026, 11, 7, 14);
+      task.reminderTime = pendingTaskReminderCursor(task, ref);
+      expect(task.reminderTime).assertEqual('2026-12-07T14:50:00');
+      expect(pendingTaskReminderCursor(task, ref)).assertNull();
+      expect(findReminderOccurrence(taskReminderPlans(task), plans[0])?.triggerAt).assertEqual(plans[0].triggerAt);
+      task.dueAt = '2026-12-08T15:00:00';
+      expect(pendingTaskReminderCursor(task, ref)).assertEqual('2026-12-08T14:00:00');
+      expect(findReminderOccurrence(taskReminderPlans(task), plans[0])).assertNull();
+      task.status = TaskStatus.COMPLETED;
+      expect(taskReminderPlans(task).length).assertEqual(0);
+      expect(pendingTaskReminderCursor(task, ref)).assertNull();
+      task.status = TaskStatus.PENDING;
+      task.reminderOffsets = null;
+      expect(taskReminderPlans(task)[0].key).assertEqual('task:sample');
+      expect(parseReminderPlanTarget('task:sample')?.offset).assertNull();
+    });
+
+    it('plansAnnualAndAdvanceOccurrencesWithIndependentKeysAndAnniversaries', 0, () => {
+      const row = createDefaultRecurringRow('birthday', '2026-01-01T08:00:00');
+      row.description = '纪念日';
+      row.repeatMode = RepeatMode.YEARLY;
+      row.nextTrigger = '2026-12-10T09:00:00';
+      row.repeatOptions = '{"month":12,"sinceYear":2016,"advanceDays":3}';
+      const ref = new Date(2026, 11, 5);
+      const plans = recurringReminderPlans(row, ref);
+      expect(plans.length).assertEqual(2);
+      expect(plans[0].key).assertEqual('recurring:birthday');
+      expect(plans[0].content).assertEqual('纪念日（第 10 周年）');
+      expect(plans[1].key).assertEqual('recurring:birthday#advance');
+      expect(plans[1].title).assertEqual('提前提醒');
+      expect(plans[1].content).assertEqual('还有 3 天 · 2026-12-10 · 纪念日（第 10 周年）');
+      expect(plans[1].triggerAt).assertEqual('2026-12-07T09:00:00');
+      expect(parseReminderPlanTarget(plans[1].key)?.id).assertEqual('birthday');
+      expect(parseReminderPlanTarget(plans[1].key)?.advance).assertTrue();
+      expect(parseReminderPlanTarget(plans[0].key)?.advance).assertFalse();
+      const ids = new ReminderNotificationIds();
+      expect(ids.forKey(plans[0].key) === ids.forKey(plans[1].key)).assertFalse();
+      row.tempTrigger = '2026-12-09T09:00:00';
+      row.tempReplaces = row.nextTrigger;
+      expect(recurringReminderPlans(row, ref).length).assertEqual(1);
+      expect(findReminderOccurrence(recurringReminderPlans(row, ref), plans[1])).assertNull();
+      row.isPaused = true;
+      expect(recurringReminderPlans(row, ref).length).assertEqual(0);
     });
   });
 }

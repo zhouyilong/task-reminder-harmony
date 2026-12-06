@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  computeNextTrigger, createDefaultRecurringDraft, formatRecurringEnd, formatRecurringRule, isRecurringEnded,
+  computeNextTrigger, computeRecurringAdvanceTrigger, createDefaultRecurringDraft, formatRecurringAnniversary,
+  formatRecurringEnd, formatRecurringRule, isRecurringEnded, maxAdvanceDays, monthKeyOf, parseRepeatOptions,
   MAX_REPEAT_COUNT, PreparedRecurringResult, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring,
-  REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, validateRecurringDraft, WEEKDAY_MASK_ALL,
+  REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, recurringDraftNeedsRepeatOptions,
+  serializeRepeatOptions, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
   WEEKDAY_MASK_WORKDAYS, weekdaysToMask
 } from '../main/ets/common/recurrence';
 import { RepeatMode, RepeatModeValue, TaskStatus, TaskType } from '../main/ets/models/kinds';
@@ -54,7 +56,8 @@ export default function recurringTest(): void {
       expect(draft.remainingCount).assertNull();
       const expectedModes: RepeatModeValue[] = [
         RepeatMode.INTERVAL_RANGE, RepeatMode.DAILY, RepeatMode.WORKDAY, RepeatMode.WEEKLY, RepeatMode.MONTHLY,
-        RepeatMode.MONTHLY_LAST_DAY, RepeatMode.MONTHLY_LAST_WORKDAY, RepeatMode.CRON
+        RepeatMode.MONTHLY_LAST_DAY, RepeatMode.MONTHLY_LAST_WORKDAY, RepeatMode.YEARLY, RepeatMode.LUNAR_YEARLY,
+        RepeatMode.EVERY_N_WEEKS, RepeatMode.EVERY_N_MONTHS, RepeatMode.CRON
       ];
       expect(REPEAT_MODE_OPTIONS.length).assertEqual(expectedModes.length);
       for (let index = 0; index < expectedModes.length; index++) {
@@ -444,6 +447,146 @@ export default function recurringTest(): void {
       expect(isRecurringEnded(row)).assertTrue();
       row.nextTrigger = '2027-01-15T23:59:59';
       expect(isRecurringEnded(row)).assertFalse();
+    });
+
+    it('clampsSolarAnniversariesAndRespectsThePreviewEndConditions', 0, () => {
+      const base = new Date(2027, 0, 1);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '公历周年';
+      draft.repeatMode = RepeatMode.YEARLY;
+      draft.scheduleMonth = 2;
+      draft.scheduleDay = 29;
+      draft.sinceYear = 2017;
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(row.nextTrigger).assertEqual('2027-02-28T09:00:00');
+      expect(formatRecurringAnniversary(row)).assertEqual('第 10 周年');
+      expect(formatRecurringAnniversary(row, '2017-02-28T09:00:00')).assertEqual('');
+      expect(upcomingRecurringTriggers(row, 3, base).join(','))
+        .assertEqual('2027-02-28T09:00:00,2028-02-29T09:00:00,2029-02-28T09:00:00');
+      row.endsOn = '2028-02-29';
+      expect(upcomingRecurringTriggers(row, 5, base).length).assertEqual(2);
+      row.remainingCount = 1;
+      expect(upcomingRecurringTriggers(row, 5, base).length).assertEqual(1);
+      row.remainingCount = 0;
+      expect(upcomingRecurringTriggers(row, 5, base).length).assertEqual(0);
+      draft.scheduleMonth = 4;
+      draft.scheduleDay = 31;
+      expect(validateRecurringDraft(draft)).assertEqual('4 月没有 31 日');
+    });
+
+    it('choosesLunarLeapOccurrencesAndFallsBackToTheRegularMonth', 0, () => {
+      const base = new Date(2025, 5, 1);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '农历周年';
+      draft.repeatMode = RepeatMode.LUNAR_YEARLY;
+      draft.scheduleMonth = 6;
+      draft.scheduleDay = 1;
+      draft.lunarIncludeLeap = true;
+      const both = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(upcomingRecurringTriggers(both, 3, base).join(','))
+        .assertEqual('2025-06-25T09:00:00,2025-07-25T09:00:00,2026-07-14T09:00:00');
+      draft.lunarLeap = true;
+      const leap = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(upcomingRecurringTriggers(leap, 2, base).join(','))
+        .assertEqual('2025-07-25T09:00:00,2026-07-14T09:00:00');
+      expect(parseRepeatOptions(leap.repeatOptions).includeLeap === undefined).assertTrue();
+      draft.lunarLeap = false;
+      draft.lunarIncludeLeap = false;
+      draft.scheduleMonth = 12;
+      draft.scheduleDay = 30;
+      draft.sinceYear = 2000;
+      const eve = requireRecurringRow(prepareCreateRecurring(draft, new Date(2026, 0, 1), RECURRING_ID));
+      expect(eve.nextTrigger).assertEqual('2026-02-16T09:00:00');
+      expect(formatRecurringAnniversary(eve)).assertEqual('第 25 周年');
+      expect(computeNextTrigger(eve, new Date(2101, 2, 1))).assertNull();
+    });
+
+    it('anchorsAlternatingWeeksAcrossYearsAndSetsTheLegacyWeekday', 0, () => {
+      const base = new Date(2026, 11, 1);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '双周复盘';
+      draft.repeatMode = RepeatMode.EVERY_N_WEEKS;
+      draft.scheduleWeekdays = weekdaysToMask([4, 1]);
+      draft.repeatInterval = 2;
+      draft.anchorDate = '2026-12-09';
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(weekMondayOf(new Date(2027, 0, 1))).assertEqual('2026-12-28');
+      expect(parseRepeatOptions(row.repeatOptions).anchor).assertEqual('2026-12-07');
+      expect(row.scheduleWeekday).assertEqual(1);
+      expect(row.scheduleWeekdays).assertEqual(9);
+      expect(upcomingRecurringTriggers(row, 5, base).join(',')).assertEqual(
+        '2026-12-07T09:00:00,2026-12-10T09:00:00,2026-12-21T09:00:00,2026-12-24T09:00:00,2027-01-04T09:00:00');
+      draft.repeatInterval = 53;
+      expect(validateRecurringDraft(draft)).assertEqual('间隔需为 2 到 52 周');
+    });
+
+    it('anchorsMonthlyIntervalsAndClampsShortMonths', 0, () => {
+      const base = new Date(2026, 11, 1);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '每隔几个月';
+      draft.repeatMode = RepeatMode.EVERY_N_MONTHS;
+      draft.repeatInterval = 2;
+      draft.anchorMonth = '2026-12';
+      draft.scheduleDay = 31;
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(monthKeyOf(base)).assertEqual('2026-12');
+      expect(upcomingRecurringTriggers(row, 3, base).join(','))
+        .assertEqual('2026-12-31T09:00:00,2027-02-28T09:00:00,2027-04-30T09:00:00');
+      draft.repeatInterval = 3;
+      draft.scheduleDay = 15;
+      const quarterly = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(formatRecurringRule(quarterly)).assertEqual('每季度 15 日 09:00');
+      draft.anchorMonth = '2026-13';
+      expect(validateRecurringDraft(draft)).assertEqual('起始月格式无效');
+    });
+
+    it('preservesUnknownRepeatOptionsAndDropsStaleRuleKeys', 0, () => {
+      const raw = '{"month":6,"lunar":true,"includeLeap":true,"interval":3,"future":{"flag":[null,true]},"n":0}';
+      const serialized = serializeRepeatOptions(RepeatMode.MONTHLY, { advanceDays: 3 }, raw);
+      expect(serialized).assertEqual('{"advanceDays":3,"lunar":true,"future":{"flag":[null,true]},"n":0}');
+      expect(serializeRepeatOptions(RepeatMode.DAILY, {}, '{"month":6}')).assertNull();
+      expect(serializeRepeatOptions('FUTURE', {}, raw)).assertEqual(raw);
+      expect(parseRepeatOptions('{"month":"6","interval":2.5,"leap":1,"anchor":"2026-12"}').anchor)
+        .assertEqual('2026-12');
+      expect(parseRepeatOptions('{"month":"6"}').month === undefined).assertTrue();
+      expect(parseRepeatOptions('[1,2]').interval === undefined).assertTrue();
+      const draft = dailyRecurringDraft();
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertFalse();
+      draft.sinceYear = 2000;
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertTrue();
+    });
+
+    it('limitsAndComputesAdvanceRemindersWithNoRetroactiveAlerts', 0, () => {
+      expect(maxAdvanceDays(RepeatMode.MONTHLY_LAST_WORKDAY)).assertEqual(14);
+      expect(maxAdvanceDays(RepeatMode.EVERY_N_WEEKS, 2)).assertEqual(13);
+      expect(maxAdvanceDays(RepeatMode.EVERY_N_WEEKS, 5)).assertEqual(30);
+      expect(maxAdvanceDays(RepeatMode.EVERY_N_MONTHS)).assertEqual(30);
+      expect(maxAdvanceDays(RepeatMode.DAILY)).assertEqual(0);
+      const ref = new Date(2026, 2, 2);
+      const draft = createDefaultRecurringDraft(ref);
+      draft.description = '提前提醒';
+      draft.repeatMode = RepeatMode.MONTHLY;
+      draft.scheduleDay = 10;
+      draft.advanceDays = 15;
+      expect(validateRecurringDraft(draft)).assertEqual('提前天数最多 14 天');
+      draft.advanceDays = 3;
+      const row = requireRecurringRow(prepareCreateRecurring(draft, ref, RECURRING_ID));
+      expect(computeRecurringAdvanceTrigger(row, ref)).assertEqual('2026-03-07T09:00:00');
+      expect(computeRecurringAdvanceTrigger(row, new Date(2026, 2, 8))).assertEqual('2026-03-07T09:00:00');
+      expect(computeRecurringAdvanceTrigger(row, new Date(2026, 2, 10, 9))).assertNull();
+      expect(formatRecurringRule(row)).assertEqual('每月 10 日 09:00（提前 3 天）');
+      row.updatedAt = '2026-03-07T09:00:00';
+      expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
+      row.updatedAt = null;
+      row.isPaused = true;
+      expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
+      row.isPaused = false;
+      row.endsOn = '2026-03-09';
+      expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
+      row.endsOn = null;
+      row.tempReplaces = '2026-03-10T09:00';
+      row.tempTrigger = '2026-03-09T09:00:00';
+      expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
     });
   });
 }

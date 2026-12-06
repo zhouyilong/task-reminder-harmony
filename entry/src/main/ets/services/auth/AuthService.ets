@@ -1,7 +1,7 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { Logger } from '../../common/logger';
 import { normalizeServerUrl } from '../../common/normalize';
-import { AppPrefs } from '../../data/prefs/AppPrefs';
+import { AppPrefs, normalizeSyncFeatures } from '../../data/prefs/AppPrefs';
 import { TokenVault } from '../../data/secret/TokenVault';
 import {
   AuthTokenResponse, ChangePasswordRequest, HealthResponse, LoginRequest, LogoutRequest, RefreshRequest,
@@ -42,12 +42,15 @@ export class AuthService {
     const result = await probe.getJson<HealthResponse>('/health', PUBLIC_REQUEST);
     if (!result || typeof result.status !== 'string' || typeof result.version !== 'string' ||
       typeof result.schemaVersion !== 'string' ||
-      (result.chatEnabled !== undefined && typeof result.chatEnabled !== 'boolean')) {
+      (result.chatEnabled !== undefined && typeof result.chatEnabled !== 'boolean') ||
+      (result.syncFeatures !== undefined && (!Array.isArray(result.syncFeatures) ||
+        !result.syncFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
     }
     result.chatEnabled = result.chatEnabled === true;
+    result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
-      await this.prefs.setChatEnabled(result.chatEnabled);
+      await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures);
     }
     return result;
   }

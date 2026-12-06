@@ -1,3 +1,6 @@
+import countdownTest from './Countdown.test';
+import dueTest from './Due.test';
+import lunarTest from './Lunar.test';
 import kindsTest from './Kinds.test';
 import localUnitTest from './LocalUnit.test';
 import lwwTest from './Lww.test';
@@ -21,5 +24,8 @@ export default function testsuite(): void {
   sseParserTest();
   nlpTest();
   recurringTest();
+  countdownTest();
+  dueTest();
+  lunarTest();
   reminderPlanTest();
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { SYNC_BATCH_MAX_BYTES, SYNC_BATCH_MAX_ROWS } from '../main/ets/common/constants';
+import { isJsonField } from '../main/ets/common/jsonFields';
+import { MAX_REMINDER_OFFSETS_BYTES, MAX_REPEAT_OPTIONS_BYTES, SYNC_BATCH_MAX_BYTES, SYNC_BATCH_MAX_ROWS } from '../main/ets/common/constants';
 import {
   createDefaultRecordRow, createDefaultRecurringRow, createDefaultTaskRow, createEmptyChangeSet
 } from '../main/ets/models/syncModels';
@@ -70,6 +71,37 @@ export default function syncBatchTest(): void {
       expect(batches.length).assertEqual(2);
       expect(batches[0].tasks.length).assertEqual(2);
       expect(batches[1].tasks[0].id).assertEqual('task-2');
+    });
+
+    it('includesTheNewStringColumnsInTheUtf8BatchBudget', 0, () => {
+      const task = createDefaultTaskRow('t');
+      const recurring = createDefaultRecurringRow('r');
+      const budget = estimateTaskJsonBytes(task) + estimateRecurringJsonBytes(recurring);
+      const taskBase = estimateTaskJsonBytes(task);
+      const recurringBase = estimateRecurringJsonBytes(recurring);
+      task.reminderOffsets = '[60,0]';
+      recurring.repeatOptions = '{"标记":"😀"}';
+      expect(estimateTaskJsonBytes(task) - taskBase).assertEqual(6);
+      expect(estimateRecurringJsonBytes(recurring) - recurringBase).assertEqual(17);
+      const changes = createEmptyChangeSet();
+      changes.tasks.push(task);
+      changes.recurringTasks.push(recurring);
+      expect(splitChangeSetIntoBatches(changes, 2, budget + 23).length).assertEqual(1);
+      expect(splitChangeSetIntoBatches(changes, 2, budget + 22).length).assertEqual(2);
+    });
+
+    it('validatesExtensionJsonShapeAndUtf8Limits', 0, () => {
+      expect(isJsonField(undefined, MAX_REMINDER_OFFSETS_BYTES, true)).assertTrue();
+      expect(isJsonField(null, MAX_REPEAT_OPTIONS_BYTES, false)).assertTrue();
+      expect(isJsonField('[0,60]', MAX_REMINDER_OFFSETS_BYTES, true)).assertTrue();
+      expect(isJsonField('[0,60' , MAX_REMINDER_OFFSETS_BYTES, true)).assertFalse();
+      expect(isJsonField('{}', MAX_REMINDER_OFFSETS_BYTES, true)).assertFalse();
+      expect(isJsonField('[]', MAX_REPEAT_OPTIONS_BYTES, false)).assertFalse();
+      expect(isJsonField('null', MAX_REPEAT_OPTIONS_BYTES, false)).assertFalse();
+      expect(isJsonField('[0]' + ' '.repeat(253), MAX_REMINDER_OFFSETS_BYTES, true)).assertTrue();
+      expect(isJsonField('[0]' + ' '.repeat(254), MAX_REMINDER_OFFSETS_BYTES, true)).assertFalse();
+      expect(isJsonField('{"x":"' + '😀'.repeat(254) + '"}', MAX_REPEAT_OPTIONS_BYTES, false)).assertTrue();
+      expect(isJsonField('{"x":"' + '😀'.repeat(255) + '"}', MAX_REPEAT_OPTIONS_BYTES, false)).assertFalse();
     });
   });
 }

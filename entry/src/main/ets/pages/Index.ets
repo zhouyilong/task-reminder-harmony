@@ -1,3 +1,6 @@
+import {
+  SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_REMINDER_OFFSETS
+} from '../common/constants';
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
@@ -51,11 +54,13 @@ struct Index {
   private buildQuickAddSheet() {
     QuickAddSheet({
       initialText: this.store.quickAddInitialText,
+      supportsReminderOffsets: this.store.supportsSyncFeature(SYNC_FEATURE_TASK_REMINDER_OFFSETS),
+      supportsRepeatOptions: this.store.supportsSyncFeature(SYNC_FEATURE_RECURRING_REPEAT_OPTIONS),
       onSubmit: (payload: QuickAddPayload) => {
         this.store.addQuickTask(payload).then(() => {
           this.store.closeQuickAdd();
-        }).catch(() => {
-          this.store.showToast('创建待办失败');
+        }).catch((error: Error) => {
+          this.store.showToast(error.message.length > 0 ? error.message : '创建失败');
         });
       }
     })

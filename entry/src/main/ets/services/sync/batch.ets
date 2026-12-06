@@ -1,36 +1,18 @@
+import { utf8Length } from '../../common/jsonFields';
 import { SYNC_BATCH_MAX_BYTES, SYNC_BATCH_MAX_ROWS } from '../../common/constants';
 import {
   createEmptyChangeSet, SyncChangeSet, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow
 } from '../../models/syncModels';
 
-// 与协议的估算一致，按 UTF-8 字节数计量而非 UTF-16 长度。
-function utf8Length(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
-    const point = value.codePointAt(index) ?? 0;
-    if (point <= 0x7f) {
-      bytes++;
-    } else if (point <= 0x7ff) {
-      bytes += 2;
-    } else if (point <= 0xffff) {
-      bytes += 3;
-    } else {
-      bytes += 4;
-      index++;
-    }
-  }
-  return bytes;
-}
-
 export function estimateTaskJsonBytes(row: SyncTaskRow): number {
   const stickyBytes = utf8Length(row.stickyContent);
   return 512 + utf8Length(row.id) + utf8Length(row.description) + stickyBytes + Math.floor(stickyBytes / 4) +
-    utf8Length(row.tags) + utf8Length(row.stickyColor) + utf8Length(row.project);
+    utf8Length(row.tags) + utf8Length(row.stickyColor) + utf8Length(row.project) + utf8Length(row.reminderOffsets ?? '');
 }
 
 export function estimateRecurringJsonBytes(row: SyncRecurringTaskRow): number {
   return 512 + utf8Length(row.id) + utf8Length(row.description) + utf8Length(row.tags) +
-    utf8Length(row.cronExpression ?? '');
+    utf8Length(row.cronExpression ?? '') + utf8Length(row.repeatOptions ?? '');
 }
 
 export function estimateRecordJsonBytes(row: SyncReminderRecordRow): number {

@@ -1,6 +1,8 @@
 import { relationalStore } from '@kit.ArkData';
+import { MAX_REPEAT_OPTIONS_BYTES } from '../../common/constants';
+import { isJsonField } from '../../common/jsonFields';
 import { tagsToDb } from '../../common/normalize';
-import { earliestWeekdayFromMask } from '../../common/recurrence';
+import { earliestWeekdayFromMask, WEEKDAY_MASK_ALL, weekdaysToMask } from '../../common/recurrence';
 import {
   isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue, TaskStatus, TaskStatusValue, TaskTypeValue
 } from '../../models/kinds';
@@ -10,6 +12,7 @@ import { SyncMetaDao, SyncTable } from './SyncMetaDao';
 import { SyncRowDao } from './SyncRowDao';
 
 export interface RecurringUpdatePatch {
+  repeatOptions?: string | null;
   description?: string;
   type?: TaskTypeValue;
   status?: TaskStatusValue;
@@ -90,12 +93,14 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
         values['cron_expression'] = patch.cronExpression;
       }
       if (patch.scheduleWeekdays !== undefined) {
-        const mask = patch.scheduleWeekdays === null ? null : (Math.trunc(patch.scheduleWeekdays) & 127);
-        values['schedule_weekdays'] = mask;
-        if (parseRepeatMode(patch.repeatMode ?? row.repeatMode) === RepeatMode.WEEKLY) {
-          values['schedule_weekday'] = mask === null ?
-            (patch.scheduleWeekday === undefined ? row.scheduleWeekday : patch.scheduleWeekday) : earliestWeekdayFromMask(mask);
-        }
+        values['schedule_weekdays'] = patch.scheduleWeekdays === null ? null : patch.scheduleWeekdays & WEEKDAY_MASK_ALL;
+      }
+      const mode = parseRepeatMode(patch.repeatMode ?? row.repeatMode);
+      if ((mode === RepeatMode.WEEKLY || mode === RepeatMode.EVERY_N_WEEKS) &&
+        (patch.repeatMode !== undefined || patch.scheduleWeekdays !== undefined || patch.scheduleWeekday !== undefined)) {
+        const mask = patch.scheduleWeekdays === undefined ? row.scheduleWeekdays : patch.scheduleWeekdays;
+        const day = patch.scheduleWeekday === undefined ? row.scheduleWeekday : patch.scheduleWeekday;
+        this.writeWeekdays(values, mask, day);
       }
       if (patch.tags !== undefined) {
         values['tags'] = tagsToDb(patch.tags.split(','));
@@ -112,6 +117,9 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
       if (patch.tempReplaces !== undefined) {
         values['temp_replaces'] = patch.tempReplaces;
       }
+      if (patch.repeatOptions !== undefined) {
+        values['repeat_options'] = this.checkedOptions(patch.repeatOptions);
+      }
       return Object.keys(values).length > 0 ? values : null;
     });
   }
@@ -123,12 +131,18 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
   protected localColumns(row: SyncRecurringTaskRow): relationalStore.ValuesBucket {
     const values = this.columns(row);
     values['tags'] = tagsToDb(row.tags.split(','));
-    if (parseRepeatMode(row.repeatMode) === RepeatMode.WEEKLY && row.scheduleWeekdays !== null) {
-      const mask = Math.trunc(row.scheduleWeekdays) & 127;
-      values['schedule_weekdays'] = mask;
-      values['schedule_weekday'] = earliestWeekdayFromMask(mask);
+    const mode = parseRepeatMode(row.repeatMode);
+    if (mode === RepeatMode.WEEKLY || mode === RepeatMode.EVERY_N_WEEKS) {
+      this.writeWeekdays(values, row.scheduleWeekdays, row.scheduleWeekday);
     }
     return values;
+  }
+
+  private writeWeekdays(values: relationalStore.ValuesBucket, days: number | null, day: number | null): void {
+    const fallback = day === null ? 0 : weekdaysToMask([day]);
+    const mask = days === null ? fallback : days & WEEKDAY_MASK_ALL;
+    values['schedule_weekdays'] = days === null && mask === 0 ? null : mask;
+    values['schedule_weekday'] = earliestWeekdayFromMask(mask);
   }
 
   protected fallbackTime(row: SyncRecurringTaskRow): string {
@@ -138,6 +152,7 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
   protected readRow(rows: relationalStore.ResultSet): SyncRecurringTaskRow {
     return {
       id: this.text(rows, 'id'),
+      repeatOptions: this.nullableText(rows, 'repeat_options'),
       description: this.text(rows, 'description'),
       type: this.text(rows, 'type'),
       status: this.text(rows, 'status'),
@@ -192,7 +207,7 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
       !this.validField(row.tempReplaces, 'string', true)) {
       throw new Error('同步行字段不符合 recurring 协议');
     }
-    return {
+    const values: relationalStore.ValuesBucket = {
       description: row.description,
       type: row.type,
       status: row.status,
@@ -218,5 +233,16 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
       temp_trigger: row.tempTrigger,
       temp_replaces: row.tempReplaces
     };
+    if (row.repeatOptions !== undefined) {
+      values['repeat_options'] = this.checkedOptions(row.repeatOptions);
+    }
+    return values;
+  }
+
+  private checkedOptions(value: string | null): string | null {
+    if (!isJsonField(value, MAX_REPEAT_OPTIONS_BYTES, false)) {
+      throw new Error('repeatOptions 字段格式或长度无效');
+    }
+    return value;
   }
 }

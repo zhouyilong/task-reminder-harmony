@@ -1,5 +1,19 @@
-import { effectiveRecurringTrigger, formatRecurringRule } from '../../common/recurrence';
-import { compareBusinessDateTime, formatTimeHM, isOverdue, isToday, now, parseBusinessDateTime } from '../../common/time';
+import {
+  computeRecurringAdvanceTrigger,
+  effectiveRecurringTrigger,
+  formatRecurringAnniversary,
+  formatRecurringRule,
+  parseRepeatOptions
+} from '../../common/recurrence';
+import {
+  compareBusinessDateTime,
+  formatRelativeBusinessTime,
+  formatTimeHM,
+  isOverdue,
+  isToday,
+  now,
+  parseBusinessDateTime
+} from '../../common/time';
 import { SyncStatusBadge } from '../../components/SyncStatusBadge';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { TaskStatus } from '../../models/kinds';
@@ -11,6 +25,8 @@ interface TimelineEntry {
   timeText: string;
   sortKey: string;
   isRecurring: boolean;
+  isAdvance: boolean;
+  advanceDays: number;
   task: SyncTaskRow | null;
   recurring: SyncRecurringTaskRow | null;
   isPast: boolean;
@@ -86,6 +102,21 @@ export struct TodayView {
     return result;
   }
 
+  private getTodayAdvanceRecurrings(): SyncRecurringTaskRow[] {
+    const result: SyncRecurringTaskRow[] = [];
+    for (let i = 0; i < this.store.recurrings.length; i++) {
+      const item = this.store.recurrings[i];
+      if (item.isPaused || item.status === TaskStatus.COMPLETED) {
+        continue;
+      }
+      const advance = computeRecurringAdvanceTrigger(item);
+      if (isToday(advance)) {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+
   private getTimelineEntries(): TimelineEntry[] {
     const refNow = now();
     const entries: TimelineEntry[] = [];
@@ -99,6 +130,8 @@ export struct TodayView {
         timeText: dt !== null ? formatTimeHM(dt) : '--:--',
         sortKey: anchor,
         isRecurring: false,
+        isAdvance: false,
+        advanceDays: 0,
         task: task,
         recurring: null,
         isPast: dt !== null && dt.getTime() < refNow.getTime()
@@ -115,6 +148,30 @@ export struct TodayView {
         timeText: dt !== null ? formatTimeHM(dt) : '--:--',
         sortKey: trigger ?? '',
         isRecurring: true,
+        isAdvance: false,
+        advanceDays: 0,
+        task: null,
+        recurring: rec,
+        isPast: dt !== null && dt.getTime() < refNow.getTime()
+      };
+      entries.push(entry);
+    }
+    const todayAdvances = this.getTodayAdvanceRecurrings();
+    for (let i = 0; i < todayAdvances.length; i++) {
+      const rec = todayAdvances[i];
+      const advance = computeRecurringAdvanceTrigger(rec, refNow);
+      if (advance === null) {
+        continue;
+      }
+      const dt = parseBusinessDateTime(advance);
+      const days = parseRepeatOptions(rec.repeatOptions).advanceDays ?? 0;
+      const entry: TimelineEntry = {
+        key: `rec-adv:${rec.id}:${rec.updatedAt ?? ''}:${advance}`,
+        timeText: dt !== null ? formatTimeHM(dt) : '--:--',
+        sortKey: advance,
+        isRecurring: true,
+        isAdvance: true,
+        advanceDays: days,
         task: null,
         recurring: rec,
         isPast: dt !== null && dt.getTime() < refNow.getTime()
@@ -170,7 +227,9 @@ export struct TodayView {
           .width(10)
           .height(10)
           .fill($r('app.color.bg_canvas'))
-          .stroke(entry.isRecurring ? $r('app.color.semantic_success') : $r('app.color.brand_primary'))
+          .stroke(entry.isAdvance
+            ? $r('app.color.semantic_warning')
+            : (entry.isRecurring ? $r('app.color.semantic_success') : $r('app.color.brand_primary')))
           .strokeWidth(2)
       }
       .width(14)
@@ -200,19 +259,41 @@ export struct TodayView {
               .layoutWeight(1)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text('循环')
+            Text(entry.isAdvance ? '提前提醒' : '循环')
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.semantic_success_text'))
-              .backgroundColor($r('app.color.semantic_success_soft'))
+              .fontColor(entry.isAdvance
+                ? $r('app.color.semantic_warning_text')
+                : $r('app.color.semantic_success_text'))
+              .backgroundColor(entry.isAdvance
+                ? $r('app.color.semantic_warning_soft')
+                : $r('app.color.semantic_success_soft'))
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(999)
           }
           .width('100%')
 
-          Text(formatRecurringRule(entry.recurring))
-            .fontSize(12)
-            .fontColor($r('app.color.text_muted'))
+          Row({ space: 6 }) {
+            Text(entry.isAdvance
+              ? `还有 ${entry.advanceDays} 天 · 原定 ${formatRelativeBusinessTime(entry.recurring.nextTrigger)}`
+              : formatRecurringRule(entry.recurring))
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            if (formatRecurringAnniversary(entry.recurring).length > 0) {
+              Text(formatRecurringAnniversary(entry.recurring))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .backgroundColor($r('app.color.semantic_violet_soft'))
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(999)
+            }
+          }
+          .width('100%')
         }
         .layoutWeight(1)
         .padding(14)
@@ -282,7 +363,7 @@ export struct TodayView {
               $r('app.color.semantic_danger'), $r('app.color.semantic_danger'))
             this.buildStatTile('今日待办', this.getTodayPendingTasks().length,
               $r('app.color.brand_primary'), $r('app.color.brand_primary'))
-            this.buildStatTile('今日循环', this.getTodayRecurrings().length,
+            this.buildStatTile('今日循环', this.getTodayRecurrings().length + this.getTodayAdvanceRecurrings().length,
               $r('app.color.semantic_success'), $r('app.color.semantic_success'))
           }
           .width('100%')

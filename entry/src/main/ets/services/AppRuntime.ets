@@ -27,6 +27,7 @@ import { SyncEngine, SyncHooks, SyncResult } from './sync/SyncEngine';
 export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
   onDataChanged?: () => void;
+  onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[]) => void;
   onSseStateChange?: (connected: boolean) => void;
   onChatEvent?: (event: ChatEventPayload) => void;
   onAuthRequired?: () => void;
@@ -136,8 +137,13 @@ export class AppRuntime {
     this.unobserveNetwork();
   }
 
-  checkHealth(serverUrl?: string): Promise<HealthResponse> {
-    return this.auth.checkHealth(serverUrl);
+  async checkHealth(serverUrl: string = this.prefs.getSnapshot().serverUrl): Promise<HealthResponse> {
+    const result = await this.auth.checkHealth(serverUrl);
+    const settings = this.prefs.getSnapshot();
+    if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
+      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures));
+    }
+    return result;
   }
 
   login(username: string, password: string, serverUrl?: string): Promise<UserInfo> {
@@ -156,7 +162,9 @@ export class AppRuntime {
       await this.auth.logout();
       this.setSyncStatus(SyncStatusCode.LOCAL);
       await this.prefs.setServerUrl(normalized);
-      await this.prefs.setChatEnabled(health.chatEnabled === true);
+      await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? []);
+      const settings = this.prefs.getSnapshot();
+      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);

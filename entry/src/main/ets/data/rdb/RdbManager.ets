@@ -11,7 +11,7 @@ const SCHEMA: string[] = [
     sticky_width REAL NOT NULL DEFAULT 420, sticky_height REAL NOT NULL DEFAULT 300,
     tags TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, due_at TEXT,
     sticky_color TEXT NOT NULL DEFAULT '', sort_order REAL, project TEXT NOT NULL DEFAULT '',
-    urgent INTEGER NOT NULL DEFAULT 0)`,
+    urgent INTEGER NOT NULL DEFAULT 0, reminder_offsets TEXT)`,
   `CREATE TABLE IF NOT EXISTS recurring_tasks (
     id TEXT PRIMARY KEY NOT NULL, description TEXT NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, completed_at TEXT, interval_minutes INTEGER NOT NULL, last_triggered TEXT,
@@ -19,7 +19,7 @@ const SCHEMA: string[] = [
     updated_at TEXT, deleted_at TEXT, repeat_mode TEXT NOT NULL DEFAULT 'INTERVAL_RANGE',
     schedule_time TEXT, schedule_weekday INTEGER, schedule_day INTEGER, cron_expression TEXT,
     schedule_weekdays INTEGER, tags TEXT NOT NULL DEFAULT '', ends_on TEXT, remaining_count INTEGER,
-    temp_trigger TEXT, temp_replaces TEXT)`,
+    temp_trigger TEXT, temp_replaces TEXT, repeat_options TEXT)`,
   `CREATE TABLE IF NOT EXISTS reminder_records (
     id TEXT PRIMARY KEY NOT NULL, reminder_id TEXT NOT NULL, description TEXT NOT NULL, type TEXT NOT NULL,
     trigger_time TEXT NOT NULL, close_time TEXT, action TEXT NOT NULL, updated_at TEXT, deleted_at TEXT)`,
@@ -59,13 +59,18 @@ export class RdbManager {
       };
       const store = await relationalStore.getRdbStore(this.context, config);
       try {
+        const needsMigration = store.version < 2;
         await this.transact(store, async (transaction: relationalStore.Transaction) => {
           for (const sql of SCHEMA) {
             await transaction.execute(sql);
           }
+          if (needsMigration) {
+            await this.ensureTextColumn(transaction, 'tasks', 'reminder_offsets');
+            await this.ensureTextColumn(transaction, 'recurring_tasks', 'repeat_options');
+          }
         });
-        if (store.version === 0) {
-          store.version = 1;
+        if (needsMigration) {
+          store.version = 2;
         }
         this.store = store;
       } catch (error) {
@@ -89,6 +94,19 @@ export class RdbManager {
 
   transaction<T>(operation: (transaction: relationalStore.Transaction) => Promise<T>): Promise<T> {
     return this.enqueue(() => this.transact(this.requireStore(), operation));
+  }
+
+  private async ensureTextColumn(transaction: relationalStore.Transaction, table: string, column: string):
+    Promise<void> {
+    const rows = await transaction.querySql(`SELECT * FROM ${table} LIMIT 0`);
+    try {
+      if (rows.columnNames.includes(column)) {
+        return;
+      }
+    } finally {
+      rows.close();
+    }
+    await transaction.execute(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
   }
 
   private requireStore(): relationalStore.RdbStore {
