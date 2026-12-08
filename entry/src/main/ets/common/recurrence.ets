@@ -1,6 +1,7 @@
-import { isExtendedRepeatMode, isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue } from '../models/kinds';
+import { isExtendedRepeatMode, isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue, TaskStatus } from '../models/kinds';
 import { cloneRecurringRow, createDefaultRecurringRow, SyncRecurringTaskRow } from '../models/syncModels';
 import { MAX_REPEAT_OPTIONS_BYTES } from './constants';
+import { isChinaWorkday } from './holidays';
 import { utf8Length } from './jsonFields';
 import { leapMonth, lunarDayName, lunarMonthDays, lunarMonthName, lunarToSolar, LUNAR_MAX_YEAR,
   LUNAR_MIN_YEAR, solarToLunar } from './lunar';
@@ -66,33 +67,6 @@ const READ_ONLY_MODE_ERROR: string = '该循环模式当前版本仅支持只读
 const WEEKDAY_LABELS: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const CRON_WEEKDAYS: string[] = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const CRON_MONTHS: string[] = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
-// 与桌面端 holidays-cn.json 内置日期同步。未覆盖的年份按周一至周五计算。
-interface HolidayRange {
-  start: string;
-  end: string;
-}
-
-const HOLIDAYS: HolidayRange[] = [
-  { start: '2025-01-01', end: '2025-01-01' },
-  { start: '2025-01-28', end: '2025-02-04' },
-  { start: '2025-04-04', end: '2025-04-06' },
-  { start: '2025-05-01', end: '2025-05-05' },
-  { start: '2025-05-31', end: '2025-06-02' },
-  { start: '2025-10-01', end: '2025-10-08' },
-  { start: '2026-01-01', end: '2026-01-03' },
-  { start: '2026-02-15', end: '2026-02-23' },
-  { start: '2026-04-04', end: '2026-04-06' },
-  { start: '2026-05-01', end: '2026-05-05' },
-  { start: '2026-06-19', end: '2026-06-21' },
-  { start: '2026-09-25', end: '2026-09-27' },
-  { start: '2026-10-01', end: '2026-10-07' }
-];
-
-const MAKEUP_WORKDAYS: string[] = [
-  '2025-01-26', '2025-02-08', '2025-04-27', '2025-09-28', '2025-10-11',
-  '2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10'
-];
 
 export function describeRepeatMode(value: RepeatModeValue): string {
   const mode = parseRepeatMode(value);
@@ -437,19 +411,6 @@ export function prepareResumeRecurring(existing: SyncRecurringTaskRow, base: Dat
   return prepared;
 }
 
-function isWorkday(date: Date): boolean {
-  const day = formatDate(date);
-  if (MAKEUP_WORKDAYS.includes(day)) {
-    return true;
-  }
-  for (const range of HOLIDAYS) {
-    if (day >= range.start && day <= range.end) {
-      return false;
-    }
-  }
-  return date.getDay() >= 1 && date.getDay() <= 5;
-}
-
 function clockMinutes(value: string | null): number | null {
   const parts = /^(\d{1,2}):([0-5]\d)(?::[0-5]\d)?$/.exec(value?.trim() ?? '');
   if (parts === null || Number(parts[1]) > 23) {
@@ -540,7 +501,7 @@ function calendarDayNext(mode: RepeatModeValue, row: SyncRecurringTaskRow, base:
     if (mode === RepeatMode.WEEKLY && (mask & (1 << ((candidate.getDay() + 6) % 7))) === 0) {
       continue;
     }
-    if (mode === RepeatMode.WORKDAY && !isWorkday(candidate)) {
+    if (mode === RepeatMode.WORKDAY && !isChinaWorkday(candidate)) {
       continue;
     }
     return candidate;
@@ -559,7 +520,7 @@ function monthNext(mode: RepeatModeValue, row: SyncRecurringTaskRow, base: Date,
     if (mode === RepeatMode.MONTHLY) {
       end.setDate(Math.min(requestedDay, end.getDate()));
     } else if (mode === RepeatMode.MONTHLY_LAST_WORKDAY) {
-      while (!isWorkday(end)) {
+      while (!isChinaWorkday(end)) {
         end.setDate(end.getDate() - 1);
       }
     }
@@ -1052,6 +1013,41 @@ export function upcomingRecurringTriggers(row: SyncRecurringTaskRow, count: numb
     next = computeNextTrigger(row, cursor);
   }
   return result;
+}
+
+// Use the persisted cursor so interval rules keep their original timing and remaining count.
+export function firstRecurringTriggerInRange(row: SyncRecurringTaskRow, start: string, end: string): string | null {
+  const mode = parseRepeatMode(row.repeatMode);
+  if (row.deletedAt !== null || row.status !== TaskStatus.PENDING || !isKnownRepeatMode(mode)) {
+    return null;
+  }
+  const temporary = row.tempTrigger;
+  const temp = temporary !== null && compareBusinessDateTime(temporary, start) >= 0 &&
+    compareBusinessDateTime(temporary, end) <= 0 ? temporary : null;
+  let next: string | null = row.isPaused ? null : row.nextTrigger;
+  let remaining = row.remainingCount ?? Number.POSITIVE_INFINITY;
+  const limit = temp ?? end;
+  // Calendar rules without a count limit can seek straight to the range.
+  if (next !== null && remaining === Number.POSITIVE_INFINITY && mode !== RepeatMode.INTERVAL_RANGE &&
+    compareBusinessDateTime(next, start) < 0 && parseBusinessDateTime(next) !== null) {
+    const boundary = parseBusinessDateTime(start);
+    if (boundary !== null) {
+      next = computeNextTrigger(row, new Date(boundary.getTime() - 1));
+    }
+  }
+  while (next !== null && remaining > 0 && compareBusinessDateTime(next, limit) <= 0) {
+    const date = parseBusinessDateTime(next);
+    if (date === null || regularEnded(row, formatDate(date))) {
+      break;
+    }
+    const replaced = parseBusinessDateTime(temporary) !== null && compareBusinessDateTime(next, row.tempReplaces) === 0;
+    if (!replaced && compareBusinessDateTime(next, start) >= 0) {
+      return next;
+    }
+    remaining--;
+    next = computeNextTrigger(row, date);
+  }
+  return temp;
 }
 
 export function formatRecurringAnniversary(row: SyncRecurringTaskRow, triggerAt: string = row.nextTrigger): string {

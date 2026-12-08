@@ -222,3 +222,18 @@ export function isKnownThemeMode(value: ThemeModeValue): boolean {
 export function parseThemeMode(value: string): ThemeModeValue {
   return value;
 }
+
+export enum TimeSessionKind {
+  POMODORO = 'POMODORO',
+  STOPWATCH = 'STOPWATCH'
+}
+
+export type TimeSessionKindValue = string;
+
+export function isKnownTimeSessionKind(value: string): boolean {
+  return value === TimeSessionKind.POMODORO || value === TimeSessionKind.STOPWATCH;
+}
+
+export function parseTimeSessionKind(value: string): TimeSessionKindValue {
+  return value;
+}

@@ -1,11 +1,12 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { EXPIRED_TOMBSTONE_TIME } from '../main/ets/common/constants';
 import {
-  cloneRecurringRow, cloneTaskRow, createDefaultRecordRow, createDefaultRecurringRow, createDefaultTaskRow
+  cloneRecurringRow, cloneTaskRow, cloneTimeSessionRow, createDefaultRecordRow, createDefaultRecurringRow,
+  createDefaultTaskRow, createDefaultTimeSessionRow
 } from '../main/ets/models/syncModels';
 import {
   effectiveCompareTime, isIncomingNewer, recordContentEqual, recurringContentEqual, shouldOverwriteRecord,
-  shouldOverwriteRecurring, shouldOverwriteTask, taskContentEqual
+  shouldOverwriteRecurring, shouldOverwriteTask, shouldOverwriteTimeSession, taskContentEqual, timeSessionContentEqual
 } from '../main/ets/services/sync/lww';
 
 const EARLY: string = '2026-11-27T10:00:00';
@@ -63,6 +64,26 @@ export default function lwwTest(): void {
       expect(taskContentEqual(existing, incoming)).assertTrue();
       incoming.sortOrder = 0;
       expect(taskContentEqual(existing, incoming)).assertFalse();
+    });
+
+    it('usesStartedAtAndRejectsTimeSessionEchoes', 0, (): void => {
+      const existing = createDefaultTimeSessionRow('session', EARLY);
+      existing.updatedAt = null;
+      const incoming = cloneTimeSessionRow(existing);
+      expect(timeSessionContentEqual(existing, incoming)).assertTrue();
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertFalse();
+      incoming.completed = false;
+      expect(timeSessionContentEqual(existing, incoming)).assertFalse();
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertFalse();
+      incoming.endedAt = LATE;
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertFalse();
+      incoming.startedAt = LATE;
+      incoming.updatedAt = 'invalid';
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertTrue();
+      existing.deletedAt = LATE;
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertFalse();
+      incoming.deletedAt = '2026-11-28T09:00:00';
+      expect(shouldOverwriteTimeSession(existing, incoming)).assertTrue();
     });
   });
 }

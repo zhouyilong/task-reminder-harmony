@@ -2,7 +2,7 @@ import { STICKY_DEFAULT_HEIGHT, STICKY_DEFAULT_WIDTH, STICKY_DEFAULT_X, STICKY_D
 import { generateUuidV4, nowString } from '../common/time';
 import {
   ReminderAction, ReminderActionValue, ReminderKind, ReminderKindValue, RepeatMode, RepeatModeValue,
-  TaskStatus, TaskStatusValue, TaskType, TaskTypeValue
+  TaskStatus, TaskStatusValue, TaskType, TaskTypeValue, TimeSessionKind, TimeSessionKindValue
 } from './kinds';
 
 export interface HealthResponse {
@@ -145,10 +145,25 @@ export interface SyncReminderRecordRow {
   deletedAt: string | null;
 }
 
+export interface SyncTimeSessionRow {
+  id: string;
+  taskId: string | null;
+  description: string;
+  kind: TimeSessionKindValue;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+  plannedSeconds: number | null;
+  completed: boolean;
+  updatedAt: string | null;
+  deletedAt: string | null;
+}
+
 export interface SyncChangeSet {
   tasks: SyncTaskRow[];
   recurringTasks: SyncRecurringTaskRow[];
   reminderRecords: SyncReminderRecordRow[];
+  timeSessions?: SyncTimeSessionRow[];
 }
 
 export interface SyncPullResponse {
@@ -313,5 +328,22 @@ export function cloneRecurringRow(row: SyncRecurringTaskRow): SyncRecurringTaskR
     tempTrigger: row.tempTrigger,
     tempReplaces: row.tempReplaces,
     repeatOptions: row.repeatOptions
+  };
+}
+
+export function createDefaultTimeSessionRow(id: string = generateUuidV4(),
+  timestamp: string = nowString()): SyncTimeSessionRow {
+  return {
+    id: id, taskId: null, description: '', kind: TimeSessionKind.STOPWATCH,
+    startedAt: timestamp, endedAt: timestamp, durationSeconds: 0, plannedSeconds: null,
+    completed: true, updatedAt: timestamp, deletedAt: null
+  };
+}
+
+export function cloneTimeSessionRow(row: SyncTimeSessionRow): SyncTimeSessionRow {
+  return {
+    id: row.id, taskId: row.taskId, description: row.description, kind: row.kind,
+    startedAt: row.startedAt, endedAt: row.endedAt, durationSeconds: row.durationSeconds,
+    plannedSeconds: row.plannedSeconds, completed: row.completed, updatedAt: row.updatedAt, deletedAt: row.deletedAt
   };
 }

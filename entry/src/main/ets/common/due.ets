@@ -1,3 +1,4 @@
+import { SyncTaskRow } from '../models/syncModels';
 import { MAX_REMINDER_OFFSET_MINUTES, MAX_REMINDER_OFFSETS_BYTES, MAX_REMINDER_POINTS } from './constants';
 import { utf8Length } from './jsonFields';
 import { addMinutes, compareBusinessDateTime, formatDateTime, now, parseBusinessDateTime } from './time';
@@ -124,4 +125,8 @@ export function reminderPointIndexLabel(dueAt: string | null, rawOffsets: string
   const points = computeReminderPoints(dueAt, reminderOffsetsFromDb(rawOffsets));
   const index = points.findIndex((point: string): boolean => compareBusinessDateTime(point, triggerAt) === 0);
   return index < 0 ? '' : `第 ${index + 1}/${points.length} 次`;
+}
+
+export function taskAnchorTime(task: SyncTaskRow): string | null {
+  return task.dueAt || task.reminderTime || null;
 }

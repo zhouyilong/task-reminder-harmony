@@ -1,12 +1,12 @@
 import { relationalStore } from '@kit.ArkData';
 import { EXPIRED_TOMBSTONE_TIME } from '../../common/constants';
 import { compareBusinessDateTime, nowString } from '../../common/time';
-import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
+import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow } from '../../models/syncModels';
 import { effectiveCompareTime } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { PendingItem, SyncMetaDao, SyncTable } from './SyncMetaDao';
 
-type SyncRow = SyncTaskRow | SyncRecurringTaskRow | SyncReminderRecordRow;
+type SyncRow = SyncTaskRow | SyncRecurringTaskRow | SyncReminderRecordRow | SyncTimeSessionRow;
 
 export abstract class SyncRowDao<Row extends SyncRow> {
   protected readonly db: RdbManager;
@@ -25,6 +25,10 @@ export abstract class SyncRowDao<Row extends SyncRow> {
   protected abstract readRow(rows: relationalStore.ResultSet): Row;
   protected abstract columns(row: Row): relationalStore.ValuesBucket;
   protected abstract fallbackTime(row: Row): string;
+
+  protected contentEqual(_a: Row, _b: Row): boolean {
+    return false;
+  }
 
   protected localColumns(row: Row): relationalStore.ValuesBucket {
     return this.columns(row);
@@ -56,7 +60,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       await transaction.insert(this.table, values);
       await this.queueChange(row.id, updatedAt, transaction);
     });
-    this.onLocalChange();
+    this.notifyLocalChange();
   }
 
   softDelete(id: string): Promise<boolean> {
@@ -96,7 +100,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       return true;
     }
     const comparison = compareBusinessDateTime(this.compareTime(row), this.compareTime(existing));
-    if (comparison < 0 || (comparison === 0 && (rejectedRevision === undefined ||
+    if (this.contentEqual(existing, row) || comparison < 0 || (comparison === 0 && (rejectedRevision === undefined ||
       rejectedRevision !== existing.updatedAt))) {
       return false;
     }
@@ -112,9 +116,9 @@ export abstract class SyncRowDao<Row extends SyncRow> {
     return true;
   }
 
-  protected queryRows(where: string, args: relationalStore.ValueType[]): Promise<Row[]> {
+  protected queryRows(where: string, args: relationalStore.ValueType[], order: string = 'id'): Promise<Row[]> {
     return this.db.read(async (store: relationalStore.RdbStore): Promise<Row[]> => {
-      const result = await store.querySql(`SELECT * FROM ${this.table} ${where} ORDER BY id`, args);
+      const result = await store.querySql(`SELECT * FROM ${this.table} ${where} ORDER BY ${order}`, args);
       const rows: Row[] = [];
       try {
         while (result.goToNextRow()) {
@@ -145,9 +149,13 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       return true;
     });
     if (changed) {
-      this.onLocalChange();
+      this.notifyLocalChange();
     }
     return changed;
+  }
+
+  protected notifyLocalChange(): void {
+    this.onLocalChange();
   }
 
   protected text(rows: relationalStore.ResultSet, column: string): string {
@@ -173,7 +181,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       (typeof value !== 'number' || Number.isFinite(value)));
   }
 
-  private byId(id: string): relationalStore.RdbPredicates {
+  protected byId(id: string): relationalStore.RdbPredicates {
     return new relationalStore.RdbPredicates(this.table).equalTo('id', id);
   }
 
@@ -195,7 +203,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
     return effectiveCompareTime(row.updatedAt, row.deletedAt, this.fallbackTime(row));
   }
 
-  private nextTimestamp(row: Row): string {
+  protected nextTimestamp(row: Row): string {
     const timestamp = nowString();
     const previous = this.compareTime(row);
     if (previous === null || compareBusinessDateTime(timestamp, previous) > 0) {
@@ -208,7 +216,7 @@ export abstract class SyncRowDao<Row extends SyncRow> {
     return next.endsWith('.000Z') ? next.slice(0, -5) : next.slice(0, -1);
   }
 
-  private async queueChange(id: string, updatedAt: string, transaction: relationalStore.Transaction): Promise<void> {
+  protected async queueChange(id: string, updatedAt: string, transaction: relationalStore.Transaction): Promise<void> {
     const item: PendingItem = { tableName: this.table, rowId: id, updatedAt: updatedAt };
     await this.meta.enqueue(item, transaction);
   }

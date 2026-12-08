@@ -2,18 +2,25 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
 import {
   DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS,
-  SYNC_FEATURE_TASK_REMINDER_OFFSETS
+  SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS
 } from '../common/constants';
 import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
+import { focusSecondsByTask, FocusSummary, summarizeFocus } from '../common/focusStats';
+import { isChinaWorkday } from '../common/holidays';
 import { Logger } from '../common/logger';
 import { normalizeProject, normalizeStickyColor, tagsToDb } from '../common/normalize';
+import { quadrantChange, quadrantDefaults, QuadrantKey } from '../common/quadrant';
 import {
-  prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft, recurringDraftNeedsRepeatOptions
+  advanceReviewState, buildReviewData, DEFAULT_REVIEW_PREFS, isReviewEmpty, parseReviewState, pendingReview,
+  ReviewBuildInput, ReviewData, ReviewPrefs, ReviewRequest, ReviewScope, ReviewState
+} from '../common/review';
+import {
+  isQuietTime, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft, recurringDraftNeedsRepeatOptions, weekMondayOf
 } from '../common/recurrence';
-import { formatTimeHM, now, nowString } from '../common/time';
+import { addDays, formatDate, formatTimeHM, now, nowString, parseBusinessDateTime } from '../common/time';
 import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
-import { TaskUpdatePatch } from '../data/rdb/TaskDao';
+import { TaskDao, TaskUpdatePatch } from '../data/rdb/TaskDao';
 import {
   ChatContact, ChatConversationSummary, ChatEventPayload, ChatMessage, SendChatMessageRequest
 } from '../models/chatModels';
@@ -21,7 +28,7 @@ import {
   SyncStatusCode, SyncStatusCodeValue, TaskStatus, ThemeMode, ThemeModeValue
 } from '../models/kinds';
 import {
-  createDefaultTaskRow, HealthResponse, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, UserInfo
+  createDefaultTaskRow, HealthResponse, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow, UserInfo
 } from '../models/syncModels';
 import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
@@ -83,6 +90,10 @@ export class AppStore {
   @Trace recurrings: SyncRecurringTaskRow[] = [];
   @Trace deletedRecurrings: SyncRecurringTaskRow[] = [];
   @Trace records: SyncReminderRecordRow[] = [];
+  @Trace timeSessions: SyncTimeSessionRow[] = [];
+  @Trace reviewPrefs: ReviewPrefs = DEFAULT_REVIEW_PREFS;
+  @Trace reviewState: ReviewState = parseReviewState(null);
+  @Trace activeReviewRequest: ReviewRequest | null = null;
 
   @Trace conversations: ChatConversationSummary[] = [];
   @Trace activeConversationId: string = '';
@@ -96,6 +107,10 @@ export class AppStore {
 
   private appContext: common.UIAbilityContext | null = null;
   private toastTimer: number = -1;
+  private dataAccount: TaskDao | null = null;
+  private localDataRevision = 0;
+  private needsReviewCheck = true;
+  private pendingOffworkReview: ReviewRequest | null = null;
 
   static obtain(): AppStore {
     const instance = AppStorageV2.connect(AppStore, STORE_KEY, (): AppStore => new AppStore());
@@ -133,6 +148,7 @@ export class AppStore {
       onAuthRequired: (): void => {
         this.syncStatus = SyncStatusCode.AUTH_REQUIRED;
         this.loggedIn = false;
+        this.clearLocalData();
         this.showToast('登录会话已失效，请重新登录');
       },
       onReminderQuotaChange: (status: ReminderQuotaStatus): void => {
@@ -140,6 +156,11 @@ export class AppStore {
       },
       onReminderFired: (_title: string, content: string): void => {
         this.showToast('提醒：' + content);
+      },
+      onForeground: (): void => this.checkPendingReview(),
+      onReviewDue: (scope: ReviewScope, key: string): void => {
+        this.pendingOffworkReview = { scope: scope, key: key };
+        this.evaluatePendingReview();
       }
     };
     runtime.setCallbacks(callbacks);
@@ -203,6 +224,7 @@ export class AppStore {
     this.quietEnd = snap.quietEnd;
     this.chatNotificationEnabled = snap.chatNotificationEnabled;
     this.chatSoundEnabled = snap.chatSoundEnabled;
+    this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
   }
 
@@ -213,6 +235,7 @@ export class AppStore {
 
   async login(serverUrl: string, username: string, password: string): Promise<UserInfo> {
     const user = await AppRuntime.getInstance().login(username, password, serverUrl);
+    this.clearLocalData();
     this.syncPrefsToState();
     this.mustChangePassword = user.mustChangePassword;
     this.loggedIn = true;
@@ -228,6 +251,7 @@ export class AppStore {
     const user = await AppRuntime.getInstance().getAuthService().changePassword(currentPassword, newPassword);
     this.mustChangePassword = user.mustChangePassword;
     this.syncPrefsToState();
+    this.checkPendingReview();
     this.showToast('密码已更新');
   }
 
@@ -235,11 +259,7 @@ export class AppStore {
     await AppRuntime.getInstance().logout();
     this.loggedIn = false;
     this.mustChangePassword = false;
-    this.tasks = [];
-    this.deletedTasks = [];
-    this.recurrings = [];
-    this.deletedRecurrings = [];
-    this.records = [];
+    this.clearLocalData();
     this.conversations = [];
     this.activeMessages = [];
     this.activeConversationId = '';
@@ -272,7 +292,11 @@ export class AppStore {
     if (!runtime.isReady() || !this.loggedIn) {
       return;
     }
+    const revision = ++this.localDataRevision;
     try {
+      if (runtime.getPrefs().getSnapshot().activeUserId !== this.userId) {
+        return;
+      }
       const taskDao = runtime.getTaskDao();
       const recurringDao = runtime.getRecurringDao();
       const recordDao = runtime.getRecordDao();
@@ -282,15 +306,207 @@ export class AppStore {
       const activeRec = await recurringDao.list(false);
       const trashRec = await recurringDao.listTrash();
       const activeRecords = await recordDao.list(false);
-      this.serverSeq = await metaDao.getServerSeq();
+      if (revision !== this.localDataRevision || !this.isCurrentDataAccount(taskDao)) {
+        return;
+      }
+      const sessions = await runtime.listTimeSessions();
+      const state = await runtime.getReviewState();
+      const seq = await metaDao.getServerSeq();
+      if (revision !== this.localDataRevision || !this.isCurrentDataAccount(taskDao)) {
+        return;
+      }
+      this.serverSeq = seq;
       this.tasks = activeTasks;
       this.deletedTasks = trashTasks;
       this.recurrings = activeRec;
       this.deletedRecurrings = trashRec;
       this.records = activeRecords;
+      this.timeSessions = sessions;
+      this.reviewState = this.dataAccount === taskDao ?
+        advanceReviewState(advanceReviewState(this.reviewState, 'day', state.daily), 'week', state.weekly) : state;
+      this.dataAccount = taskDao;
+      if (this.needsReviewCheck || this.pendingOffworkReview !== null) {
+        this.evaluatePendingReview();
+      }
     } catch (error) {
       Logger.warn('AppStore', `刷新本地数据失败: ${(error as Error).message}`);
     }
+  }
+
+  private clearLocalData(): void {
+    this.localDataRevision++;
+    this.dataAccount = null;
+    this.tasks = [];
+    this.deletedTasks = [];
+    this.recurrings = [];
+    this.deletedRecurrings = [];
+    this.records = [];
+    this.timeSessions = [];
+    this.reviewState = parseReviewState(null);
+    this.activeReviewRequest = null;
+    this.needsReviewCheck = true;
+    this.pendingOffworkReview = null;
+  }
+
+  private isCurrentDataAccount(dao: TaskDao): boolean {
+    const runtime = AppRuntime.getInstance();
+    try {
+      return this.loggedIn && runtime.getPrefs().getSnapshot().activeUserId === this.userId &&
+        runtime.getTaskDao() === dao;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  supportsTimeSessions(): boolean {
+    return this.supportsSyncFeature(SYNC_FEATURE_TIME_SESSIONS);
+  }
+
+  getTaskFocusSeconds(taskId: string): number {
+    return focusSecondsByTask(this.timeSessions).get(taskId) ?? 0;
+  }
+
+  getFocusSummary(refDate: Date = now()): FocusSummary {
+    const titles = new Map<string, string>();
+    for (const task of this.tasks) {
+      titles.set(task.id, task.description);
+    }
+    return summarizeFocus(this.timeSessions, titles, refDate);
+  }
+
+  getActiveReviewData(): ReviewData | null {
+    const request = this.activeReviewRequest;
+    return request === null ? null : this.buildReview(request, now());
+  }
+
+  async moveTaskQuadrant(task: SyncTaskRow, target: QuadrantKey): Promise<boolean> {
+    // Re-read the row so a stale card cannot move it using obsolete priority or urgency.
+    const runtime = AppRuntime.getInstance();
+    const dao = runtime.getTaskDao();
+    const current = await dao.getById(task.id);
+    if (current === null || current.deletedAt !== null || current.status === TaskStatus.COMPLETED ||
+      !this.isCurrentDataAccount(dao)) {
+      return false;
+    }
+    const patch = quadrantChange(current, target);
+    if (patch === null || await runtime.setTaskQuadrant(current.id, patch.priority, patch.urgent) === null) {
+      return false;
+    }
+    await this.reloadLocalData();
+    return true;
+  }
+
+  async createQuadrantTask(target: QuadrantKey, description: string): Promise<SyncTaskRow> {
+    const title = description.trim();
+    if (title === '') {
+      throw new Error('待办内容不能为空');
+    }
+    const row = createDefaultTaskRow();
+    const defaults = quadrantDefaults(target);
+    row.description = title;
+    row.priority = defaults.priority;
+    row.urgent = defaults.urgent;
+    const dao = AppRuntime.getInstance().getTaskDao();
+    await dao.insert(row);
+    const saved = await dao.getById(row.id);
+    await this.reloadLocalData();
+    return saved ?? row;
+  }
+
+  async saveReviewPrefs(prefs: ReviewPrefs): Promise<void> {
+    const runtime = AppRuntime.getInstance();
+    await runtime.saveReviewPrefs(prefs);
+    this.reviewPrefs = runtime.getReviewPrefs();
+  }
+
+  openReview(request: ReviewRequest): void {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(request.key) &&
+      parseBusinessDateTime(request.key + 'T00:00:00') !== null) {
+      this.activeReviewRequest = { scope: request.scope, key: request.key };
+    }
+  }
+
+  openManualReview(scope: ReviewScope = 'day'): void {
+    const ref = now();
+    const key = scope === 'week' ? weekMondayOf(addDays(ref, -7)) : formatDate(ref);
+    this.openReview({ scope: scope, key: key });
+  }
+
+  async dismissActiveReview(markRead: boolean): Promise<void> {
+    const request = this.activeReviewRequest;
+    if (request === null) {
+      return;
+    }
+    const account = this.dataAccount;
+    if (markRead && account !== null && this.isCurrentDataAccount(account)) {
+      const state = await AppRuntime.getInstance().markReviewShown(request.scope, request.key);
+      if (this.isCurrentDataAccount(account)) {
+        this.reviewState = advanceReviewState(advanceReviewState(this.reviewState, 'day', state.daily),
+          'week', state.weekly);
+      }
+    }
+    if (this.activeReviewRequest === request) {
+      this.activeReviewRequest = null;
+    }
+  }
+
+  checkPendingReview(): void {
+    this.needsReviewCheck = true;
+    this.evaluatePendingReview();
+  }
+
+  evaluatePendingReview(): void {
+    const account = this.dataAccount;
+    if (account === null || !this.isCurrentDataAccount(account) || this.mustChangePassword ||
+      !AppRuntime.getInstance().isForeground() || this.activeReviewRequest !== null) {
+      return;
+    }
+    const ref = now();
+    const today = formatDate(ref);
+    const prefs = this.reviewPrefs;
+    const offworkAt = parseBusinessDateTime(today + 'T' + prefs.offworkTime);
+    const allowOffwork = offworkAt !== null && (!this.quietEnabled ||
+      (!isQuietTime(this.quietStart, this.quietEnd, ref) && !isQuietTime(this.quietStart, this.quietEnd, offworkAt)));
+    const workday = isChinaWorkday(ref);
+
+    const timed = this.pendingOffworkReview;
+    if (timed !== null) {
+      if (timed.key !== today || timed.key <= this.reviewState.daily ||
+        !allowOffwork || (!workday && prefs.workdaysOnly)) {
+        this.pendingOffworkReview = null;
+      } else if (!isReviewEmpty(this.buildReview(timed, ref))) {
+        this.openReview(timed);
+        this.pendingOffworkReview = null;
+        this.needsReviewCheck = false;
+        return;
+      }
+    }
+
+    const effective: ReviewPrefs = {
+      onFirstOpen: prefs.onFirstOpen, weekly: prefs.weekly, workdaysOnly: prefs.workdaysOnly,
+      offworkTime: allowOffwork ? prefs.offworkTime : ''
+    };
+    let state = this.reviewState;
+    // Empty sections are skipped for this check only and can become eligible as data arrives.
+    for (let index = 0; index < 3; index++) {
+      const request = pendingReview(effective, state, ref, workday);
+      if (request === null) {
+        return;
+      }
+      if (!isReviewEmpty(this.buildReview(request, ref))) {
+        this.openReview(request);
+        this.needsReviewCheck = false;
+        return;
+      }
+      state = advanceReviewState(state, request.scope, request.key);
+    }
+  }
+
+  private buildReview(request: ReviewRequest, ref: Date): ReviewData {
+    const input: ReviewBuildInput = {
+      now: ref, tasks: this.tasks, recurringTasks: this.recurrings, records: this.records, sessions: this.timeSessions
+    };
+    return buildReviewData(request, input);
   }
 
   async addQuickTask(payload: QuickAddPayload): Promise<void> {

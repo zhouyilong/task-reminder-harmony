@@ -4,7 +4,8 @@ import { RdbManager } from './RdbManager';
 export enum SyncTable {
   TASKS = 'tasks',
   RECURRING = 'recurring_tasks',
-  RECORDS = 'reminder_records'
+  RECORDS = 'reminder_records',
+  TIME_SESSIONS = 'time_sessions'
 }
 
 export interface PendingItem {
@@ -26,19 +27,28 @@ export class SyncMetaDao {
     this.db = db;
   }
 
-  getServerSeq(): Promise<number> {
-    return this.db.read(async (store: relationalStore.RdbStore): Promise<number> => {
-      const rows = await store.querySql('SELECT value FROM sync_meta WHERE key = ?', ['server_seq']);
-      try {
-        const seq = rows.goToFirstRow() ? Number(rows.getString(0)) : 0;
-        if (!Number.isSafeInteger(seq) || seq < 0) {
-          throw new Error('本地同步游标无效');
-        }
-        return seq;
-      } finally {
-        rows.close();
-      }
-    });
+  async getServerSeq(): Promise<number> {
+    const seq = Number(await this.getMeta('server_seq') ?? '0');
+    if (!Number.isSafeInteger(seq) || seq < 0) {
+      throw new Error('本地同步游标无效');
+    }
+    return seq;
+  }
+
+  async getMeta(key: string, transaction?: relationalStore.Transaction): Promise<string | null> {
+    if (transaction === undefined) {
+      return this.db.read(async (store: relationalStore.RdbStore): Promise<string | null> =>
+        this.readMetaValue(await store.querySql('SELECT value FROM sync_meta WHERE key = ?', [key])));
+    }
+    return this.readMetaValue(await transaction.querySql('SELECT value FROM sync_meta WHERE key = ?', [key]));
+  }
+
+  private readMetaValue(rows: relationalStore.ResultSet): string | null {
+    try {
+      return rows.goToFirstRow() ? rows.getString(0) : null;
+    } finally {
+      rows.close();
+    }
   }
 
   async setMeta(key: string, value: string, transaction?: relationalStore.Transaction): Promise<void> {
@@ -50,14 +60,18 @@ export class SyncMetaDao {
       'ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
   }
 
-  async listPending(limit: number, transaction: relationalStore.Transaction): Promise<PendingItem[]> {
-    const rows = await transaction.querySql(
-      'SELECT table_name, row_id, updated_at FROM sync_pending ORDER BY updated_at, table_name, row_id LIMIT ?', [limit]);
+  async listPending(limit: number, transaction: relationalStore.Transaction,
+    excludeTable?: SyncTable): Promise<PendingItem[]> {
+    const select = 'SELECT table_name, row_id, updated_at FROM sync_pending';
+    const order = 'ORDER BY updated_at, table_name, row_id LIMIT ?';
+    const rows = excludeTable === undefined ? await transaction.querySql(`${select} ${order}`, [limit]) :
+      await transaction.querySql(`${select} WHERE table_name <> ? ${order}`, [excludeTable, limit]);
     const pending: PendingItem[] = [];
     try {
       while (rows.goToNextRow()) {
         const table = rows.getString(0);
-        if (table !== SyncTable.TASKS && table !== SyncTable.RECURRING && table !== SyncTable.RECORDS) {
+        if (table !== SyncTable.TASKS && table !== SyncTable.RECURRING && table !== SyncTable.RECORDS &&
+          table !== SyncTable.TIME_SESSIONS) {
           throw new Error('本地待推送表名无效');
         }
         const item: PendingItem = { tableName: table, rowId: rows.getString(1), updatedAt: rows.getString(2) };

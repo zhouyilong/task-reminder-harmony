@@ -1,0 +1,125 @@
+import { describe, expect, it } from '@ohos/hypium';
+import { isChinaWorkday } from '../main/ets/common/holidays';
+import {
+  advanceReviewState, buildReviewData, isReviewEmpty, nextOffworkTrigger, normalizeReviewPrefs, parseReviewState,
+  pendingReview, ReviewBuildInput, ReviewRequest, reviewSubtitle, reviewTitle
+} from '../main/ets/common/review';
+import { formatDateTime } from '../main/ets/common/time';
+import { ReminderAction, ReminderKind, RepeatMode, TaskStatus, TimeSessionKind } from '../main/ets/models/kinds';
+import { createDefaultRecordRow, createDefaultRecurringRow, createDefaultTaskRow, createDefaultTimeSessionRow,
+  SyncTaskRow } from '../main/ets/models/syncModels';
+
+const MONDAY = new Date(2026, 11, 7, 18);
+const LAST_WEEK: ReviewRequest = { scope: 'week', key: '2026-11-30' };
+
+export default function reviewTest(): void {
+  describe('Review', (): void => {
+    it('normalizesClockAndPreservesMonotonicReadState', 0, (): void => {
+      expect(normalizeReviewPrefs({ offworkTime: ' 9:05:01 ' }).offworkTime).assertEqual('09:05');
+      expect(normalizeReviewPrefs({ offworkTime: '24:00' }).offworkTime).assertEqual('');
+      expect(normalizeReviewPrefs(null).weekly).assertTrue();
+      let state = parseReviewState('{"daily":"2026-12-07","weekly":"2026-02-30"}');
+      state = advanceReviewState(state, 'day', '2026-12-06');
+      state = advanceReviewState(state, 'week', '2026-11-30');
+      state = advanceReviewState(state, 'week', 'not-a-date');
+      expect(state.daily).assertEqual('2026-12-07');
+      expect(state.weekly).assertEqual('2026-11-30');
+    });
+
+    it('prioritizesLastWeekThenTodayThenYesterday', 0, (): void => {
+      const prefs = normalizeReviewPrefs({ offworkTime: '18:00' });
+      const initial = parseReviewState(null);
+      expect(pendingReview(prefs, initial, MONDAY, true)?.scope).assertEqual('week');
+      expect(pendingReview(prefs, initial, MONDAY, true)?.key).assertEqual('2026-11-30');
+      const weeklyRead = advanceReviewState(initial, 'week', '2026-11-30');
+      expect(pendingReview(prefs, weeklyRead, MONDAY, true)?.key).assertEqual('2026-12-07');
+      expect(pendingReview(prefs, weeklyRead, new Date(2026, 11, 7, 17, 59), true)?.key).assertEqual('2026-12-06');
+      const todayRead = advanceReviewState(weeklyRead, 'day', '2026-12-07');
+      expect(pendingReview(prefs, todayRead, new Date(2026, 11, 8, 9), true)).assertNull();
+    });
+
+    it('looksAheadAcrossSpringFestivalAndHonorsMakeupDays', 0, (): void => {
+      const prefs = normalizeReviewPrefs({ offworkTime: '18:00', weekly: false, onFirstOpen: false });
+      const initial = parseReviewState(null);
+      const makeup = new Date(2026, 1, 14, 18);
+      const holiday = new Date(2026, 1, 16, 18);
+      expect(pendingReview(prefs, initial, makeup, isChinaWorkday(makeup))?.key).assertEqual('2026-02-14');
+      expect(pendingReview(prefs, initial, holiday, isChinaWorkday(holiday))).assertNull();
+      const next = nextOffworkTrigger(prefs, makeup);
+      expect(next === null ? '' : formatDateTime(next)).assertEqual('2026-02-24T18:00:00');
+      const noDates = nextOffworkTrigger(prefs, makeup, (_date: Date): boolean => false);
+      expect(noDates).assertNull();
+      prefs.workdaysOnly = false;
+      expect(pendingReview(prefs, initial, holiday, false)?.key).assertEqual('2026-02-16');
+    });
+
+    it('buildsEmptyReviewWithoutMarkingAnythingRead', 0, (): void => {
+      const empty: ReviewBuildInput = { now: MONDAY, tasks: [], recurringTasks: [], records: [], sessions: [] };
+      const data = buildReviewData(LAST_WEEK, empty);
+      expect(isReviewEmpty(data)).assertTrue();
+      expect(data.handledRate).assertNull();
+      expect(data.buckets.length).assertEqual(7);
+      expect(reviewTitle(LAST_WEEK, MONDAY)).assertEqual('上周回顾');
+      expect(reviewSubtitle(LAST_WEEK)).assertEqual('11/30 - 12/06');
+    });
+
+    it('buildsWeeklyCountsTruncatedListsAndEarliestRecurringPlan', 0, (): void => {
+      const tasks: SyncTaskRow[] = [];
+      for (let index = 0; index < 10; index++) {
+        const task = createDefaultTaskRow('done-' + index, '2026-11-30T08:00:00');
+        task.status = TaskStatus.COMPLETED;
+        task.completedAt = '2026-12-01T10:00:00';
+        task.tags = '工作';
+        task.description = '现有任务标题';
+        tasks.push(task);
+      }
+      for (let index = 0; index < 9; index++) {
+        const task = createDefaultTaskRow('open-' + index, '2026-11-30T08:00:00');
+        task.dueAt = '2026-12-07T12:00:00';
+        tasks.push(task);
+      }
+      const recurring = createDefaultRecurringRow('daily', '2026-12-06T09:00:00');
+      recurring.repeatMode = RepeatMode.DAILY;
+      recurring.scheduleTime = '09:00';
+      recurring.tags = '工作,健康';
+      recurring.tempReplaces = '2026-12-07T09:00:00';
+      recurring.tempTrigger = '2026-12-07T10:30:00';
+      const done = createDefaultRecordRow('a', recurring.id, '2026-12-01T09:00:00');
+      done.type = ReminderKind.RECURRING;
+      done.action = ReminderAction.COMPLETED;
+      const dismissed = createDefaultRecordRow('b', recurring.id, '2026-12-01T09:30:00');
+      dismissed.type = ReminderKind.RECURRING;
+      dismissed.action = ReminderAction.DISMISSED;
+      const snoozed = createDefaultRecordRow('c', 'done-0', '2026-12-02T09:00:00');
+      snoozed.action = ReminderAction.SNOOZED;
+      const session = createDefaultTimeSessionRow('focus', '2026-12-06T23:59:59.123');
+      session.taskId = 'done-0';
+      session.durationSeconds = 1500;
+      session.kind = TimeSessionKind.POMODORO;
+      const input: ReviewBuildInput = {
+        now: MONDAY, tasks: tasks, recurringTasks: [recurring, recurring], records: [done, dismissed, snoozed],
+        sessions: [session]
+      };
+      const data = buildReviewData(LAST_WEEK, input);
+      expect(isReviewEmpty(data)).assertFalse();
+      expect(data.completed.length).assertEqual(8);
+      expect(data.completedTotal).assertEqual(10);
+      expect(data.overdue.length).assertEqual(8);
+      expect(data.overdueTotal).assertEqual(9);
+      expect(data.plan.length).assertEqual(8);
+      expect(data.planTotal).assertEqual(10);
+      expect(data.plan[0].key).assertEqual('recurring-daily');
+      expect(data.plan[0].time).assertEqual('2026-12-07T10:30:00');
+      expect(data.recurringDone).assertEqual(2);
+      expect(data.buckets[1].completions).assertEqual(11);
+      expect(data.reminderTotal).assertEqual(3);
+      expect(data.handledRate).assertEqual(2 / 3);
+      expect(data.topTags[0].tag).assertEqual('工作');
+      expect(data.topTags[0].handledRate).assertEqual(2 / 3);
+      expect(data.focusSeconds).assertEqual(1500);
+      expect(data.pomodoros).assertEqual(1);
+      expect(data.topFocus[0].title).assertEqual('现有任务标题');
+      expect(data.planLabel).assertEqual('本周要做什么');
+    });
+  });
+}

@@ -1,10 +1,13 @@
 import { daysUntil } from '../../common/countdown';
 import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
+import { isChinaWorkday } from '../../common/holidays';
+import { nextOffworkTrigger, ReviewPrefs, ReviewState } from '../../common/review';
 import { computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary } from '../../common/recurrence';
-import { compareBusinessDateTime, now, parseBusinessDateTime } from '../../common/time';
+import { addDays, compareBusinessDateTime, formatDate, formatDateTime, now, parseBusinessDateTime } from '../../common/time';
 import { TaskStatus } from '../../models/kinds';
 import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 
+export const OFFWORK_REVIEW_KEY = 'review:offwork';
 export const MIN_REMINDER_NOTIFICATION_ID = 100000;
 const MAX_REMINDER_NOTIFICATION_ID = 2147483646;
 const REMINDER_NOTIFICATION_ID_COUNT = MAX_REMINDER_NOTIFICATION_ID - MIN_REMINDER_NOTIFICATION_ID + 1;
@@ -103,6 +106,21 @@ export function recurringReminderPlans(row: SyncRecurringTaskRow, ref: Date = no
     pushPlan(plans, key + '#advance', advance, '提前提醒', header + description + suffix);
   }
   return plans;
+}
+
+export function offworkReviewPlan(prefs: ReviewPrefs, state: ReviewState, refDate: Date): ReminderPlan | null {
+  const lastDay = formatDate(addDays(refDate, 13));
+  let at = nextOffworkTrigger(prefs, refDate, isChinaWorkday);
+  while (at !== null && formatDate(at) <= state.daily && formatDate(at) <= lastDay) {
+    at = nextOffworkTrigger(prefs, at, isChinaWorkday);
+  }
+  if (at === null || formatDate(at) > lastDay) {
+    return null;
+  }
+  return {
+    key: OFFWORK_REVIEW_KEY, triggerAt: formatDateTime(at), date: at,
+    title: '今日回顾', content: '辛苦了，来看看今天的完成情况与明日安排吧'
+  };
 }
 
 export function findReminderOccurrence(plans: ReminderPlan[], target: ReminderPlan): ReminderPlan | null {

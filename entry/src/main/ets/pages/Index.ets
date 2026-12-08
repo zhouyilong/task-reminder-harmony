@@ -2,15 +2,18 @@ import {
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_REMINDER_OFFSETS
 } from '../common/constants';
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
+import { ReviewModal } from '../components/ReviewModal';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
 import { LoginView } from '../views/auth/LoginView';
 import { ChatListView } from '../views/chat/ChatListView';
 import { ChatThreadView } from '../views/chat/ChatThreadView';
 import { MineView } from '../views/mine/MineView';
+import { ReviewSettingsView } from '../views/mine/ReviewSettingsView';
 import {
   ChatContactsView, CompletedView, GlobalSearchView, RecordsView, SettingsPasswordView, StatsView, TrashView
 } from '../views/more/MoreSubViews';
+import { QuadrantView } from '../views/quadrant/QuadrantView';
 import { StickiesView } from '../views/stickies/StickiesView';
 import { StickyDetailView } from '../views/stickies/StickyDetailView';
 import { RecurringDetailView } from '../views/tasks/RecurringDetailView';
@@ -21,7 +24,8 @@ import { TodayView } from '../views/today/TodayView';
 interface TabDescriptor {
   key: string;
   label: string;
-  iconChar: string;
+  icon: Resource;
+  activeIcon: Resource;
   logicalIndex: number;
 }
 
@@ -33,14 +37,44 @@ struct Index {
 
   private getTabs(): TabDescriptor[] {
     const items: TabDescriptor[] = [
-      { key: 'today', label: '今日', iconChar: '今', logicalIndex: 0 },
-      { key: 'tasks', label: '待办', iconChar: '办', logicalIndex: 1 },
-      { key: 'stickies', label: '便签', iconChar: '签', logicalIndex: 2 }
+      {
+        key: 'today',
+        label: '今日',
+        icon: $r('app.media.ic_tab_today'),
+        activeIcon: $r('app.media.ic_tab_today_active'),
+        logicalIndex: 0
+      },
+      {
+        key: 'tasks',
+        label: '待办',
+        icon: $r('app.media.ic_tab_tasks'),
+        activeIcon: $r('app.media.ic_tab_tasks_active'),
+        logicalIndex: 1
+      },
+      {
+        key: 'stickies',
+        label: '便签',
+        icon: $r('app.media.ic_tab_stickies'),
+        activeIcon: $r('app.media.ic_tab_stickies_active'),
+        logicalIndex: 2
+      }
     ];
     if (this.store.chatEnabled) {
-      items.push({ key: 'chat', label: '聊天', iconChar: '聊', logicalIndex: 3 });
+      items.push({
+        key: 'chat',
+        label: '聊天',
+        icon: $r('app.media.ic_tab_chat'),
+        activeIcon: $r('app.media.ic_tab_chat_active'),
+        logicalIndex: 3
+      });
     }
-    items.push({ key: 'mine', label: '我的', iconChar: '我', logicalIndex: 4 });
+    items.push({
+      key: 'mine',
+      label: '我的',
+      icon: $r('app.media.ic_tab_mine'),
+      activeIcon: $r('app.media.ic_tab_mine_active'),
+      logicalIndex: 4
+    });
     return items;
   }
 
@@ -90,6 +124,10 @@ struct Index {
       TrashView();
     } else if (name === 'SettingsPasswordPage') {
       SettingsPasswordView();
+    } else if (name === 'QuadrantPage') {
+      QuadrantView();
+    } else if (name === 'ReviewSettingsPage') {
+      ReviewSettingsView();
     }
   }
 
@@ -97,47 +135,41 @@ struct Index {
   private buildBottomTabBar() {
     Row() {
       ForEach(this.getTabs(), (tab: TabDescriptor) => {
-        Column({ space: 3 }) {
+        Column({ space: 4 }) {
           Stack({ alignContent: Alignment.TopEnd }) {
-            Stack({ alignContent: Alignment.Center }) {
-              Circle()
-                .width(34)
-                .height(34)
-                .fill(this.store.activeTabIndex === tab.logicalIndex
-                  ? $r('app.color.brand_soft')
-                  : Color.Transparent)
-              Text(tab.iconChar)
-                .fontSize(15)
-                .fontWeight(this.store.activeTabIndex === tab.logicalIndex
-                  ? FontWeight.Bold
-                  : FontWeight.Medium)
-                .fontColor(this.store.activeTabIndex === tab.logicalIndex
-                  ? $r('app.color.brand_primary')
-                  : $r('app.color.text_muted'))
-            }
+            Image(this.store.activeTabIndex === tab.logicalIndex ? tab.activeIcon : tab.icon)
+              .width(23)
+              .height(23)
+              .objectFit(ImageFit.Contain)
+              .fillColor(this.store.activeTabIndex === tab.logicalIndex
+                ? $r('app.color.brand_primary')
+                : $r('app.color.text_muted'))
 
             if (tab.key === 'chat' && this.store.chatUnreadTotal > 0) {
               Text(this.store.chatUnreadTotal > 99 ? '99+' : `${this.store.chatUnreadTotal}`)
-                .fontSize(10)
+                .fontSize(9)
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.text_on_brand'))
                 .backgroundColor($r('app.color.semantic_danger'))
-                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                 .borderRadius(999)
+                .border({ width: 1.5, color: $r('app.color.bg_base') })
+                .offset({ x: 8, y: -4 })
             }
           }
+          .height(24)
 
           Text(tab.label)
             .fontSize(11)
             .fontWeight(this.store.activeTabIndex === tab.logicalIndex
-              ? FontWeight.Bold
+              ? FontWeight.Medium
               : FontWeight.Regular)
             .fontColor(this.store.activeTabIndex === tab.logicalIndex
               ? $r('app.color.brand_primary')
               : $r('app.color.text_muted'))
         }
         .layoutWeight(1)
-        .padding({ top: 6, bottom: 6 })
+        .padding({ top: 7, bottom: 5 })
         .alignItems(HorizontalAlign.Center)
         .onClick(() => {
           this.store.activeTabIndex = tab.logicalIndex;
@@ -147,7 +179,7 @@ struct Index {
     .width('100%')
     .padding({ bottom: this.store.bottomAvoidVp })
     .backgroundColor($r('app.color.bg_base'))
-    .border({ width: { top: 1 }, color: $r('app.color.border_subtle') })
+    .border({ width: { top: 0.5 }, color: $r('app.color.border_subtle') })
   }
 
   build() {
@@ -212,7 +244,7 @@ struct Index {
                   offsetX: 0,
                   offsetY: 6
                 })
-                .margin({ right: 18, bottom: this.store.bottomAvoidVp + 74 })
+                .margin({ right: 18, bottom: this.store.bottomAvoidVp + 68 })
                 .onClick(() => {
                   if (this.store.activeTabIndex === 2) {
                     const param: RouteParamId = { id: '' };
@@ -248,6 +280,33 @@ struct Index {
         })
       }
 
+      // 全局回顾弹窗
+      if (this.store.loggedIn && !this.store.mustChangePassword && this.store.activeReviewRequest !== null) {
+        ReviewModal({
+          onClose: () => {
+            this.store.dismissActiveReview(true).catch(() => {});
+          },
+          onGoToday: () => {
+            this.store.dismissActiveReview(true).catch(() => {});
+            this.navPathStack.clear();
+            this.store.activeTabIndex = 0;
+          },
+          onGoQuadrant: () => {
+            this.store.dismissActiveReview(true).catch(() => {});
+            this.navPathStack.pushPathByName('QuadrantPage', null);
+          },
+          onOpenSettings: () => {
+            this.store.dismissActiveReview(true).catch(() => {});
+            this.navPathStack.pushPathByName('ReviewSettingsPage', null);
+          },
+          onOpenTask: (taskId: string) => {
+            this.store.dismissActiveReview(true).catch(() => {});
+            const param: RouteParamId = { id: taskId };
+            this.navPathStack.pushPathByName('TaskDetailPage', param);
+          }
+        })
+      }
+
       // 全局轻提示胶囊
       if (this.store.toastMessage.length > 0) {
         Text(this.store.toastMessage)
@@ -256,7 +315,7 @@ struct Index {
           .backgroundColor($r('app.color.text_title'))
           .padding({ left: 16, right: 16, top: 9, bottom: 9 })
           .borderRadius(999)
-          .margin({ bottom: this.store.bottomAvoidVp + 82 })
+          .margin({ bottom: this.store.bottomAvoidVp + 76 })
           .shadow({ radius: 12, color: $r('app.color.shadow_float'), offsetX: 0, offsetY: 4 })
       }
     }

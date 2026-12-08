@@ -6,6 +6,7 @@ import { RecordDao } from '../../data/rdb/RecordDao';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { PendingItem, SyncMetaDao, SyncTable } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
+import { TimeSessionDao } from '../../data/rdb/TimeSessionDao';
 import {
   createEmptyChangeSet, SyncChangeSet, SyncPullResponse, SyncPushRequest, SyncPushResponse
 } from '../../models/syncModels';
@@ -41,18 +42,23 @@ export class SyncEngine {
   private readonly tasks: TaskDao;
   private readonly recurring: RecurringDao;
   private readonly records: RecordDao;
+  private readonly timeSessions: TimeSessionDao;
+  private readonly supportsTimeSessions: () => boolean;
   private readonly meta: SyncMetaDao;
   private readonly deviceId: string;
   private readonly hooks: SyncHooks;
 
   constructor(api: ApiClient, db: RdbManager,
     tasks: TaskDao, recurring: RecurringDao, records: RecordDao,
-    meta: SyncMetaDao, deviceId: string, hooks: SyncHooks = {}) {
+    timeSessions: TimeSessionDao, meta: SyncMetaDao, deviceId: string,
+    supportsTimeSessions: () => boolean, hooks: SyncHooks = {}) {
     this.api = api;
     this.db = db;
     this.tasks = tasks;
     this.recurring = recurring;
     this.records = records;
+    this.timeSessions = timeSessions;
+    this.supportsTimeSessions = supportsTimeSessions;
     this.meta = meta;
     this.deviceId = deviceId;
     this.hooks = hooks;
@@ -171,7 +177,8 @@ export class SyncEngine {
     this.ensureActive();
     const changes = createEmptyChangeSet();
     const items = new Map<string, PendingItem>();
-    for (const item of await this.meta.listPending(SYNC_BATCH_MAX_ROWS, tx)) {
+    const excluded = this.supportsTimeSessions() ? undefined : SyncTable.TIME_SESSIONS;
+    for (const item of await this.meta.listPending(SYNC_BATCH_MAX_ROWS, tx, excluded)) {
       switch (item.tableName) {
         case SyncTable.TASKS: {
           const row = await this.tasks.getById(item.rowId, tx);
@@ -191,6 +198,15 @@ export class SyncEngine {
           const row = await this.records.getById(item.rowId, tx);
           if (row !== null) {
             changes.reminderRecords.push(row);
+          }
+          break;
+        }
+        case SyncTable.TIME_SESSIONS: {
+          const row = await this.timeSessions.getById(item.rowId, tx);
+          if (row !== null) {
+            const sessions = changes.timeSessions ?? [];
+            sessions.push(row);
+            changes.timeSessions = sessions;
           }
           break;
         }
@@ -224,6 +240,12 @@ export class SyncEngine {
         applied++;
       }
     }
+    for (const row of changes.timeSessions ?? []) {
+      const revision = sent?.get(this.key(SyncTable.TIME_SESSIONS, row.id))?.updatedAt;
+      if (await this.timeSessions.upsertFromRemote(row, tx, revision)) {
+        applied++;
+      }
+    }
     return applied;
   }
 
@@ -242,7 +264,8 @@ export class SyncEngine {
   private rowKeys(changes: SyncChangeSet): string[] {
     return changes.tasks.map((row) => this.key(SyncTable.TASKS, row.id))
       .concat(changes.recurringTasks.map((row) => this.key(SyncTable.RECURRING, row.id)))
-      .concat(changes.reminderRecords.map((row) => this.key(SyncTable.RECORDS, row.id)));
+      .concat(changes.reminderRecords.map((row) => this.key(SyncTable.RECORDS, row.id)))
+      .concat((changes.timeSessions ?? []).map((row) => this.key(SyncTable.TIME_SESSIONS, row.id)));
   }
 
   private validatePush(response: SyncPushResponse, sent: Map<string, PendingItem>): void {
@@ -271,7 +294,9 @@ export class SyncEngine {
       !Array.isArray(changes.reminderRecords) ||
       changes.tasks.some((row) => !row || typeof row.id !== 'string') ||
       changes.recurringTasks.some((row) => !row || typeof row.id !== 'string') ||
-      changes.reminderRecords.some((row) => !row || typeof row.id !== 'string')) {
+      changes.reminderRecords.some((row) => !row || typeof row.id !== 'string') ||
+      (changes.timeSessions !== undefined && (!Array.isArray(changes.timeSessions) ||
+        changes.timeSessions.some((row) => !row || typeof row.id !== 'string' || row.id.trim() === '')))) {
       throw this.invalidResponse();
     }
   }
@@ -284,7 +309,8 @@ export class SyncEngine {
   }
 
   private count(changes: SyncChangeSet): number {
-    return changes.tasks.length + changes.recurringTasks.length + changes.reminderRecords.length;
+    return changes.tasks.length + changes.recurringTasks.length + changes.reminderRecords.length +
+      (changes.timeSessions?.length ?? 0);
   }
 
   private key(table: SyncTable, id: string): string {

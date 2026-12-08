@@ -239,6 +239,7 @@ export struct TodayView {
         Column() {
           TaskItemCard({
             task: entry.task,
+            focusSeconds: this.store.getTaskFocusSeconds(entry.task.id),
             onToggleComplete: (t: SyncTaskRow) => {
               this.store.toggleTaskComplete(t).catch(() => {});
             },
@@ -340,6 +341,18 @@ export struct TodayView {
           }
         })
 
+        Button('回顾')
+          .type(ButtonType.Capsule)
+          .height(34)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_text'))
+          .backgroundColor($r('app.color.brand_soft'))
+          .padding({ left: 11, right: 11 })
+          .onClick(() => {
+            this.store.openManualReview('day');
+          })
+
         Button('搜')
           .type(ButtonType.Circle)
           .width(34)
@@ -387,6 +400,7 @@ export struct TodayView {
                 TaskItemCard({
                   task: task,
                   overdueHighlight: true,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },
@@ -493,6 +507,7 @@ export struct TodayView {
               ForEach(this.getTodayCompletedTasks(), (task: SyncTaskRow) => {
                 TaskItemCard({
                   task: task,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },

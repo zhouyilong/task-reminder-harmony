@@ -1,8 +1,9 @@
 import { describe, expect, it } from '@ohos/hypium';
+import { normalizeReviewPrefs, ReviewState } from '../main/ets/common/review';
 import {
-  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, MIN_REMINDER_NOTIFICATION_ID, reminderOccurrenceKey,
-  parseReminderPlanTarget, pendingTaskReminderCursor, recurringReminderPlans, ReminderNotificationIds,
-  ReminderPlan, taskReminderPlans
+  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, MIN_REMINDER_NOTIFICATION_ID,
+  OFFWORK_REVIEW_KEY, offworkReviewPlan, reminderOccurrenceKey, parseReminderPlanTarget, pendingTaskReminderCursor,
+  recurringReminderPlans, ReminderNotificationIds, ReminderPlan, taskReminderPlans
 } from '../main/ets/services/reminder/ReminderPlanUtils';
 import { RepeatMode, TaskStatus } from '../main/ets/models/kinds';
 import { createDefaultRecurringRow, createDefaultTaskRow } from '../main/ets/models/syncModels';
@@ -121,6 +122,23 @@ export default function reminderPlanTest(): void {
       expect(findReminderOccurrence(recurringReminderPlans(row, ref), plans[1])).assertNull();
       row.isPaused = true;
       expect(recurringReminderPlans(row, ref).length).assertEqual(0);
+    });
+
+    it('plansOffworkReviewOnMakeupDaysAndSkipsAlreadyViewedDays', 0, (): void => {
+      const prefs = normalizeReviewPrefs({ offworkTime: '18:00' });
+      const state: ReviewState = { daily: '', weekly: '' };
+      const ref = new Date(2026, 1, 14, 17);
+      const first = offworkReviewPlan(prefs, state, ref);
+      expect(first?.key).assertEqual(OFFWORK_REVIEW_KEY);
+      expect(first?.title).assertEqual('今日回顾');
+      expect(first?.triggerAt).assertEqual('2026-02-14T18:00:00');
+      expect(parseReminderPlanTarget(OFFWORK_REVIEW_KEY)).assertNull();
+      state.daily = '2026-02-14';
+      expect(offworkReviewPlan(prefs, state, ref)?.triggerAt).assertEqual('2026-02-24T18:00:00');
+      prefs.workdaysOnly = false;
+      expect(offworkReviewPlan(prefs, state, ref)?.triggerAt).assertEqual('2026-02-15T18:00:00');
+      prefs.offworkTime = '';
+      expect(offworkReviewPlan(prefs, state, ref)).assertNull();
     });
   });
 }

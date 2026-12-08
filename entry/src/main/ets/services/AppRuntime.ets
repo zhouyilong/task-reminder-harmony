@@ -1,21 +1,24 @@
 import { common } from '@kit.AbilityKit';
+import { relationalStore } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { SCHEMA_VERSION } from '../common/constants';
+import { SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
 import { Logger } from '../common/logger';
 import { normalizeServerUrl } from '../common/normalize';
 import { isQuietTime } from '../common/recurrence';
+import { advanceReviewState, parseReviewState, REVIEW_STATE_KEY, ReviewPrefs, ReviewScope, ReviewState } from '../common/review';
 import { AppPrefs } from '../data/prefs/AppPrefs';
 import { RdbManager } from '../data/rdb/RdbManager';
 import { RecordDao } from '../data/rdb/RecordDao';
 import { RecurringDao } from '../data/rdb/RecurringDao';
 import { SyncMetaDao } from '../data/rdb/SyncMetaDao';
 import { TaskDao } from '../data/rdb/TaskDao';
+import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
 import { ChatEventPayload, ChatMessage } from '../models/chatModels';
 import { ChatMessageType, SyncStatusCode } from '../models/kinds';
-import { HealthResponse, SyncEventPayload, UserInfo } from '../models/syncModels';
+import { HealthResponse, SyncEventPayload, SyncTaskRow, SyncTimeSessionRow, UserInfo } from '../models/syncModels';
 import { AuthService } from './auth/AuthService';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
@@ -33,6 +36,8 @@ export interface RuntimeCallbacks {
   onAuthRequired?: () => void;
   onReminderQuotaChange?: (status: ReminderQuotaStatus) => void;
   onReminderFired?: (title: string, content: string) => void;
+  onReviewDue?: (scope: ReviewScope, key: string) => void;
+  onForeground?: () => void;
 }
 
 class AccountRuntime {
@@ -41,6 +46,7 @@ class AccountRuntime {
   readonly tasks: TaskDao;
   readonly recurring: RecurringDao;
   readonly records: RecordDao;
+  readonly timeSessions: TimeSessionDao;
   readonly reminders: ReminderScheduler;
   readonly sync: SyncEngine;
   seq = 0;
@@ -54,15 +60,18 @@ class AccountRuntime {
 
   constructor(context: common.UIAbilityContext, prefs: AppPrefs, api: ApiClient, deviceId: string,
     userId: string, hooks: SyncHooks, onLocalChange: () => void, onQuotaChange: (status: ReminderQuotaStatus) => void,
-    onReminderFired: (title: string, content: string) => void) {
+    onReminderFired: (title: string, content: string) => void,
+    onReviewDue: (scope: ReviewScope, key: string) => void) {
     this.db = new RdbManager(context, userId);
     this.meta = new SyncMetaDao(this.db);
     this.tasks = new TaskDao(this.db, this.meta, onLocalChange);
     this.recurring = new RecurringDao(this.db, this.meta, onLocalChange);
     this.records = new RecordDao(this.db, this.meta, onLocalChange);
-    this.sync = new SyncEngine(api, this.db, this.tasks, this.recurring, this.records, this.meta, deviceId, hooks);
+    this.timeSessions = new TimeSessionDao(this.db, this.meta, onLocalChange);
+    this.sync = new SyncEngine(api, this.db, this.tasks, this.recurring, this.records, this.timeSessions, this.meta,
+      deviceId, () => prefs.getSnapshot().syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS), hooks);
     this.reminders = new ReminderScheduler(context, prefs, this.tasks, this.recurring, this.meta, onQuotaChange,
-      onReminderFired);
+      onReminderFired, onReviewDue);
   }
 }
 
@@ -120,7 +129,9 @@ export class AppRuntime {
     if (account !== null) {
       account.reminders.setForeground(true);
       account.recoveryDelay = 1000;
+      this.notify(() => this.callbacks.onForeground?.());
       this.recover(account);
+      this.checkHealth().catch(() => {});
     }
   }
 
@@ -133,15 +144,21 @@ export class AppRuntime {
       account.reminders.setForeground(false);
       account.sync.cancelScheduledPush();
       this.cancelRecovery(account);
+      account.reminders.reconcile().catch(() => {});
     }
     this.unobserveNetwork();
   }
 
   async checkHealth(serverUrl: string = this.prefs.getSnapshot().serverUrl): Promise<HealthResponse> {
+    const previous = this.prefs.getSnapshot();
     const result = await this.auth.checkHealth(serverUrl);
     const settings = this.prefs.getSnapshot();
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures));
+      if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
+        settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
+        this.schedulePush();
+      }
     }
     return result;
   }
@@ -221,6 +238,47 @@ export class AppRuntime {
     }
   }
 
+  listTimeSessions(): Promise<SyncTimeSessionRow[]> {
+    return this.requireAccount().timeSessions.listActive();
+  }
+
+  setTaskQuadrant(id: string, priority: number, urgent: boolean): Promise<SyncTaskRow | null> {
+    return this.requireAccount().tasks.setQuadrant(id, priority, urgent);
+  }
+
+  getReviewPrefs(): ReviewPrefs {
+    return this.prefs.getSnapshot().reviewPrefs;
+  }
+
+  async saveReviewPrefs(prefs: ReviewPrefs): Promise<void> {
+    await this.prefs.setReviewPrefs(prefs);
+    await this.account?.reminders.reconcile();
+  }
+
+  async getReviewState(): Promise<ReviewState> {
+    return parseReviewState(await this.requireAccount().meta.getMeta(REVIEW_STATE_KEY));
+  }
+
+  async markReviewShown(scope: ReviewScope, key: string): Promise<ReviewState> {
+    const account = this.requireAccount();
+    const state = await account.db.transaction(async (tx: relationalStore.Transaction): Promise<ReviewState> => {
+      const old = parseReviewState(await account.meta.getMeta(REVIEW_STATE_KEY, tx));
+      const updated = advanceReviewState(old, scope, key);
+      if (updated !== old) {
+        await account.meta.setMeta(REVIEW_STATE_KEY, JSON.stringify(updated), tx);
+      }
+      return updated;
+    });
+    if (this.account === account) {
+      await account.reminders.reconcile();
+    }
+    return state;
+  }
+
+  isForeground(): boolean {
+    return this.foreground;
+  }
+
   getPrefs(): AppPrefs {
     return this.prefs;
   }
@@ -294,6 +352,10 @@ export class AppRuntime {
     }, (title: string, content: string) => {
       if (this.account === account && this.foreground) {
         this.notify(() => this.callbacks.onReminderFired?.(title, content));
+      }
+    }, (scope: ReviewScope, key: string) => {
+      if (this.account === account && this.foreground) {
+        this.notify(() => this.callbacks.onReviewDue?.(scope, key));
       }
     });
     await account.db.open();

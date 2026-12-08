@@ -1,3 +1,4 @@
+import { FocusDayBucket, FocusRank, FocusSummary, formatFocusDuration } from '../../common/focusStats';
 import { formatRelativeBusinessTime } from '../../common/time';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { ChatContact, ChatConversationSummary } from '../../models/chatModels';
@@ -85,6 +86,7 @@ export struct GlobalSearchView {
               ListItem() {
                 TaskItemCard({
                   task: task,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },
@@ -150,6 +152,7 @@ export struct CompletedView {
               ListItem() {
                 TaskItemCard({
                   task: task,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },
@@ -287,6 +290,190 @@ export struct StatsView {
     return this.store.records.filter((r: SyncReminderRecordRow): boolean => r.action === action).length;
   }
 
+  private getFocusSummary(): FocusSummary {
+    return this.store.getFocusSummary();
+  }
+
+  private getMaxFocusDaySeconds(days: FocusDayBucket[]): number {
+    let maxSec = 60;
+    for (let i = 0; i < days.length; i++) {
+      if (days[i].seconds > maxSec) {
+        maxSec = days[i].seconds;
+      }
+    }
+    return maxSec;
+  }
+
+  private getFocusBarHeight(seconds: number, maxSec: number): number {
+    if (seconds <= 0) {
+      return 6;
+    }
+    return Math.max(12, Math.round((seconds / maxSec) * 68));
+  }
+
+  private formatBarMinutes(seconds: number): string {
+    if (seconds < 60) {
+      return '';
+    }
+    const mins = Math.floor(seconds / 60);
+    return mins >= 60 ? `${(mins / 60).toFixed(1).replace(/\.0$/, '')}h` : `${mins}m`;
+  }
+
+  private weekdayLabel(index: number): string {
+    const names: string[] = ['一', '二', '三', '四', '五', '六', '日'];
+    return names[index] ?? '';
+  }
+
+  @Builder
+  private buildFocusSection(summary: FocusSummary) {
+    Column({ space: 12 }) {
+      Row() {
+        Text('专注概览')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Text(this.store.supportsTimeSessions() ? '已同步云端计时' : '待服务端升级')
+          .fontSize(11)
+          .fontColor(this.store.supportsTimeSessions()
+            ? $r('app.color.semantic_violet_text')
+            : $r('app.color.text_faint'))
+      }
+      .width('100%')
+
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text('今日专注')
+            .fontSize(12)
+            .fontColor($r('app.color.text_muted'))
+          Text(summary.todaySeconds >= 60 ? formatFocusDuration(summary.todaySeconds) : '0 分钟')
+            .fontSize(19)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.semantic_violet'))
+          Text(summary.todayPomodoros > 0 ? `完成 ${summary.todayPomodoros} 个番茄` : '今日暂无番茄')
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .padding(12)
+        .backgroundColor($r('app.color.bg_muted'))
+        .borderRadius(12)
+        .alignItems(HorizontalAlign.Start)
+
+        Column({ space: 4 }) {
+          Text('本周累计')
+            .fontSize(12)
+            .fontColor($r('app.color.text_muted'))
+          Text(summary.weekSeconds >= 60 ? formatFocusDuration(summary.weekSeconds) : '0 分钟')
+            .fontSize(19)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.brand_primary'))
+          Text(`共 ${summary.weekRanks.length} 项任务投入`)
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .padding(12)
+        .backgroundColor($r('app.color.bg_muted'))
+        .borderRadius(12)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+
+      // 本周按天柱状图
+      Column({ space: 6 }) {
+        Text('本周每日专注')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_muted'))
+          .width('100%')
+
+        Row({ space: 6 }) {
+          ForEach(summary.weekDays, (bucket: FocusDayBucket, idx: number) => {
+            Column({ space: 4 }) {
+              Text(this.formatBarMinutes(bucket.seconds))
+                .fontSize(10)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .height(14)
+
+              Column()
+                .width('64%')
+                .height(this.getFocusBarHeight(bucket.seconds, this.getMaxFocusDaySeconds(summary.weekDays)))
+                .borderRadius(6)
+                .backgroundColor(bucket.seconds > 0
+                  ? $r('app.color.semantic_violet')
+                  : $r('app.color.chart_track'))
+
+              Text(this.weekdayLabel(idx))
+                .fontSize(11)
+                .fontColor($r('app.color.text_muted'))
+            }
+            .layoutWeight(1)
+            .height(104)
+            .justifyContent(FlexAlign.End)
+            .alignItems(HorizontalAlign.Center)
+          }, (bucket: FocusDayBucket) => bucket.date)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor($r('app.color.bg_muted'))
+      .borderRadius(12)
+
+      // 本周按待办专注排行 Top 5
+      if (summary.weekRanks.length > 0) {
+        Column({ space: 6 }) {
+          Text('本周任务专注排行')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_muted'))
+            .width('100%')
+
+          ForEach(summary.weekRanks.slice(0, 5), (rank: FocusRank, idx: number) => {
+            Row({ space: 8 }) {
+              Text(`${idx + 1}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .width(18)
+              Text(rank.description.length > 0 ? rank.description : '未关联任务')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(`${formatFocusDuration(rank.seconds)} · ${rank.count}次`)
+                .fontSize(12)
+                .fontColor($r('app.color.text_muted'))
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.bg_muted'))
+            .borderRadius(10)
+            .onClick(() => {
+              if (rank.taskId.length > 0 && this.store.getTaskById(rank.taskId) !== null) {
+                const param: RouteParamId = { id: rank.taskId };
+                this.navPathStack.pushPathByName('TaskDetailPage', param);
+              }
+            })
+          }, (rank: FocusRank, idx: number) => `${idx}:${rank.taskId}:${rank.seconds}`)
+        }
+        .width('100%')
+      } else if (!this.store.supportsTimeSessions()) {
+        Text('服务端升级到 v3.2.2 后，桌面端记录的专注时长将自动同步展示在这里')
+          .fontSize(12)
+          .fontColor($r('app.color.text_faint'))
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor($r('app.color.bg_surface'))
+    .borderRadius(16)
+    .border({ width: 1, color: $r('app.color.border_subtle') })
+  }
+
   @Builder
   private buildMetricBox(label: string, value: number, colorRes: Resource) {
     Column({ space: 6 }) {
@@ -340,6 +527,8 @@ export struct StatsView {
               this.buildMetricBox('历史提醒', this.store.records.length, $r('app.color.semantic_warning'));
             }
             .width('100%')
+
+            this.buildFocusSection(this.getFocusSummary());
 
             Column({ space: 12 }) {
               Text('提醒处理结果分布')

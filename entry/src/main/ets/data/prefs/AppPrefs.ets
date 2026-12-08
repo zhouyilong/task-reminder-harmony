@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { DEFAULT_SERVER_URL, DEVICE_ID_PREFIX } from '../../common/constants';
 import { normalizeServerUrl } from '../../common/normalize';
+import { DEFAULT_REVIEW_PREFS, normalizeReviewPrefs, ReviewPrefs } from '../../common/review';
 import { generateUuidV4 } from '../../common/time';
 import { isKnownThemeMode, ThemeMode, ThemeModeValue } from '../../models/kinds';
 import { UserInfo } from '../../models/syncModels';
@@ -22,6 +23,7 @@ export interface AppPrefsSnapshot {
   chatEnabled: boolean;
   syncFeatures: string[];
   showCalendarLunar: boolean;
+  reviewPrefs: ReviewPrefs;
 }
 
 export function normalizeSyncFeatures(value: string[] | undefined): string[] {
@@ -52,7 +54,8 @@ const DEFAULTS: AppPrefsSnapshot = {
   chatSoundEnabled: true,
   chatEnabled: false,
   syncFeatures: [],
-  showCalendarLunar: true
+  showCalendarLunar: true,
+  reviewPrefs: DEFAULT_REVIEW_PREFS
 };
 
 export class AppPrefs {
@@ -163,6 +166,16 @@ export class AppPrefs {
     });
   }
 
+  setReviewPrefs(prefs: ReviewPrefs): Promise<void> {
+    if (prefs.offworkTime !== '' && !this.validClock(prefs.offworkTime)) {
+      return Promise.reject(new Error('下班时间须为 HH:mm'));
+    }
+    const normalized = normalizeReviewPrefs(prefs);
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.reviewPrefs = normalized;
+    });
+  }
+
   setShowCalendarLunar(show: boolean): Promise<void> {
     return this.change((settings: AppPrefsSnapshot) => {
       settings.showCalendarLunar = show;
@@ -200,7 +213,8 @@ export class AppPrefs {
       chatSoundEnabled: data.chatSoundEnabled !== false,
       chatEnabled: data.chatEnabled === true,
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
-      showCalendarLunar: data.showCalendarLunar !== false
+      showCalendarLunar: data.showCalendarLunar !== false,
+      reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)
     };
   }
 

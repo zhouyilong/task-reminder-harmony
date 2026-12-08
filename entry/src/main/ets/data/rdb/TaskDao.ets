@@ -31,6 +31,32 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     super(db, SyncTable.TASKS, meta, onLocalChange);
   }
 
+  async setQuadrant(id: string, priority: number, urgent: boolean): Promise<SyncTaskRow | null> {
+    const normalized = normalizePriority(priority);
+    let changed = false;
+    const row = await this.db.transaction(async (tx: relationalStore.Transaction): Promise<SyncTaskRow | null> => {
+      const current = await this.getById(id, tx);
+      if (current === null || current.deletedAt !== null || current.status === TaskStatus.COMPLETED) {
+        return null;
+      }
+      if (current.priority !== normalized || current.urgent !== urgent) {
+        const timestamp = this.nextTimestamp(current);
+        const patch: relationalStore.ValuesBucket = { priority: normalized, urgent: urgent, updated_at: timestamp };
+        await tx.update(patch, this.byId(id));
+        await this.queueChange(id, timestamp, tx);
+        current.priority = normalized;
+        current.urgent = urgent;
+        current.updatedAt = timestamp;
+        changed = true;
+      }
+      return current;
+    });
+    if (changed) {
+      this.notifyLocalChange();
+    }
+    return row;
+  }
+
   update(id: string, patch: TaskUpdatePatch, expectedCursor?: SyncTaskRow): Promise<boolean> {
     return this.updateLocal(id, (row: SyncTaskRow): relationalStore.ValuesBucket | null => {
       if (row.deletedAt !== null || (expectedCursor !== undefined &&

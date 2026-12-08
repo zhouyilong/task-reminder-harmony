@@ -276,6 +276,7 @@ export struct TasksView {
               ListItem() {
                 TaskItemCard({
                   task: task,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },
@@ -544,6 +545,7 @@ export struct TasksView {
               ListItem() {
                 TaskItemCard({
                   task: task,
+                  focusSeconds: this.store.getTaskFocusSeconds(task.id),
                   onToggleComplete: (t: SyncTaskRow) => {
                     this.store.toggleTaskComplete(t).catch(() => {});
                   },

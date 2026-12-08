@@ -4,15 +4,17 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
+import { isChinaWorkday } from '../../common/holidays';
+import { parseReviewState, REVIEW_STATE_KEY, ReviewScope, ReviewState } from '../../common/review';
 import { isQuietTime } from '../../common/recurrence';
-import { now } from '../../common/time';
+import { formatDate, formatTimeHM, now } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { AgentReminderRecord, SyncMetaDao } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
 import { SyncTaskRow } from '../../models/syncModels';
 import {
-  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, parseReminderPlanTarget,
+  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, OFFWORK_REVIEW_KEY, offworkReviewPlan, parseReminderPlanTarget,
   pendingTaskReminderCursor, recurringReminderPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
   taskReminderPlans
 } from './ReminderPlanUtils';
@@ -50,6 +52,7 @@ export class ReminderScheduler {
   private readonly fired = new Set<string>();
   private readonly notificationIds = new ReminderNotificationIds();
   private cancelGeneration = 0;
+  private lastReviewOccurrence = '';
 
   private readonly context: common.UIAbilityContext;
   private readonly prefs: AppPrefs;
@@ -59,10 +62,13 @@ export class ReminderScheduler {
   private readonly onStatus: (status: ReminderQuotaStatus) => void;
   private readonly onReminderFired?: (title: string, content: string) => void;
 
+  private readonly onReviewDue?: (scope: ReviewScope, key: string) => void;
+
   constructor(context: common.UIAbilityContext, prefs: AppPrefs,
     tasks: TaskDao, recurring: RecurringDao, meta: SyncMetaDao,
     onStatus: (status: ReminderQuotaStatus) => void = () => {},
-    onReminderFired?: (title: string, content: string) => void) {
+    onReminderFired?: (title: string, content: string) => void,
+    onReviewDue?: (scope: ReviewScope, key: string) => void) {
     this.context = context;
     this.prefs = prefs;
     this.tasks = tasks;
@@ -70,6 +76,7 @@ export class ReminderScheduler {
     this.meta = meta;
     this.onStatus = onStatus;
     this.onReminderFired = onReminderFired;
+    this.onReviewDue = onReviewDue;
   }
 
   setForeground(foreground: boolean): void {
@@ -111,8 +118,7 @@ export class ReminderScheduler {
       } catch (error) {
         this.notificationEnabled = false;
         this.reportNotificationError(error as BusinessError, '检查通知权限失败');
-        this.stopForegroundTimer();
-        return this.emitStatus();
+
       }
       try {
         const ref = now();
@@ -120,11 +126,12 @@ export class ReminderScheduler {
         for (const task of candidates) {
           await this.advanceTaskCursor(task, ref);
         }
-        const plans = this.notificationEnabled ? await this.getPlans(candidates, ref) : new Map<string, ReminderPlan>();
+        const plans = await this.getPlans(candidates, ref);
         if (this.foreground) {
           this.foregroundPlans = plans;
         }
-        await this.applyPlans(this.getAgentWindow(plans));
+        const window = this.notificationEnabled ? this.getAgentWindow(plans) : new Map<string, ReminderPlan>();
+        await this.applyPlans(window);
       } catch (error) {
         this.reportError(error as BusinessError);
       } finally {
@@ -178,15 +185,26 @@ export class ReminderScheduler {
     const settings = this.prefs.getSnapshot();
     const currentTime = ref.getTime();
     const plans: ReminderPlan[] = [];
-    for (const task of tasks) {
-      for (const plan of taskReminderPlans(task)) {
-        this.addPlan(plans, settings, currentTime, plan);
+    if (this.notificationEnabled) {
+      for (const task of tasks) {
+        for (const plan of taskReminderPlans(task)) {
+          this.addPlan(plans, settings, currentTime, plan);
+        }
+      }
+      for (const task of await this.recurring.listReminderCandidates()) {
+        for (const plan of recurringReminderPlans(task, ref)) {
+          this.addPlan(plans, settings, currentTime, plan);
+        }
       }
     }
-    for (const task of await this.recurring.listReminderCandidates()) {
-      for (const plan of recurringReminderPlans(task, ref)) {
-        this.addPlan(plans, settings, currentTime, plan);
-      }
+    const state = parseReviewState(await this.meta.getMeta(REVIEW_STATE_KEY));
+    const previous = this.foregroundPlans.get(OFFWORK_REVIEW_KEY);
+    // Preserve an occurrence that became due while a reconciliation was queued.
+    const review = this.foreground && previous !== undefined && previous.date.getTime() <= currentTime &&
+      this.isReviewPlanCurrent(previous, settings, state, ref) && this.lastReviewOccurrence !== reminderOccurrenceKey(previous) ?
+      previous : offworkReviewPlan(settings.reviewPrefs, state, ref);
+    if (review !== null) {
+      this.addPlan(plans, settings, currentTime, review);
     }
     plans.sort((left: ReminderPlan, right: ReminderPlan) => left.date.getTime() - right.date.getTime() ||
       left.key.localeCompare(right.key));
@@ -203,7 +221,9 @@ export class ReminderScheduler {
       if (window.size >= MAX_AGENT_REMINDER_SLOTS) {
         break;
       }
-      window.set(plan.key, plan);
+      if (plan.key !== OFFWORK_REVIEW_KEY || !this.foreground) {
+        window.set(plan.key, plan);
+      }
     }
     return window;
   }
@@ -231,7 +251,7 @@ export class ReminderScheduler {
 
   private scheduleForegroundTimer(): void {
     this.stopForegroundTimer();
-    if (!this.foreground || !this.notificationEnabled) {
+    if (!this.foreground) {
       return;
     }
     for (const plan of this.foregroundPlans.values()) {
@@ -245,13 +265,19 @@ export class ReminderScheduler {
 
   private async fireDueReminders(): Promise<ReminderQuotaStatus> {
     let refillWindow = false;
+    let reviewDue = false;
     for (const plan of this.foregroundPlans.values()) {
-      if (!this.foreground || !this.notificationEnabled || plan.date.getTime() > now().getTime()) {
+      if (!this.foreground || plan.date.getTime() > now().getTime()) {
         break;
       }
       this.foregroundPlans.delete(plan.key);
       try {
-        refillWindow = await this.fireForegroundReminder(plan) || refillWindow;
+        if (plan.key === OFFWORK_REVIEW_KEY) {
+          reviewDue = true;
+          await this.fireOffworkReview(plan);
+        } else if (this.notificationEnabled) {
+          refillWindow = await this.fireForegroundReminder(plan) || refillWindow;
+        }
       } catch (error) {
         this.reportNotificationError(error as BusinessError, '处理前台提醒失败');
       }
@@ -263,8 +289,33 @@ export class ReminderScheduler {
         this.reportError(error as BusinessError);
       }
     }
+    if (reviewDue && this.foreground) {
+      this.reconcile().catch(() => {});
+    }
     this.scheduleForegroundTimer();
     return this.emitStatus();
+  }
+
+  private isReviewPlanCurrent(plan: ReminderPlan, settings: AppPrefsSnapshot, state: ReviewState, ref: Date): boolean {
+    const day = formatDate(plan.date);
+    return day === formatDate(ref) && state.daily < day &&
+      settings.reviewPrefs.offworkTime === formatTimeHM(plan.date) &&
+      (!settings.reviewPrefs.workdaysOnly || isChinaWorkday(plan.date));
+  }
+
+  private async fireOffworkReview(plan: ReminderPlan): Promise<void> {
+    const generation = this.cancelGeneration;
+    const state = parseReviewState(await this.meta.getMeta(REVIEW_STATE_KEY));
+    const settings = this.prefs.getSnapshot();
+    const ref = now();
+    if (!this.foreground || generation !== this.cancelGeneration ||
+      !this.isReviewPlanCurrent(plan, settings, state, ref) ||
+      plan.date.getTime() > ref.getTime() || this.lastReviewOccurrence === reminderOccurrenceKey(plan) ||
+      (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, ref))) {
+      return;
+    }
+    this.lastReviewOccurrence = reminderOccurrenceKey(plan);
+    this.onReviewDue?.('day', formatDate(plan.date));
   }
 
   private async fireForegroundReminder(plan: ReminderPlan): Promise<boolean> {

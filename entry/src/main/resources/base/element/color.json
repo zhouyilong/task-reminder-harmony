@@ -227,6 +227,18 @@
     {
       "name": "md_toolbar_bg",
       "value": "#F8FAFC"
+    },
+    {
+      "name": "overlay_scrim",
+      "value": "#660F172A"
+    },
+    {
+      "name": "semantic_warning_border",
+      "value": "#47DC8608"
+    },
+    {
+      "name": "chart_track",
+      "value": "#143461EB"
     }
   ]
 }

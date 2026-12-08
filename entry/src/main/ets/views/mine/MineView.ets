@@ -1,4 +1,5 @@
-import { SyncStatusCode, ThemeMode } from '../../models/kinds';
+import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
+import { SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
 
 @ComponentV2
@@ -145,6 +146,31 @@ export struct MineView {
       : `当前暂无未来待触发提醒（代理窗口上限 ${this.store.maxReminderSlots} 条）`;
   }
 
+  private getPendingTaskCount(): number {
+    return this.store.tasks.filter((task: SyncTaskRow): boolean => task.status !== TaskStatus.COMPLETED).length;
+  }
+
+  private getReviewSummary(): string {
+    const p = this.store.reviewPrefs;
+    if (p.offworkTime.length > 0) {
+      return `${p.workdaysOnly ? '工作日' : '每日'} ${p.offworkTime}`;
+    }
+    if (p.onFirstOpen || p.weekly) {
+      return '打开时自动弹';
+    }
+    return '已关闭';
+  }
+
+  private getReviewSubtitle(): string {
+    const p = this.store.reviewPrefs;
+    if (p.offworkTime.length > 0) {
+      return p.workdaysOnly
+        ? '已按中国法定节假日开启工作日下班今日回顾提醒'
+        : `每天 ${p.offworkTime} 提醒查看今日回顾`;
+    }
+    return '可设置首次打开昨日/上周回顾与工作日下班提醒';
+  }
+
   private getReminderValueColor(): Resource {
     if (!this.store.notificationEnabled) {
       return $r('app.color.semantic_warning_text');
@@ -240,7 +266,7 @@ export struct MineView {
           .border({ width: 1, color: $r('app.color.border_subtle') })
           .shadow({ radius: 6, color: $r('app.color.shadow_card'), offsetX: 0, offsetY: 2 })
 
-          // 更多功能 3x2 宫格
+          // 更多功能 4x2 宫格
           Column({ space: 8 }) {
             Text('更多功能')
               .fontSize(14)
@@ -250,6 +276,26 @@ export struct MineView {
               .padding({ left: 4, bottom: 2 })
 
             Row() {
+              MineGridTile({
+                title: '四象限',
+                subtitle: `${this.getPendingTaskCount()} 项待办`,
+                iconChar: '象',
+                iconBg: $r('app.color.semantic_danger_soft'),
+                iconFg: $r('app.color.semantic_danger_text'),
+                onTap: () => {
+                  this.navPathStack.pushPathByName('QuadrantPage', null);
+                }
+              })
+              MineGridTile({
+                title: '回顾复盘',
+                subtitle: '日/周总结',
+                iconChar: '回',
+                iconBg: $r('app.color.brand_soft'),
+                iconFg: $r('app.color.brand_text'),
+                onTap: () => {
+                  this.store.openManualReview('day');
+                }
+              })
               MineGridTile({
                 title: '全局搜索',
                 subtitle: '聚合查找',
@@ -271,6 +317,10 @@ export struct MineView {
                   this.store.activeTabIndex = 1;
                 }
               })
+            }
+            .width('100%')
+
+            Row() {
               MineGridTile({
                 title: '提醒记录',
                 subtitle: `${this.store.records.length} 条`,
@@ -281,13 +331,9 @@ export struct MineView {
                   this.navPathStack.pushPathByName('RecordsPage', null);
                 }
               })
-            }
-            .width('100%')
-
-            Row() {
               MineGridTile({
                 title: '数据统计',
-                subtitle: '效率概览',
+                subtitle: '效率与专注',
                 iconChar: '统',
                 iconBg: $r('app.color.semantic_violet_soft'),
                 iconFg: $r('app.color.semantic_violet_text'),
@@ -367,6 +413,18 @@ export struct MineView {
             }
 
             MineSettingRow({
+              label: '回顾提醒',
+              subtitle: this.getReviewSubtitle(),
+              value: this.getReviewSummary(),
+              valueColor: this.store.reviewPrefs.offworkTime.length > 0
+                ? $r('app.color.brand_text')
+                : $r('app.color.text_muted'),
+              onTap: () => {
+                this.navPathStack.pushPathByName('ReviewSettingsPage', null);
+              }
+            })
+
+            MineSettingRow({
               label: '系统通知与代理提醒',
               subtitle: this.getReminderSubtitle(),
               value: this.getReminderSummary(),
@@ -405,7 +463,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.1.0',
+              value: 'v1.2.0',
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

@@ -8,6 +8,9 @@ import {
   estimateRecordJsonBytes, estimateRecurringJsonBytes, estimateTaskJsonBytes, splitChangeSetIntoBatches
 } from '../main/ets/services/sync/batch';
 
+import { createDefaultTimeSessionRow, SyncChangeSet } from '../main/ets/models/syncModels';
+import { estimateTimeSessionJsonBytes } from '../main/ets/services/sync/batch';
+
 export default function syncBatchTest(): void {
   describe('SyncBatch', () => {
     it('splitsMixedTablesAtTwoHundredRowsWithoutDroppingRows', 0, () => {
@@ -102,6 +105,35 @@ export default function syncBatchTest(): void {
       expect(isJsonField('[0]' + ' '.repeat(254), MAX_REMINDER_OFFSETS_BYTES, true)).assertFalse();
       expect(isJsonField('{"x":"' + '😀'.repeat(254) + '"}', MAX_REPEAT_OPTIONS_BYTES, false)).assertTrue();
       expect(isJsonField('{"x":"' + '😀'.repeat(255) + '"}', MAX_REPEAT_OPTIONS_BYTES, false)).assertFalse();
+    });
+
+    it('omitsEmptyTimeSessionsFromLegacyPayloads', 0, (): void => {
+      const legacy = JSON.parse('{"tasks":[],"recurringTasks":[],"reminderRecords":[]}') as SyncChangeSet;
+      expect(legacy.timeSessions === undefined).assertTrue();
+      expect(splitChangeSetIntoBatches(legacy).length).assertEqual(0);
+      legacy.tasks.push(createDefaultTaskRow('task'));
+      legacy.timeSessions = [];
+      const batches = splitChangeSetIntoBatches(legacy);
+      expect(batches.length).assertEqual(1);
+      expect(JSON.stringify(batches[0]).includes('timeSessions')).assertFalse();
+    });
+
+    it('reservesRowsAndUtf8BytesForTimeSessions', 0, (): void => {
+      const changes = createEmptyChangeSet();
+      const record = createDefaultRecordRow('r', 'task');
+      const session = createDefaultTimeSessionRow('s');
+      session.taskId = 'task';
+      session.description = '专注😀';
+      expect(estimateTimeSessionJsonBytes(session)).assertEqual(335);
+      changes.reminderRecords.push(record);
+      changes.timeSessions = [session];
+      const size = estimateRecordJsonBytes(record) + estimateTimeSessionJsonBytes(session);
+      expect(splitChangeSetIntoBatches(changes, 2, size).length).assertEqual(1);
+      const split = splitChangeSetIntoBatches(changes, 2, size - 1);
+      expect(split.length).assertEqual(2);
+      expect(split[0].timeSessions === undefined).assertTrue();
+      expect(split[1].timeSessions?.[0]?.id).assertEqual('s');
+      expect(splitChangeSetIntoBatches(changes, 1, size).length).assertEqual(2);
     });
   });
 }

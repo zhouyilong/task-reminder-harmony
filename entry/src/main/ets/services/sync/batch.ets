@@ -1,7 +1,7 @@
 import { utf8Length } from '../../common/jsonFields';
 import { SYNC_BATCH_MAX_BYTES, SYNC_BATCH_MAX_ROWS } from '../../common/constants';
 import {
-  createEmptyChangeSet, SyncChangeSet, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow
+  createEmptyChangeSet, SyncChangeSet, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow
 } from '../../models/syncModels';
 
 export function estimateTaskJsonBytes(row: SyncTaskRow): number {
@@ -17,6 +17,10 @@ export function estimateRecurringJsonBytes(row: SyncRecurringTaskRow): number {
 
 export function estimateRecordJsonBytes(row: SyncReminderRecordRow): number {
   return 320 + utf8Length(row.id) + utf8Length(row.reminderId) + utf8Length(row.description);
+}
+
+export function estimateTimeSessionJsonBytes(row: SyncTimeSessionRow): number {
+  return 320 + utf8Length(row.id) + utf8Length(row.taskId ?? '') + utf8Length(row.description);
 }
 
 class BatchAccumulator {
@@ -63,6 +67,12 @@ export function splitChangeSetIntoBatches(changes: SyncChangeSet, maxRows: numbe
   }
   for (const row of changes.reminderRecords) {
     batches.reserve(estimateRecordJsonBytes(row)).reminderRecords.push(row);
+  }
+  for (const row of changes.timeSessions ?? []) {
+    const batch = batches.reserve(estimateTimeSessionJsonBytes(row));
+    const sessions = batch.timeSessions ?? [];
+    sessions.push(row);
+    batch.timeSessions = sessions;
   }
   return batches.finish();
 }

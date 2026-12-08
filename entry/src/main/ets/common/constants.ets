@@ -31,3 +31,5 @@ export const MAX_REMINDER_OFFSETS_BYTES: number = 256;
 export const MAX_REPEAT_OPTIONS_BYTES: number = 1024;
 export const MAX_REMINDER_POINTS: number = 5;
 export const MAX_REMINDER_OFFSET_MINUTES: number = 43200;
+
+export const SYNC_FEATURE_TIME_SESSIONS: string = 'time.sessions';

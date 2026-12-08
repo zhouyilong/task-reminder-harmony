@@ -1,5 +1,6 @@
 import { Countdown, dueCountdown } from '../common/countdown';
 import { reminderOffsetsFromDb } from '../common/due';
+import { formatFocusDuration } from '../common/focusStats';
 import { ChecklistProgress, extractChecklistProgress, tagsFromDb } from '../common/normalize';
 import { formatRelativeBusinessTime, isOverdue } from '../common/time';
 import { TaskStatus } from '../models/kinds';
@@ -10,6 +11,7 @@ import { getStickyColorTheme } from './StickyColorPalette';
 export struct TaskItemCard {
   @Require @Param task: SyncTaskRow;
   @Param overdueHighlight: boolean = false;
+  @Param focusSeconds: number = 0;
   @Event onToggleComplete: (task: SyncTaskRow) => void = () => {};
   @Event onOpenDetail: (task: SyncTaskRow) => void = () => {};
 
@@ -200,6 +202,17 @@ export struct TaskItemCard {
 
             if (this.getMultiReminderText().length > 0) {
               Text(this.getMultiReminderText())
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .backgroundColor($r('app.color.semantic_violet_soft'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 4 })
+            }
+
+            if (this.focusSeconds >= 60) {
+              Text(`专注 ${formatFocusDuration(this.focusSeconds)}`)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.semantic_violet_text'))

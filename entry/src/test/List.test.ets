@@ -1,3 +1,7 @@
+import focusStatsTest from './FocusStats.test';
+import holidaysTest from './Holidays.test';
+import quadrantTest from './Quadrant.test';
+import reviewTest from './Review.test';
 import countdownTest from './Countdown.test';
 import dueTest from './Due.test';
 import lunarTest from './Lunar.test';
@@ -28,4 +32,8 @@ export default function testsuite(): void {
   dueTest();
   lunarTest();
   reminderPlanTest();
+  holidaysTest();
+  quadrantTest();
+  focusStatsTest();
+  reviewTest();
 }

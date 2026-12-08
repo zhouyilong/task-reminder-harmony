@@ -1,5 +1,5 @@
 import { compareBusinessDateTime } from '../../common/time';
-import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
+import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow } from '../../models/syncModels';
 
 type BusinessTime = string | null | undefined;
 
@@ -106,5 +106,19 @@ export function recordContentEqual(a: SyncReminderRecordRow, b: SyncReminderReco
     a.closeTime === b.closeTime &&
     a.action === b.action &&
     a.updatedAt === b.updatedAt &&
+    a.deletedAt === b.deletedAt;
+}
+
+export function shouldOverwriteTimeSession(existing: SyncTimeSessionRow | null | undefined,
+  incoming: SyncTimeSessionRow): boolean {
+  return existing == null || isIncomingNewer(
+    effectiveCompareTime(existing.updatedAt, existing.deletedAt, existing.startedAt),
+    effectiveCompareTime(incoming.updatedAt, incoming.deletedAt, incoming.startedAt));
+}
+
+export function timeSessionContentEqual(a: SyncTimeSessionRow, b: SyncTimeSessionRow): boolean {
+  return a.id === b.id && a.taskId === b.taskId && a.description === b.description && a.kind === b.kind &&
+    a.startedAt === b.startedAt && a.endedAt === b.endedAt && a.durationSeconds === b.durationSeconds &&
+    a.plannedSeconds === b.plannedSeconds && a.completed === b.completed && a.updatedAt === b.updatedAt &&
     a.deletedAt === b.deletedAt;
 }

@@ -12,6 +12,9 @@ import {
 import { cloneRecurringRow, cloneTaskRow, createDefaultRecurringRow, createDefaultTaskRow,
   SyncRecurringTaskRow, SyncTaskRow } from '../main/ets/models/syncModels';
 
+import { isKnownTimeSessionKind, parseTimeSessionKind, TimeSessionKind } from '../main/ets/models/kinds';
+import { cloneTimeSessionRow, createDefaultTimeSessionRow, SyncTimeSessionRow } from '../main/ets/models/syncModels';
+
 export default function kindsTest(): void {
   describe('Kinds', () => {
     it('recognizesTheCanonicalProtocolValues', 0, () => {
@@ -107,6 +110,21 @@ export default function kindsTest(): void {
       row.repeatOptions = '{"future":{"keep":true}}';
       expect(cloneTaskRow(task).reminderOffsets).assertEqual(task.reminderOffsets);
       expect(cloneRecurringRow(row).repeatOptions).assertEqual(row.repeatOptions);
+    });
+
+    it('keepsUnknownTimeSessionKindsAndAllColumns', 0, (): void => {
+      expect(isKnownTimeSessionKind(TimeSessionKind.POMODORO)).assertTrue();
+      expect(isKnownTimeSessionKind(TimeSessionKind.STOPWATCH)).assertTrue();
+      const row = createDefaultTimeSessionRow('flow', '2026-12-07T09:00:00');
+      row.kind = parseTimeSessionKind('FLOW');
+      row.taskId = 'task';
+      row.plannedSeconds = 120;
+      row.completed = false;
+      const encoded = JSON.stringify(row);
+      const restored = cloneTimeSessionRow(JSON.parse(encoded) as SyncTimeSessionRow);
+      expect(isKnownTimeSessionKind(restored.kind)).assertFalse();
+      expect(restored.kind).assertEqual('FLOW');
+      expect(JSON.stringify(restored)).assertEqual(encoded);
     });
   });
 }

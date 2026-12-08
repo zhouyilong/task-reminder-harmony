@@ -4,6 +4,7 @@ import {
   SYNC_FEATURE_TASK_REMINDER_OFFSETS
 } from '../../common/constants';
 import { Countdown, dueCountdown } from '../../common/countdown';
+import { formatFocusDuration } from '../../common/focusStats';
 import {
   computeReminderPoints,
   computeSingleReminderTime,
@@ -26,7 +27,7 @@ import {
   parseBusinessDateTime
 } from '../../common/time';
 import { TaskUpdatePatch } from '../../data/rdb/TaskDao';
-import { TaskStatus } from '../../models/kinds';
+import { TaskStatus, TimeSessionKind } from '../../models/kinds';
 import { SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
@@ -104,6 +105,33 @@ export struct TaskDetailView {
       this.selectedOffsets = [];
       this.customManualReminder = true;
     }
+  }
+
+  private getTaskFocusSeconds(): number {
+    return this.store.getTaskFocusSeconds(this.taskId);
+  }
+
+  private getTaskFocusCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.store.timeSessions.length; i++) {
+      const s = this.store.timeSessions[i];
+      if (s.taskId === this.taskId && s.deletedAt === null) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private getTaskPomodoroCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.store.timeSessions.length; i++) {
+      const s = this.store.timeSessions[i];
+      if (s.taskId === this.taskId && s.deletedAt === null &&
+        s.kind === TimeSessionKind.POMODORO && s.completed) {
+        count++;
+      }
+    }
+    return count;
   }
 
   private supportsMultiReminder(): boolean {
@@ -395,6 +423,42 @@ export struct TaskDetailView {
             .borderRadius(16)
             .border({ width: 1, color: $r('app.color.border_subtle') })
             .alignItems(HorizontalAlign.Start)
+
+            // 累计专注统计（来自跨端同步的计时记录）
+            if (this.getTaskFocusSeconds() > 0) {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Text('累计专注时长')
+                    .fontSize(12)
+                    .fontColor($r('app.color.text_muted'))
+                  Text(formatFocusDuration(this.getTaskFocusSeconds()))
+                    .fontSize(18)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.semantic_violet_text'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Column({ space: 2 }) {
+                  Text(`共 ${this.getTaskFocusCount()} 段计时`)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_primary'))
+                  if (this.getTaskPomodoroCount() > 0) {
+                    Text(`含 ${this.getTaskPomodoroCount()} 个完整番茄`)
+                      .fontSize(11)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                }
+                .alignItems(HorizontalAlign.End)
+              }
+              .width('100%')
+              .padding(16)
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(16)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .alignItems(VerticalAlign.Center)
+            }
 
             // 截止时间与多次提醒
             Column({ space: 12 }) {

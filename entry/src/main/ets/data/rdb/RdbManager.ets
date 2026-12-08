@@ -23,6 +23,12 @@ const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS reminder_records (
     id TEXT PRIMARY KEY NOT NULL, reminder_id TEXT NOT NULL, description TEXT NOT NULL, type TEXT NOT NULL,
     trigger_time TEXT NOT NULL, close_time TEXT, action TEXT NOT NULL, updated_at TEXT, deleted_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS time_sessions (
+    id TEXT PRIMARY KEY NOT NULL, task_id TEXT, description TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+    started_at TEXT NOT NULL, ended_at TEXT NOT NULL, duration_seconds INTEGER NOT NULL DEFAULT 0,
+    planned_seconds INTEGER, completed INTEGER NOT NULL DEFAULT 1, updated_at TEXT, deleted_at TEXT)`,
+  'CREATE INDEX IF NOT EXISTS idx_time_sessions_task ON time_sessions (task_id)',
+  'CREATE INDEX IF NOT EXISTS idx_time_sessions_started ON time_sessions (started_at)',
   'CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)',
   `CREATE TABLE IF NOT EXISTS sync_pending (
     table_name TEXT NOT NULL, row_id TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (table_name, row_id))`,
@@ -59,18 +65,21 @@ export class RdbManager {
       };
       const store = await relationalStore.getRdbStore(this.context, config);
       try {
-        const needsMigration = store.version < 2;
+        const previousVersion = store.version;
         await this.transact(store, async (transaction: relationalStore.Transaction) => {
           for (const sql of SCHEMA) {
             await transaction.execute(sql);
           }
-          if (needsMigration) {
+          if (previousVersion < 2) {
             await this.ensureTextColumn(transaction, 'tasks', 'reminder_offsets');
             await this.ensureTextColumn(transaction, 'recurring_tasks', 'repeat_options');
           }
+          if (previousVersion > 0 && previousVersion < 3) {
+            await transaction.execute("UPDATE sync_meta SET value = '0' WHERE key = 'server_seq'");
+          }
         });
-        if (needsMigration) {
-          store.version = 2;
+        if (previousVersion < 3) {
+          store.version = 3;
         }
         this.store = store;
       } catch (error) {
