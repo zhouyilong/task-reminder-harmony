@@ -1,6 +1,7 @@
 import { daysUntil } from '../../common/countdown';
 import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
 import { isChinaWorkday } from '../../common/holidays';
+import { buildTargetUri } from '../../common/notificationTarget';
 import { nextOffworkTrigger, ReviewPrefs, ReviewState } from '../../common/review';
 import { computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary } from '../../common/recurrence';
 import { addDays, compareBusinessDateTime, formatDate, formatDateTime, now, parseBusinessDateTime } from '../../common/time';
@@ -41,6 +42,11 @@ export function parseReminderPlanTarget(key: string): ReminderPlanTarget | null 
     return { id: key.slice(10, advance ? -8 : key.length), recurring: true, advance: advance, offset: null };
   }
   return null;
+}
+
+export function reminderPlanTargetUri(key: string): string | undefined {
+  const target = parseReminderPlanTarget(key);
+  return target === null ? undefined : buildTargetUri({ kind: target.recurring ? 'recurring' : 'task', id: target.id });
 }
 
 function pushPlan(plans: ReminderPlan[], key: string, triggerAt: string | null, title: string, content: string): void {

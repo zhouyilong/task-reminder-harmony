@@ -21,6 +21,7 @@ export interface AppPrefsSnapshot {
   chatNotificationEnabled: boolean;
   chatSoundEnabled: boolean;
   chatEnabled: boolean;
+  chatFeatures: string[];
   syncFeatures: string[];
   showCalendarLunar: boolean;
   reviewPrefs: ReviewPrefs;
@@ -53,6 +54,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   chatNotificationEnabled: true,
   chatSoundEnabled: true,
   chatEnabled: false,
+  chatFeatures: [],
   syncFeatures: [],
   showCalendarLunar: true,
   reviewPrefs: DEFAULT_REVIEW_PREFS
@@ -105,6 +107,7 @@ export class AppPrefs {
       if (settings.serverUrl !== normalized) {
         settings.serverUrl = normalized;
         settings.chatEnabled = false;
+        settings.chatFeatures = [];
         settings.syncFeatures = [];
         settings.activeUserId = '';
         settings.activeUsername = '';
@@ -182,11 +185,13 @@ export class AppPrefs {
     });
   }
 
-  setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[]): Promise<void> {
+  setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
+    chatFeatures: string[]): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
     return this.change((settings: AppPrefsSnapshot) => {
       if (settings.serverUrl === serverUrl) {
         settings.chatEnabled = chatEnabled;
+        settings.chatFeatures = normalizeSyncFeatures(chatFeatures);
         settings.syncFeatures = normalized;
       }
     });
@@ -212,6 +217,7 @@ export class AppPrefs {
       chatNotificationEnabled: data.chatNotificationEnabled !== false,
       chatSoundEnabled: data.chatSoundEnabled !== false,
       chatEnabled: data.chatEnabled === true,
+      chatFeatures: normalizeSyncFeatures(data.chatFeatures),
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
       showCalendarLunar: data.showCalendarLunar !== false,
       reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)

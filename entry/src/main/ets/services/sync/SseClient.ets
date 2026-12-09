@@ -7,6 +7,7 @@ import { SseFrame, SseLineParser } from './sseParser';
 
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30000;
+const HEARTBEAT_TIMEOUT_MS = 60000;
 
 interface StreamHeaders {
   'Accept': string;
@@ -17,7 +18,7 @@ interface StreamHeaders {
 export interface SseListeners {
   onSyncEvent?: (event: SyncEventPayload) => void;
   onChatEvent?: (data: string) => void;
-  onStateChange?: (connected: boolean) => void;
+  onStateChange?: (connected: boolean, reason?: string) => void;
   onResync?: () => void;
 }
 
@@ -28,6 +29,7 @@ export class SseClient {
   private connected = false;
   private attempts = 0;
   private retryTimer: number = -1;
+  private heartbeatTimer: number = -1;
   private listeners: SseListeners = {};
 
   private readonly api: ApiClient;
@@ -55,6 +57,7 @@ export class SseClient {
     }
     const request = this.request;
     this.request = null;
+    this.clearHeartbeat();
     request?.destroy();
     this.setConnected(false);
   }
@@ -73,10 +76,11 @@ export class SseClient {
       if (!this.isCurrent(generation)) {
         return;
       }
-      const parser = new SseLineParser();
       const stream = http.createHttp();
       request = stream;
       this.request = stream;
+      const parser = new SseLineParser(() => this.armHeartbeat(generation, stream));
+      this.armHeartbeat(generation, stream);
       stream.on('dataReceive', (chunk: ArrayBuffer) => {
         if (this.isCurrent(generation) && this.request === stream) {
           for (const frame of parser.pushChunk(chunk)) {
@@ -111,7 +115,7 @@ export class SseClient {
         this.release(request);
       }
       if (this.isCurrent(generation)) {
-        this.setConnected(false);
+        this.setConnected(false, '实时连接已断开');
         this.reconnect(generation);
       }
     }
@@ -160,17 +164,37 @@ export class SseClient {
   private release(request: http.HttpRequest): void {
     if (this.request === request) {
       this.request = null;
+      this.clearHeartbeat();
       request.destroy();
     }
   }
 
-  private setConnected(connected: boolean): void {
-    if (this.connected !== connected) {
+  private armHeartbeat(generation: number, stream: http.HttpRequest): void {
+    this.clearHeartbeat();
+    this.heartbeatTimer = setTimeout((): void => {
+      if (this.isCurrent(generation) && this.request === stream) {
+        const nextGeneration = ++this.generation;
+        this.release(stream);
+        this.setConnected(false, '实时连接心跳超时');
+        this.reconnect(nextGeneration);
+      }
+    }, HEARTBEAT_TIMEOUT_MS);
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer >= 0) {
+      clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = -1;
+    }
+  }
+
+  private setConnected(connected: boolean, reason?: string): void {
+    if (this.connected !== connected || reason !== undefined) {
       this.connected = connected;
       if (connected) {
         this.attempts = 0;
       }
-      this.listeners.onStateChange?.(connected);
+      this.listeners.onStateChange?.(connected, reason);
     }
   }
 

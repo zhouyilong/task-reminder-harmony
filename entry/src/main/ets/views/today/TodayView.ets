@@ -16,7 +16,7 @@ import {
 } from '../../common/time';
 import { SyncStatusBadge } from '../../components/SyncStatusBadge';
 import { TaskItemCard } from '../../components/TaskItemCard';
-import { TaskStatus } from '../../models/kinds';
+import { SyncStatusCode, TaskStatus } from '../../models/kinds';
 import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
@@ -336,7 +336,13 @@ export struct TodayView {
         SyncStatusBadge({
           status: this.store.syncStatus,
           sseConnected: this.store.sseConnected,
+          offlineReason: this.store.syncOfflineReason,
+          retryInSeconds: this.store.syncRetryInSeconds,
           onTapSync: () => {
+            if (this.store.syncStatus === SyncStatusCode.OFFLINE) {
+              this.store.reconnectNow();
+              return;
+            }
             this.store.syncNow().catch(() => {});
           }
         })
@@ -524,7 +530,9 @@ export struct TodayView {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 96 })
       }
+      .width('100%')
       .layoutWeight(1)
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')

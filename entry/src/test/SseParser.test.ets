@@ -40,5 +40,17 @@ export default function sseParserTest(): void {
       expect(frames[0].event).assertEqual('message');
       expect(frames[0].data).assertEqual('');
     });
+
+    it('reportsActivityForPingAndPartialUtf8WithoutADataFrame', 0, () => {
+      let activityCount = 0;
+      const parser = new SseLineParser((): void => {
+        activityCount++;
+      });
+      expect(parser.pushChunk(new Uint8Array([58, 32, 112, 105, 110, 103, 10, 10])).length).assertEqual(0);
+      expect(parser.pushChunk(new Uint8Array([0xe4])).length).assertEqual(0);
+      expect(parser.pushChunk(new Uint8Array(0)).length).assertEqual(0);
+      expect(parser.pushText('').length).assertEqual(0);
+      expect(activityCount).assertEqual(2);
+    });
   });
 }

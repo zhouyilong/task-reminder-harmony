@@ -1,18 +1,21 @@
 import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
-import { normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
+import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
 import {
   ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload, ChatMember, ChatMessage,
-  ChatMessagePage, ChatReplyPreview, CreateGroupChatRequest, MarkChatReadRequest, MarkChatReadResponse,
-  OpenDirectChatRequest, SendChatMessageRequest, UpdateChatConversationRequest
+  ChatMessagePage, ChatReplyPreview, ChatSearchPage, ClearChatResponse, CreateGroupChatRequest,
+  HideChatMessagesRequest, HideChatMessagesResponse, MarkChatReadRequest, MarkChatReadResponse, OpenDirectChatRequest,
+  SendChatMessageRequest, UpdateChatConversationRequest
 } from '../../models/chatModels';
 import { ApiClient, ApiError } from '../http/ApiClient';
 
 const CONVERSATIONS = '/chat/conversations';
+const DEFAULT_SEARCH_LIMIT = 20;
 
 export interface ChatMessageQuery {
   beforeId?: number;
   afterId?: number;
+  aroundId?: number;
   limit?: number;
 }
 
@@ -85,10 +88,47 @@ export class ChatService {
     const version = this.conversationVersion;
     const page = await this.fetchMessages(conversationId, query);
     if (version === this.conversationVersion && conversationId === this.activeConversation &&
-      query.beforeId === undefined && query.afterId === undefined) {
+      query.beforeId === undefined && query.afterId === undefined && query.aroundId === undefined) {
       const newest = page.messages[page.messages.length - 1]?.id ?? 0;
       this.lastMessageId = Math.max(this.lastMessageId ?? 0, newest);
     }
+    return page;
+  }
+
+  async hideMessages(conversationId: string, messageIds: number[]): Promise<HideChatMessagesResponse> {
+    const ids = Array.from(new Set<number>(messageIds.filter((id: number): boolean => this.validId(id))));
+    if (ids.length === 0 || ids.length > 100) {
+      throw new ApiError(0, 'invalid_message_ids', '请选择 1 至 100 条要隐藏的消息');
+    }
+    const payload: HideChatMessagesRequest = { messageIds: ids };
+    const result = await this.api.postJson<HideChatMessagesResponse>(this.path(conversationId) + '/messages/hide',
+      payload);
+    if (!result || result.conversationId !== conversationId || !this.validIds(result.messageIds) ||
+      result.messageIds.some((id: number): boolean => !ids.includes(id))) {
+      throw this.invalidResponse();
+    }
+    return result;
+  }
+
+  async clearConversation(conversationId: string): Promise<ClearChatResponse> {
+    const result = await this.api.postJson<ClearChatResponse>(this.path(conversationId) + '/clear');
+    if (!result || result.conversationId !== conversationId || !this.validId(result.clearedBeforeId, true)) {
+      throw this.invalidResponse();
+    }
+    return result;
+  }
+
+  async searchMessages(conversationId: string, keyword: string, beforeId?: number,
+    limit: number = DEFAULT_SEARCH_LIMIT): Promise<ChatSearchPage> {
+    const query = normalizeChatSearch(keyword);
+    if (query === null) {
+      throw new ApiError(0, 'invalid_search', '搜索内容须包含 1 至 5 个关键词，合计最多 100 字');
+    }
+    const pageSize = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : DEFAULT_SEARCH_LIMIT;
+    const before = beforeId === undefined ? '' : '&beforeId=' + beforeId.toString();
+    const page = await this.api.getJson<ChatSearchPage>(this.path(conversationId) + '/messages/search?q=' +
+      encodeURIComponent(query) + before + '&limit=' + pageSize.toString());
+    this.validatePage(page, conversationId);
     return page;
   }
 
@@ -226,6 +266,12 @@ export class ChatService {
           return typeof event.conversationId === 'string' && typeof event.messageId === 'number' &&
             this.validId(event.messageId) && typeof event.recalledBy === 'string' &&
             typeof event.recalledAt === 'string' && parseUtcIso(event.recalledAt) !== null ? event : null;
+        case 'messages_hidden':
+          return typeof event.conversationId === 'string' && event.messageIds !== undefined &&
+            this.validIds(event.messageIds) ? event : null;
+        case 'conversation_cleared':
+          return typeof event.conversationId === 'string' && event.clearedBeforeId !== undefined &&
+            this.validId(event.clearedBeforeId, true) ? event : null;
         case 'conversation_updated':
           return typeof event.conversationId === 'string' && typeof event.change === 'string' ? event : null;
         case 'conversation_read':
@@ -248,7 +294,9 @@ export class ChatService {
 
   private async fetchMessages(conversationId: string, query: ChatMessageQuery): Promise<ChatMessagePage> {
     const parameters: string[] = [];
-    if (query.afterId !== undefined) {
+    if (query.aroundId !== undefined) {
+      parameters.push('aroundId=' + query.aroundId.toString());
+    } else if (query.afterId !== undefined) {
       parameters.push('afterId=' + query.afterId.toString());
     } else if (query.beforeId !== undefined) {
       parameters.push('beforeId=' + query.beforeId.toString());
@@ -258,13 +306,20 @@ export class ChatService {
     }
     const suffix = parameters.length === 0 ? '' : '?' + parameters.join('&');
     const page = await this.api.getJson<ChatMessagePage>(this.path(conversationId) + '/messages' + suffix);
+    this.validatePage(page, conversationId);
+    if (page.hasNewer !== undefined && typeof page.hasNewer !== 'boolean') {
+      throw this.invalidResponse();
+    }
+    return { messages: page.messages, hasMore: page.hasMore, hasNewer: page.hasNewer === true };
+  }
+
+  private validatePage(page: ChatSearchPage, conversationId: string): void {
     if (!page || !Array.isArray(page.messages) || typeof page.hasMore !== 'boolean') {
       throw this.invalidResponse();
     }
     for (const message of page.messages) {
       this.validateMessage(message, conversationId);
     }
-    return page;
   }
 
   private validateConversation(conversation: ChatConversationSummary): ChatConversationSummary {
@@ -319,6 +374,11 @@ export class ChatService {
 
   private validId(value: number, allowZero: boolean = false): boolean {
     return Number.isSafeInteger(value) && value >= (allowZero ? 0 : 1);
+  }
+
+  private validIds(ids: number[]): boolean {
+    return Array.isArray(ids) && ids.length > 0 &&
+      ids.every((id: number): boolean => this.validId(id));
   }
 
   private nullableText(value: string | null): boolean {

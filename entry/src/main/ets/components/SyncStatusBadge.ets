@@ -4,6 +4,8 @@ import { SyncStatusCode, SyncStatusCodeValue } from '../models/kinds';
 export struct SyncStatusBadge {
   @Param status: SyncStatusCodeValue = SyncStatusCode.OFFLINE;
   @Param sseConnected: boolean = false;
+  @Param offlineReason: string = '';
+  @Param retryInSeconds: number = 0;
   @Event onTapSync: () => void = () => {};
 
   private getStatusLabel(): string {
@@ -19,7 +21,10 @@ export struct SyncStatusBadge {
     if (this.status === SyncStatusCode.LOCAL) {
       return '本地模式';
     }
-    return '云端 · 已离线';
+    if (this.retryInSeconds > 0) {
+      return `已离线 · ${this.retryInSeconds}s 后重连`;
+    }
+    return '云端 · 已离线（点击重连）';
   }
 
   private getDotColor(): Resource {

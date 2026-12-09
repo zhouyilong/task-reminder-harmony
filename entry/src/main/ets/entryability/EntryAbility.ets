@@ -1,5 +1,6 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { NOTIFY_TARGET_KEY } from '../common/constants';
 import { Logger } from '../common/logger';
 import { AppRuntime } from '../services/AppRuntime';
 import { AppStore } from '../stores/AppStore';
@@ -9,6 +10,26 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     Logger.info('EntryAbility', `onCreate ability=${want.abilityName ?? ''} launchReason=${launchParam.launchReason}`);
+    this.captureTarget(want);
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    Logger.info('EntryAbility', `onNewWant launchReason=${launchParam.launchReason}`);
+    this.captureTarget(want);
+  }
+
+  // 本地通知经 parameters 携带目标，代理提醒经 uri 携带目标
+  private captureTarget(want: Want): void {
+    let uri = '';
+    const raw = want.parameters?.[NOTIFY_TARGET_KEY];
+    if (typeof raw === 'string') {
+      uri = raw;
+    } else if (want.uri !== undefined && want.uri.startsWith('taskreminder://')) {
+      uri = want.uri;
+    }
+    if (uri.length > 0) {
+      AppStore.obtain().setPendingTarget(uri);
+    }
   }
 
   onDestroy(): void {

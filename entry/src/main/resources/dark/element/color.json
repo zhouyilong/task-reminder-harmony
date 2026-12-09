@@ -239,6 +239,10 @@
     {
       "name": "chart_track",
       "value": "#265282FF"
+    },
+    {
+      "name": "chat_reply_on_brand_bg",
+      "value": "#29FFFFFF"
     }
   ]
 }

@@ -13,9 +13,11 @@ import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { AgentReminderRecord, SyncMetaDao } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
 import { SyncTaskRow } from '../../models/syncModels';
+import { createNotificationWantAgent } from './NotificationWantAgent';
 import {
   findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, OFFWORK_REVIEW_KEY, offworkReviewPlan, parseReminderPlanTarget,
   pendingTaskReminderCursor, recurringReminderPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
+  reminderPlanTargetUri,
   taskReminderPlans
 } from './ReminderPlanUtils';
 
@@ -264,32 +266,26 @@ export class ReminderScheduler {
   }
 
   private async fireDueReminders(): Promise<ReminderQuotaStatus> {
-    let refillWindow = false;
-    let reviewDue = false;
+    const generation = this.cancelGeneration;
+    let consumed = false;
     for (const plan of this.foregroundPlans.values()) {
       if (!this.foreground || plan.date.getTime() > now().getTime()) {
         break;
       }
       this.foregroundPlans.delete(plan.key);
+      consumed = true;
       try {
         if (plan.key === OFFWORK_REVIEW_KEY) {
-          reviewDue = true;
           await this.fireOffworkReview(plan);
         } else if (this.notificationEnabled) {
-          refillWindow = await this.fireForegroundReminder(plan) || refillWindow;
+          await this.fireForegroundReminder(plan);
         }
       } catch (error) {
         this.reportNotificationError(error as BusinessError, '处理前台提醒失败');
       }
     }
-    if (refillWindow && this.foreground && this.notificationEnabled && this.agentAvailable) {
-      try {
-        await this.applyPlans(this.getAgentWindow(this.foregroundPlans));
-      } catch (error) {
-        this.reportError(error as BusinessError);
-      }
-    }
-    if (reviewDue && this.foreground) {
+    if (consumed && generation === this.cancelGeneration) {
+      // Rebuild from storage so the next occurrence of a recurring reminder can enter the window.
       this.reconcile().catch(() => {});
     }
     this.scheduleForegroundTimer();
@@ -318,11 +314,11 @@ export class ReminderScheduler {
     this.onReviewDue?.('day', formatDate(plan.date));
   }
 
-  private async fireForegroundReminder(plan: ReminderPlan): Promise<boolean> {
+  private async fireForegroundReminder(plan: ReminderPlan): Promise<void> {
     const generation = this.cancelGeneration;
     const description = await this.getCurrentDescription(plan);
     if (description === null || !this.foreground) {
-      return false;
+      return;
     }
     let record: AgentReminderRecord | undefined;
     try {
@@ -337,16 +333,14 @@ export class ReminderScheduler {
     if (!this.foreground || !this.notificationEnabled || generation !== this.cancelGeneration ||
       !isForegroundReminderDue(plan, current.getTime(), this.fired) ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, current))) {
-      return false;
+      return;
     }
     this.fired.add(reminderOccurrenceKey(plan));
     plan.content = this.formatContent(description, plan.title);
-    let clearedAgent = false;
     try {
       if (record !== undefined) {
         await this.cancel(record.systemReminderId);
         this.scheduledCount = Math.max(0, this.scheduledCount - 1);
-        clearedAgent = true;
         await this.meta.removeAgentReminder(plan.key);
       }
     } catch (error) {
@@ -373,7 +367,6 @@ export class ReminderScheduler {
         }
       }
     }
-    return clearedAgent;
   }
 
   private async getCurrentDescription(plan: ReminderPlan): Promise<string | null> {
@@ -393,9 +386,17 @@ export class ReminderScheduler {
     return description.trim().slice(0, 256) || title;
   }
 
-  private publishForeground(plan: ReminderPlan): Promise<void> {
+  private async publishForeground(plan: ReminderPlan): Promise<void> {
+    const generation = this.cancelGeneration;
+    const id = this.notificationIds.forKey(plan.key);
+    const targetUri = reminderPlanTargetUri(plan.key);
+    const agent = targetUri === undefined ? undefined : await createNotificationWantAgent(this.context, targetUri, id);
+    if (generation !== this.cancelGeneration) {
+      return;
+    }
     const request: notificationManager.NotificationRequest = {
-      id: this.notificationIds.forKey(plan.key),
+      id: id,
+      wantAgent: agent,
       appMessageId: reminderOccurrenceKey(plan),
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
@@ -429,7 +430,8 @@ export class ReminderScheduler {
       if (current !== undefined && plan !== undefined && record.triggerAt === plan.triggerAt &&
         current.reminderReq.content === plan.content && current.reminderReq.title === plan.title &&
         current.reminderReq.notificationId === this.notificationIds.forKey(plan.key) &&
-        current.reminderReq.slotType === notificationManager.SlotType.SOCIAL_COMMUNICATION) {
+        current.reminderReq.slotType === notificationManager.SlotType.SOCIAL_COMMUNICATION &&
+        (current.reminderReq.wantAgent?.uri || undefined) === reminderPlanTargetUri(plan.key)) {
         plans.delete(record.itemKey);
         owned.delete(record.systemReminderId);
         continue;
@@ -467,7 +469,11 @@ export class ReminderScheduler {
       groupId: REMINDER_GROUP,
       notificationId: this.notificationIds.forKey(plan.key),
       slotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
-      wantAgent: { pkgName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name },
+      wantAgent: {
+        pkgName: this.context.abilityInfo.bundleName,
+        abilityName: this.context.abilityInfo.name,
+        uri: reminderPlanTargetUri(plan.key)
+      },
       ringDuration: 5,
       notificationRequestProxy: { appMessageId: reminderOccurrenceKey(plan) }
     };

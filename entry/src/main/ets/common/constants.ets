@@ -24,6 +24,9 @@ export const STICKY_DEFAULT_Y: number = 76;
 export const STICKY_DEFAULT_WIDTH: number = 420;
 export const STICKY_DEFAULT_HEIGHT: number = 300;
 export const MAX_AGENT_REMINDER_SLOTS: number = 25;
+export const CHAT_FEATURE_HIDE: string = 'chat.hide';
+export const CHAT_FEATURE_SEARCH: string = 'chat.search';
+export const NOTIFY_TARGET_KEY: string = 'targetUri';
 
 export const SYNC_FEATURE_TASK_REMINDER_OFFSETS: string = 'task.reminderOffsets';
 export const SYNC_FEATURE_RECURRING_REPEAT_OPTIONS: string = 'recurring.repeatOptions';

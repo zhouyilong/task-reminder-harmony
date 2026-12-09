@@ -43,14 +43,17 @@ export class AuthService {
     if (!result || typeof result.status !== 'string' || typeof result.version !== 'string' ||
       typeof result.schemaVersion !== 'string' ||
       (result.chatEnabled !== undefined && typeof result.chatEnabled !== 'boolean') ||
+      (result.chatFeatures !== undefined && (!Array.isArray(result.chatFeatures) ||
+        !result.chatFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.syncFeatures !== undefined && (!Array.isArray(result.syncFeatures) ||
         !result.syncFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
     }
     result.chatEnabled = result.chatEnabled === true;
+    result.chatFeatures = normalizeSyncFeatures(result.chatFeatures);
     result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
-      await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures);
+      await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures, result.chatFeatures);
     }
     return result;
   }

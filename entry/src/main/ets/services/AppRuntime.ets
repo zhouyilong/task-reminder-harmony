@@ -6,6 +6,7 @@ import { notificationManager } from '@kit.NotificationKit';
 import { SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
 import { Logger } from '../common/logger';
 import { normalizeServerUrl } from '../common/normalize';
+import { buildTargetUri } from '../common/notificationTarget';
 import { isQuietTime } from '../common/recurrence';
 import { advanceReviewState, parseReviewState, REVIEW_STATE_KEY, ReviewPrefs, ReviewScope, ReviewState } from '../common/review';
 import { AppPrefs } from '../data/prefs/AppPrefs';
@@ -22,17 +23,23 @@ import { HealthResponse, SyncEventPayload, SyncTaskRow, SyncTimeSessionRow, User
 import { AuthService } from './auth/AuthService';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
+import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
 import { MIN_REMINDER_NOTIFICATION_ID } from './reminder/ReminderPlanUtils';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
 import { SyncEngine, SyncHooks, SyncResult } from './sync/SyncEngine';
 
+const SYNC_RETRY_MIN_SECONDS = 5;
+const SYNC_RETRY_MAX_SECONDS = 60;
+
 export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
   onDataChanged?: () => void;
-  onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[]) => void;
+  onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[]) => void;
+  onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
   onSseStateChange?: (connected: boolean) => void;
   onChatEvent?: (event: ChatEventPayload) => void;
+  onChatReconnect?: () => void;
   onAuthRequired?: () => void;
   onReminderQuotaChange?: (status: ReminderQuotaStatus) => void;
   onReminderFired?: (title: string, content: string) => void;
@@ -52,11 +59,14 @@ class AccountRuntime {
   seq = 0;
   targetSeq = 0;
   syncFlight: Promise<SyncResult> | null = null;
+  syncAgain = false;
   chatFlight: Promise<void> | null = null;
   chatCatchUpAgain = false;
+  chatRetryTimer = -1;
   reminderTimer = -1;
   recoveryTimer = -1;
-  recoveryDelay = 1000;
+  recoveryDelay = SYNC_RETRY_MIN_SECONDS;
+  retryDeadline = 0;
 
   constructor(context: common.UIAbilityContext, prefs: AppPrefs, api: ApiClient, deviceId: string,
     userId: string, hooks: SyncHooks, onLocalChange: () => void, onQuotaChange: (status: ReminderQuotaStatus) => void,
@@ -91,6 +101,8 @@ export class AppRuntime {
   private ready = false;
   private foreground = true;
   private syncStatus = SyncStatusCode.LOCAL;
+  private syncOfflineReason = '';
+  private sseOfflineReason = '';
 
   private constructor() {}
 
@@ -128,9 +140,8 @@ export class AppRuntime {
     const account = this.account;
     if (account !== null) {
       account.reminders.setForeground(true);
-      account.recoveryDelay = 1000;
       this.notify(() => this.callbacks.onForeground?.());
-      this.recover(account);
+      this.reconnectNow();
       this.checkHealth().catch(() => {});
     }
   }
@@ -144,6 +155,7 @@ export class AppRuntime {
       account.reminders.setForeground(false);
       account.sync.cancelScheduledPush();
       this.cancelRecovery(account);
+      this.cancelChatRetry(account);
       account.reminders.reconcile().catch(() => {});
     }
     this.unobserveNetwork();
@@ -154,7 +166,8 @@ export class AppRuntime {
     const result = await this.auth.checkHealth(serverUrl);
     const settings = this.prefs.getSnapshot();
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
-      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures));
+      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
+        settings.chatFeatures));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -179,9 +192,11 @@ export class AppRuntime {
       await this.auth.logout();
       this.setSyncStatus(SyncStatusCode.LOCAL);
       await this.prefs.setServerUrl(normalized);
-      await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? []);
+      await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
+        health.chatFeatures ?? []);
       const settings = this.prefs.getSnapshot();
-      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures));
+      this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
+        settings.chatFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -214,11 +229,25 @@ export class AppRuntime {
   }
 
   async syncNow(): Promise<SyncResult> {
-    return this.requestSync(this.requireAccount());
+    const account = this.requireAccount();
+    this.cancelRecovery(account);
+    return this.requestSync(account);
+  }
+
+  reconnectNow(): void {
+    const account = this.account;
+    if (account === null || !this.foreground || this.syncStatus === SyncStatusCode.AUTH_REQUIRED) {
+      return;
+    }
+    if (!this.sse.isConnected()) {
+      this.sse.disconnect();
+    }
+    account.recoveryDelay = SYNC_RETRY_MIN_SECONDS;
+    this.recover(account);
   }
 
   schedulePush(): void {
-    if (this.foreground) {
+    if (this.foreground && this.account?.retryDeadline === 0) {
       this.account?.sync.schedulePush();
     }
   }
@@ -232,6 +261,7 @@ export class AppRuntime {
     const seq = this.account?.seq ?? 0;
     this.notify(() => callbacks.onSyncStatusChange?.(this.syncStatus, seq));
     this.notify(() => callbacks.onSseStateChange?.(this.sse.isConnected()));
+    this.publishRecoveryStatus();
     const status = this.account?.reminders.getStatus();
     if (status !== undefined) {
       this.notify(() => callbacks.onReminderQuotaChange?.(status));
@@ -335,8 +365,10 @@ export class AppRuntime {
       onFinish: (result: SyncResult) => this.finishSync(account, result),
       onError: (error: Error) => {
         if (this.account === account && this.syncStatus !== SyncStatusCode.AUTH_REQUIRED) {
+          this.syncOfflineReason = error.message || '云端同步失败';
           this.setSyncStatus(SyncStatusCode.OFFLINE, error);
-          this.retryRecovery(account, error);
+          this.scheduleRecovery(account);
+          this.publishRecoveryStatus();
         }
       }
     };
@@ -374,6 +406,8 @@ export class AppRuntime {
   private async closeAccount(): Promise<void> {
     const account = this.account;
     this.account = null;
+    this.syncOfflineReason = '';
+    this.sseOfflineReason = '';
     this.sse.disconnect();
     this.chat.setActiveConversation(null);
     if (account === null) {
@@ -382,6 +416,7 @@ export class AppRuntime {
     account.reminders.setForeground(false);
     account.sync.stop();
     this.cancelRecovery(account);
+    this.cancelChatRetry(account);
     if (account.reminderTimer >= 0) {
       clearTimeout(account.reminderTimer);
       account.reminderTimer = -1;
@@ -394,7 +429,7 @@ export class AppRuntime {
   }
 
   private recover(account: AccountRuntime): void {
-    if (this.account !== account || !this.foreground) {
+    if (this.account !== account || !this.foreground || this.syncStatus === SyncStatusCode.AUTH_REQUIRED) {
       return;
     }
     this.cancelRecovery(account);
@@ -407,26 +442,45 @@ export class AppRuntime {
   private connectEvents(account: AccountRuntime): void {
     const settings = this.prefs.getSnapshot();
     const listeners: SseListeners = {
-      onStateChange: (connected: boolean) => {
+      onStateChange: (connected: boolean, reason?: string) => {
         this.notify(() => this.callbacks.onSseStateChange?.(connected));
-        if (connected && this.account === account) {
-          this.requestSync(account).catch(() => {});
+        if (this.account !== account) {
+          return;
+        }
+        if (connected || reason !== undefined) {
+          this.sseOfflineReason = connected ? '' : reason ?? '';
+          this.publishRecoveryStatus();
+        }
+        if (connected) {
+          if (account.retryDeadline === 0) {
+            this.requestSync(account).catch(() => {});
+          }
           this.catchUpChat(account);
-        } else if (!connected) {
+          this.notify(() => this.callbacks.onChatReconnect?.());
+        } else {
           this.chat.markStreamGap();
         }
       },
       onSyncEvent: (event: SyncEventPayload) => {
         if (this.account === account && event.deviceId !== settings.deviceId && event.serverSeq > account.seq) {
           account.targetSeq = Math.max(account.targetSeq, event.serverSeq);
-          this.requestSync(account).catch(() => {});
+          if (account.retryDeadline === 0) {
+            this.requestSync(account).catch(() => {});
+          }
         }
       },
       onResync: () => {
         if (this.account === account) {
-          account.sync.syncNow().catch(() => {});
+          if (account.retryDeadline === 0) {
+            if (account.syncFlight === null) {
+              this.requestSync(account).catch(() => {});
+            } else {
+              account.syncAgain = true;
+            }
+          }
           this.chat.markStreamGap();
           this.catchUpChat(account);
+          this.notify(() => this.callbacks.onChatReconnect?.());
         }
       },
       onChatEvent: (data: string) => {
@@ -446,11 +500,12 @@ export class AppRuntime {
     if (account.syncFlight !== null) {
       return account.syncFlight;
     }
+    account.syncAgain = false;
     const flight = account.sync.syncNow();
     account.syncFlight = flight;
     flight.then((result: SyncResult) => {
       account.syncFlight = null;
-      if (this.account === account && this.foreground && account.targetSeq > result.serverSeq) {
+      if (this.account === account && this.foreground && (account.syncAgain || account.targetSeq > result.serverSeq)) {
         this.requestSync(account).catch(() => {});
       }
     }, () => {
@@ -462,7 +517,11 @@ export class AppRuntime {
   private finishSync(account: AccountRuntime, result: SyncResult): void {
     if (this.account === account) {
       account.seq = result.serverSeq;
+      account.recoveryDelay = SYNC_RETRY_MIN_SECONDS;
+      this.syncOfflineReason = '';
+      this.cancelRecovery(account);
       this.setSyncStatus(SyncStatusCode.CONNECTED);
+      this.queueReminders(account);
     }
   }
 
@@ -474,6 +533,7 @@ export class AppRuntime {
       account.chatCatchUpAgain = true;
       return;
     }
+    this.cancelChatRetry(account);
     const flight = this.chat.catchUpActiveConversation((message: ChatMessage): boolean => {
       if (this.account !== account || !this.foreground) {
         return false;
@@ -493,21 +553,37 @@ export class AppRuntime {
     };
     flight.then(finish, (error: Error) => {
       finish();
-      this.retryRecovery(account, error);
+      if (this.account === account && this.foreground && account.chatRetryTimer < 0 && error instanceof ApiError &&
+        (error.code === 'network_error' || error.statusCode >= 500 || error.statusCode === 429)) {
+        account.chatRetryTimer = setTimeout(() => {
+          account.chatRetryTimer = -1;
+          this.catchUpChat(account);
+        }, SYNC_RETRY_MIN_SECONDS * 1000);
+      }
     });
   }
 
-  private retryRecovery(account: AccountRuntime, error: Error): void {
-    if (this.account !== account || !this.foreground || account.recoveryTimer >= 0 ||
-      !(error instanceof ApiError) || (error.code !== 'network_error' && error.statusCode < 500 &&
-      error.statusCode !== 429)) {
+  private scheduleRecovery(account: AccountRuntime): void {
+    if (this.account !== account || !this.foreground || account.retryDeadline > 0) {
       return;
     }
+    account.sync.cancelScheduledPush();
+    account.retryDeadline = Date.now() + account.recoveryDelay * 1000;
+    account.recoveryDelay = Math.min(SYNC_RETRY_MAX_SECONDS, account.recoveryDelay * 2);
+    this.tickRecovery(account);
+  }
+
+  private tickRecovery(account: AccountRuntime): void {
+    const remaining = account.retryDeadline - Date.now();
+    if (remaining <= 0) {
+      this.recover(account);
+      return;
+    }
+    this.publishRecoveryStatus();
     account.recoveryTimer = setTimeout(() => {
       account.recoveryTimer = -1;
-      this.recover(account);
-    }, account.recoveryDelay);
-    account.recoveryDelay = Math.min(30000, account.recoveryDelay * 2);
+      this.tickRecovery(account);
+    }, Math.min(1000, remaining));
   }
 
   private cancelRecovery(account: AccountRuntime): void {
@@ -515,6 +591,21 @@ export class AppRuntime {
       clearTimeout(account.recoveryTimer);
       account.recoveryTimer = -1;
     }
+    account.retryDeadline = 0;
+    this.publishRecoveryStatus();
+  }
+
+  private cancelChatRetry(account: AccountRuntime): void {
+    if (account.chatRetryTimer >= 0) {
+      clearTimeout(account.chatRetryTimer);
+      account.chatRetryTimer = -1;
+    }
+  }
+
+  private publishRecoveryStatus(): void {
+    const deadline = this.account?.retryDeadline ?? 0;
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    this.notify(() => this.callbacks.onRecoveryStatusChange?.(this.syncOfflineReason || this.sseOfflineReason, seconds));
   }
 
   private async publishChatNotification(account: AccountRuntime, event: ChatEventPayload): Promise<void> {
@@ -529,12 +620,23 @@ export class AppRuntime {
     if (!await notificationManager.isNotificationEnabled() || this.account !== account || !this.foreground) {
       return;
     }
+    const context = this.context;
+    if (context === null) {
+      return;
+    }
+    const id = message.id % MIN_REMINDER_NOTIFICATION_ID;
+    const targetUri = buildTargetUri({ kind: 'chat', id: message.conversationId });
+    const agent = await createNotificationWantAgent(context, targetUri, id);
+    if (this.account !== account || !this.foreground) {
+      return;
+    }
     const content: notificationManager.NotificationContent = {
       notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
       normal: { title: event.conversationName || '轻醒 · 聊天', text: '收到一条新消息' }
     };
     const request: notificationManager.NotificationRequest = {
-      id: message.id % MIN_REMINDER_NOTIFICATION_ID,
+      id: id,
+      wantAgent: agent,
       label: `chat:${message.id}`,
       appMessageId: `chat:${settings.activeUserId}:${message.id}`,
       notificationSlotType: settings.chatSoundEnabled ? notificationManager.SlotType.SOCIAL_COMMUNICATION :
@@ -571,16 +673,16 @@ export class AppRuntime {
       monitor.on('netAvailable', () => {
         const account = this.account;
         if (this.netConnection === monitor && this.foreground && account !== null) {
-          if (!this.sse.isConnected()) {
-            this.sse.disconnect();
-          }
-          account.recoveryDelay = 1000;
-          this.recover(account);
+          this.reconnectNow();
         }
       });
       monitor.on('netUnavailable', () => {
         if (this.netConnection === monitor && this.foreground && this.account !== null) {
+          this.syncOfflineReason = '网络不可用';
+          this.sse.disconnect();
           this.setSyncStatus(SyncStatusCode.OFFLINE);
+          this.scheduleRecovery(this.account);
+          this.publishRecoveryStatus();
         }
       });
       monitor.register((error: BusinessError) => {
@@ -607,6 +709,12 @@ export class AppRuntime {
 
   private handleAuthRequired(): void {
     const account = this.account;
+    this.syncOfflineReason = '';
+    this.sseOfflineReason = '';
+    if (account !== null) {
+      this.cancelRecovery(account);
+      this.cancelChatRetry(account);
+    }
     this.setSyncStatus(SyncStatusCode.AUTH_REQUIRED);
     this.sse.disconnect();
     this.notify(() => this.callbacks.onAuthRequired?.());

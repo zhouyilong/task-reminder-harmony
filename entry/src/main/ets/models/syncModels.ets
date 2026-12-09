@@ -10,6 +10,7 @@ export interface HealthResponse {
   version: string;
   schemaVersion: string;
   chatEnabled?: boolean;
+  chatFeatures?: string[];
   syncFeatures?: string[];
 }
 

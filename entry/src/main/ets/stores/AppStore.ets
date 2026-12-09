@@ -1,7 +1,8 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
+import { ChatVisibility, mergeChatMessages } from '../common/chatHistory';
 import {
-  DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS,
+  CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, DEFAULT_SERVER_URL, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS
 } from '../common/constants';
 import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
@@ -9,6 +10,7 @@ import { focusSecondsByTask, FocusSummary, summarizeFocus } from '../common/focu
 import { isChinaWorkday } from '../common/holidays';
 import { Logger } from '../common/logger';
 import { normalizeProject, normalizeStickyColor, tagsToDb } from '../common/normalize';
+import { NotificationTarget, parseTargetUri } from '../common/notificationTarget';
 import { quadrantChange, quadrantDefaults, QuadrantKey } from '../common/quadrant';
 import {
   advanceReviewState, buildReviewData, DEFAULT_REVIEW_PREFS, isReviewEmpty, parseReviewState, pendingReview,
@@ -22,7 +24,8 @@ import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
 import { TaskDao, TaskUpdatePatch } from '../data/rdb/TaskDao';
 import {
-  ChatContact, ChatConversationSummary, ChatEventPayload, ChatMessage, SendChatMessageRequest
+  ChatContact, ChatConversationSummary, ChatEventPayload, ChatMessage, ChatMessagePage, ChatSearchPage,
+  SendChatMessageRequest
 } from '../models/chatModels';
 import {
   SyncStatusCode, SyncStatusCodeValue, TaskStatus, ThemeMode, ThemeModeValue
@@ -31,9 +34,12 @@ import {
   createDefaultTaskRow, HealthResponse, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow, UserInfo
 } from '../models/syncModels';
 import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
+import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 
 const STORE_KEY: string = 'TaskReminderAppStore';
+const CHAT_PAGE_SIZE = 50;
+const ACTIVE_CHAT_LIMIT = 200;
 
 export interface ExtendedQuickAddPayload extends QuickAddPayload {
   reminderOffsets?: number[] | null;
@@ -66,6 +72,7 @@ export class AppStore {
   @Trace deviceId: string = '';
   @Trace themeMode: ThemeModeValue = ThemeMode.SYSTEM;
   @Trace chatEnabled: boolean = false;
+  @Trace chatFeatures: string[] = [];
   @Trace syncFeatures: string[] = [];
   @Trace showCalendarLunar: boolean = true;
   @Trace quietEnabled: boolean = false;
@@ -78,12 +85,19 @@ export class AppStore {
   @Trace serverSeq: number = 0;
   @Trace sseConnected: boolean = false;
   @Trace lastSyncText: string = '尚未同步';
+  @Trace syncOfflineReason: string = '';
+  @Trace syncRetryInSeconds: number = 0;
 
   @Trace notificationEnabled: boolean = false;
   @Trace agentAvailable: boolean = false;
   @Trace scheduledReminders: number = 0;
   @Trace maxReminderSlots: number = MAX_AGENT_REMINDER_SLOTS;
   @Trace reminderLastError: string = '';
+  @Trace reminderStatus: ReminderQuotaStatus = {
+    notificationEnabled: false, agentAvailable: false, scheduledCount: 0,
+    maxSlots: MAX_AGENT_REMINDER_SLOTS, lastError: null
+  };
+  @Trace pendingTarget: NotificationTarget | null = null;
 
   @Trace tasks: SyncTaskRow[] = [];
   @Trace deletedTasks: SyncTaskRow[] = [];
@@ -98,6 +112,8 @@ export class AppStore {
   @Trace conversations: ChatConversationSummary[] = [];
   @Trace activeConversationId: string = '';
   @Trace activeMessages: ChatMessage[] = [];
+  @Trace activeHasNewer: boolean = false;
+  @Trace activeHasOlder: boolean = false;
   @Trace chatUnreadTotal: number = 0;
 
   @Trace showQuickAdd: boolean = false;
@@ -111,6 +127,17 @@ export class AppStore {
   private localDataRevision = 0;
   private needsReviewCheck = true;
   private pendingOffworkReview: ReviewRequest | null = null;
+  private readonly chatVisibility = new Map<string, ChatVisibility>();
+  private chatSessionRevision = 0;
+  private conversationListRevision = 0;
+  private chatWindowRevision = 0;
+  private chatRevalidationRevision = 0;
+  private activeBeforeId = 0;
+  private activeNewestEventId = 0;
+  private keepOlderChatHistory = false;
+  private loadingChatAround = false;
+  private loadingOlderChat = false;
+  private latestChatEvents: ChatMessage[] | null = null;
 
   static obtain(): AppStore {
     const instance = AppStorageV2.connect(AppStore, STORE_KEY, (): AppStore => new AppStore());
@@ -128,13 +155,18 @@ export class AppStore {
           this.lastSyncText = `${formatTimeHM(now())} 同步`;
         }
       },
-      onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[]): void => {
+      onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
+        this.chatFeatures = chatFeatures;
         if (becameAvailable && this.loggedIn) {
           this.refreshConversations().catch(() => {});
         }
+      },
+      onRecoveryStatusChange: (reason: string, retryInSeconds: number): void => {
+        this.syncOfflineReason = reason;
+        this.syncRetryInSeconds = retryInSeconds;
       },
       onDataChanged: (): void => {
         this.reloadLocalData().catch(() => {});
@@ -144,6 +176,10 @@ export class AppStore {
       },
       onChatEvent: (event: ChatEventPayload): void => {
         this.handleChatEvent(event);
+      },
+      onChatReconnect: (): void => {
+        this.refreshConversations().catch(() => {});
+        this.revalidateActiveChat().catch(() => {});
       },
       onAuthRequired: (): void => {
         this.syncStatus = SyncStatusCode.AUTH_REQUIRED;
@@ -217,6 +253,7 @@ export class AppStore {
     this.role = snap.activeRole;
     this.themeMode = snap.themeMode;
     this.chatEnabled = snap.chatEnabled;
+    this.chatFeatures = snap.chatFeatures;
     this.syncFeatures = snap.syncFeatures;
     this.showCalendarLunar = snap.showCalendarLunar;
     this.quietEnabled = snap.quietEnabled;
@@ -237,6 +274,7 @@ export class AppStore {
     const user = await AppRuntime.getInstance().login(username, password, serverUrl);
     this.clearLocalData();
     this.syncPrefsToState();
+    this.updateReminderQuota(AppRuntime.getInstance().getReminderScheduler().getStatus());
     this.mustChangePassword = user.mustChangePassword;
     this.loggedIn = true;
     await this.reloadLocalData();
@@ -260,10 +298,7 @@ export class AppStore {
     this.loggedIn = false;
     this.mustChangePassword = false;
     this.clearLocalData();
-    this.conversations = [];
-    this.activeMessages = [];
-    this.activeConversationId = '';
-    this.chatUnreadTotal = 0;
+    this.pendingTarget = null;
     this.activeTabIndex = 0;
     this.syncPrefsToState();
     this.showToast('已退出登录');
@@ -285,6 +320,20 @@ export class AppStore {
     } catch (error) {
       this.showToast(`同步失败：${(error as Error).message}`);
     }
+  }
+
+  reconnectNow(): void {
+    AppRuntime.getInstance().reconnectNow();
+  }
+
+  setPendingTarget(uri: string): void {
+    this.pendingTarget = parseTargetUri(uri);
+  }
+
+  consumePendingTarget(): NotificationTarget | null {
+    const target = this.pendingTarget;
+    this.pendingTarget = null;
+    return target;
   }
 
   async reloadLocalData(): Promise<void> {
@@ -334,6 +383,15 @@ export class AppStore {
   }
 
   private clearLocalData(): void {
+    this.chatSessionRevision++;
+    this.chatVisibility.clear();
+    this.closeActiveConversation();
+    this.conversations = [];
+    this.chatUnreadTotal = 0;
+    this.updateReminderQuota({
+      notificationEnabled: false, agentAvailable: false, scheduledCount: 0,
+      maxSlots: MAX_AGENT_REMINDER_SLOTS, lastError: null
+    });
     this.localDataRevision++;
     this.dataAccount = null;
     this.tasks = [];
@@ -734,9 +792,11 @@ export class AppStore {
     const enabled = await scheduler.checkAndRequestNotification();
     const requestError = enabled ? null : scheduler.getStatus().lastError;
     const status = await scheduler.reconcile();
+    if (!status.notificationEnabled && status.lastError === null) {
+      status.lastError = requestError;
+    }
     this.updateReminderQuota(status);
     if (!status.notificationEnabled) {
-      this.reminderLastError = status.lastError ?? requestError ?? '';
       this.showToast(this.reminderLastError || '请先在系统设置中开启通知权限');
     } else if (this.reminderLastError.length > 0) {
       this.showToast(`已开启通知，将使用前台提醒。${this.reminderLastError}`);
@@ -748,6 +808,7 @@ export class AppStore {
   }
 
   private updateReminderQuota(status: ReminderQuotaStatus): void {
+    this.reminderStatus = status;
     this.notificationEnabled = status.notificationEnabled;
     this.agentAvailable = status.agentAvailable;
     this.scheduledReminders = status.scheduledCount;
@@ -759,8 +820,17 @@ export class AppStore {
     if (!this.loggedIn || !this.chatEnabled) {
       return;
     }
+    const session = this.chatSessionRevision;
+    const revision = ++this.conversationListRevision;
     try {
       const list = await AppRuntime.getInstance().getChatService().listConversations();
+      if (session !== this.chatSessionRevision || revision !== this.conversationListRevision ||
+        !this.loggedIn || !this.chatEnabled) {
+        return;
+      }
+      for (const conversation of list) {
+        this.applyConversationVisibility(conversation);
+      }
       this.conversations = list;
       this.recomputeUnreadTotal();
     } catch (error) {
@@ -768,46 +838,190 @@ export class AppStore {
     }
   }
 
+  @Computed
+  get canHideChat(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_HIDE);
+  }
+
+  @Computed
+  get canSearchChat(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_SEARCH);
+  }
+
   async openConversation(conversationId: string): Promise<void> {
+    this.closeActiveConversation();
     this.activeConversationId = conversationId;
-    this.activeMessages = [];
     const chat = AppRuntime.getInstance().getChatService();
     chat.setActiveConversation(conversationId, 0);
-    const page = await chat.listMessages(conversationId, { limit: 50 });
-    this.activeMessages = page.messages;
-    if (page.messages.length > 0) {
-      const lastId = page.messages[page.messages.length - 1].id;
-      chat.setActiveConversation(conversationId, lastId);
-      chat.markRead(conversationId, lastId).then(() => {
-        this.refreshConversations().catch(() => {});
-      }).catch(() => {});
-    }
+    await this.backToLatestChat(conversationId);
   }
 
   closeActiveConversation(): void {
+    this.chatWindowRevision++;
     this.activeConversationId = '';
+    this.activeMessages = [];
+    this.activeHasOlder = false;
+    this.activeHasNewer = false;
+    this.activeBeforeId = 0;
+    this.activeNewestEventId = 0;
+    this.keepOlderChatHistory = false;
+    this.loadingChatAround = false;
+    this.loadingOlderChat = false;
+    this.latestChatEvents = null;
     AppRuntime.getInstance().getChatService().setActiveConversation(null);
   }
 
+  async hideChatMessages(conversationId: string, ids: number[]): Promise<void> {
+    const session = this.chatSessionRevision;
+    const result = await AppRuntime.getInstance().getChatService().hideMessages(conversationId, ids);
+    if (session === this.chatSessionRevision) {
+      this.applyChatVisibilityChange(conversationId, result.messageIds);
+      await this.refreshConversations();
+    }
+  }
+
+  async clearChatConversation(conversationId: string): Promise<void> {
+    const session = this.chatSessionRevision;
+    const result = await AppRuntime.getInstance().getChatService().clearConversation(conversationId);
+    if (session === this.chatSessionRevision) {
+      this.applyChatVisibilityChange(conversationId, [], result.clearedBeforeId);
+      await this.refreshConversations();
+    }
+  }
+
+  async searchChatMessages(conversationId: string, keyword: string, beforeId?: number): Promise<ChatSearchPage> {
+    const session = this.chatSessionRevision;
+    const chat = AppRuntime.getInstance().getChatService();
+    let cursor = beforeId;
+    while (true) {
+      const page = await chat.searchMessages(conversationId, keyword, cursor);
+      if (session !== this.chatSessionRevision) {
+        throw new ApiError(0, 'session_changed', '聊天会话已结束');
+      }
+      const messages = this.visibleChatMessages(page.messages);
+      const nextCursor = page.messages[page.messages.length - 1]?.id;
+      if (messages.length > 0 || !page.hasMore || nextCursor === undefined ||
+        (cursor !== undefined && nextCursor >= cursor)) {
+        return { messages: messages, hasMore: page.hasMore && messages.length > 0 };
+      }
+      cursor = nextCursor;
+    }
+  }
+
+  async loadChatAround(conversationId: string, messageId: number): Promise<void> {
+    if (conversationId !== this.activeConversationId) {
+      return;
+    }
+    const revision = ++this.chatWindowRevision;
+    this.latestChatEvents = null;
+    this.loadingOlderChat = false;
+    this.loadingChatAround = true;
+    const newestBeforeRequest = this.activeNewestEventId;
+    try {
+      const page = await AppRuntime.getInstance().getChatService().listMessages(conversationId,
+        { aroundId: messageId, limit: CHAT_PAGE_SIZE });
+      if (revision === this.chatWindowRevision) {
+        this.setChatWindow(page);
+        const newestInPage = page.messages[page.messages.length - 1]?.id ?? 0;
+        this.activeHasNewer = page.hasNewer ||
+          (this.activeNewestEventId > newestBeforeRequest && this.activeNewestEventId > newestInPage);
+      }
+    } finally {
+      if (revision === this.chatWindowRevision) {
+        this.loadingChatAround = false;
+      }
+    }
+  }
+
+  async backToLatestChat(conversationId: string): Promise<void> {
+    if (conversationId !== this.activeConversationId) {
+      return;
+    }
+    const revision = ++this.chatWindowRevision;
+    this.loadingOlderChat = false;
+    this.loadingChatAround = false;
+    this.latestChatEvents = [];
+    const chat = AppRuntime.getInstance().getChatService();
+    try {
+      const page = await chat.listMessages(conversationId, { limit: CHAT_PAGE_SIZE });
+      if (revision !== this.chatWindowRevision) {
+        return;
+      }
+      this.setChatWindow(page);
+      const newestInPage = page.messages[page.messages.length - 1]?.id ?? 0;
+      const buffered = this.visibleChatMessages((this.latestChatEvents ?? [])
+        .filter((message: ChatMessage): boolean => message.id > newestInPage));
+      this.mergeActiveChat(buffered);
+      const lastId = this.activeMessages[this.activeMessages.length - 1]?.id ?? 0;
+      if (lastId > 0) {
+        chat.markRead(conversationId, lastId).then(() => this.refreshConversations()).catch(() => {});
+      }
+    } finally {
+      if (revision === this.chatWindowRevision) {
+        this.latestChatEvents = null;
+      }
+    }
+  }
+
+  async loadOlderChat(conversationId: string): Promise<void> {
+    if (conversationId !== this.activeConversationId || !this.activeHasOlder || this.activeBeforeId === 0 ||
+      this.loadingOlderChat || this.loadingChatAround || this.latestChatEvents !== null) {
+      return;
+    }
+    const revision = this.chatWindowRevision;
+    this.loadingOlderChat = true;
+    try {
+      const page = await AppRuntime.getInstance().getChatService().listMessages(conversationId,
+        { beforeId: this.activeBeforeId, limit: CHAT_PAGE_SIZE });
+      if (revision === this.chatWindowRevision) {
+        const oldest = page.messages[0]?.id ?? 0;
+        const messages = this.visibleChatMessages(page.messages);
+        this.keepOlderChatHistory = this.keepOlderChatHistory || messages.length > 0;
+        this.activeHasOlder = this.hasOlderChat(conversationId, oldest, page.hasMore);
+        this.activeBeforeId = oldest;
+        this.mergeActiveChat(messages);
+      }
+    } finally {
+      if (revision === this.chatWindowRevision) {
+        this.loadingOlderChat = false;
+      }
+    }
+  }
+
+  private setChatWindow(page: ChatMessagePage): void {
+    this.keepOlderChatHistory = false;
+    this.activeBeforeId = page.messages[0]?.id ?? 0;
+    this.activeHasOlder = this.hasOlderChat(this.activeConversationId, this.activeBeforeId, page.hasMore);
+    this.activeHasNewer = page.hasNewer;
+    this.activeMessages = this.visibleChatMessages(page.messages);
+  }
+
   async sendChatMessage(conversationId: string, content: string, replyToId: number | null): Promise<ChatMessage> {
+    const session = this.chatSessionRevision;
     const req: SendChatMessageRequest = {
       content: content,
       replyToId: replyToId
     };
     const msg = await AppRuntime.getInstance().getChatService().sendMessage(conversationId, req);
-    this.appendMessageUnique(msg);
-    this.refreshConversations().catch(() => {});
+    if (session === this.chatSessionRevision) {
+      this.receiveChatMessage(msg);
+      this.refreshConversations().catch(() => {});
+    }
     return msg;
   }
 
   async recallChatMessage(conversationId: string, messageId: number): Promise<void> {
+    const session = this.chatSessionRevision;
     const recalled = await AppRuntime.getInstance().getChatService().recallMessage(conversationId, messageId);
+    if (session !== this.chatSessionRevision) {
+      return;
+    }
     const next: ChatMessage[] = [];
     for (let i = 0; i < this.activeMessages.length; i++) {
       const item = this.activeMessages[i];
-      next.push(item.id === recalled.id ? recalled : item);
+      next.push(item.conversationId === conversationId && item.id === recalled.id ? recalled : item);
     }
-    this.activeMessages = next;
+    this.activeMessages = this.visibleChatMessages(next);
     this.refreshConversations().catch(() => {});
   }
 
@@ -846,9 +1060,11 @@ export class AppStore {
   }
 
   private handleChatEvent(event: ChatEventPayload): void {
+    if (!this.loggedIn || !this.chatEnabled) {
+      return;
+    }
     if (event.type === 'message_created' && event.message !== undefined) {
-      if (event.conversationId === this.activeConversationId) {
-        this.appendMessageUnique(event.message);
+      if (this.receiveChatMessage(event.message)) {
         AppRuntime.getInstance().getChatService().markRead(this.activeConversationId, event.message.id).catch(() => {});
       }
       this.refreshConversations().catch(() => {});
@@ -880,23 +1096,139 @@ export class AppStore {
         this.activeMessages = updated;
       }
       this.refreshConversations().catch(() => {});
+    } else if (event.type === 'messages_hidden' && event.conversationId !== undefined && event.messageIds !== undefined) {
+      this.applyChatVisibilityChange(event.conversationId, event.messageIds);
+      this.refreshConversations().catch(() => {});
+    } else if (event.type === 'conversation_cleared' && event.conversationId !== undefined &&
+      event.clearedBeforeId !== undefined) {
+      this.applyChatVisibilityChange(event.conversationId, [], event.clearedBeforeId);
+      this.refreshConversations().catch(() => {});
     } else {
       this.refreshConversations().catch(() => {});
     }
   }
 
-  private appendMessageUnique(msg: ChatMessage): void {
-    for (let i = 0; i < this.activeMessages.length; i++) {
-      if (this.activeMessages[i].id === msg.id) {
-        return;
+  private receiveChatMessage(message: ChatMessage): boolean {
+    if (message.conversationId !== this.activeConversationId || !this.isChatMessageVisible(message)) {
+      return false;
+    }
+    this.activeNewestEventId = Math.max(this.activeNewestEventId, message.id);
+    if (this.latestChatEvents !== null) {
+      this.latestChatEvents = mergeChatMessages(this.latestChatEvents, [message], ACTIVE_CHAT_LIMIT);
+      if (this.activeHasNewer) {
+        return false;
       }
     }
-    const next: ChatMessage[] = [];
-    for (let i = 0; i < this.activeMessages.length; i++) {
-      next.push(this.activeMessages[i]);
+    if (this.activeHasNewer || this.activeMessages.some((item: ChatMessage): boolean => item.id === message.id)) {
+      return false;
     }
-    next.push(msg);
-    this.activeMessages = next;
+    this.mergeActiveChat(this.visibleChatMessages([message]));
+    return this.latestChatEvents === null;
+  }
+
+  private mergeActiveChat(messages: ChatMessage[]): void {
+    const next = mergeChatMessages(this.activeMessages, messages, 0);
+    if (!this.keepOlderChatHistory && next.length > ACTIVE_CHAT_LIMIT) {
+      this.activeMessages = next.slice(-ACTIVE_CHAT_LIMIT);
+      this.activeBeforeId = this.activeMessages[0].id;
+      this.activeHasOlder = true;
+    } else {
+      this.activeMessages = next;
+    }
+  }
+
+  private applyChatVisibilityChange(conversationId: string, ids: number[], clearedBeforeId: number = 0): void {
+    let visibility = this.chatVisibility.get(conversationId);
+    if (visibility === undefined) {
+      visibility = new ChatVisibility();
+      this.chatVisibility.set(conversationId, visibility);
+    }
+    visibility.hide(ids, clearedBeforeId);
+    if (this.activeConversationId === conversationId) {
+      this.activeMessages = this.visibleChatMessages(this.activeMessages);
+      if (this.activeBeforeId <= visibility.clearedBeforeId) {
+        this.activeHasOlder = false;
+      }
+      if (clearedBeforeId > 0 && this.activeHasNewer && this.activeMessages.length === 0 &&
+        this.latestChatEvents === null) {
+        this.backToLatestChat(conversationId).catch(() => {});
+      }
+    }
+    const conversation = this.getConversationById(conversationId);
+    if (conversation !== null) {
+      this.applyConversationVisibility(conversation);
+      this.conversations = this.conversations.slice();
+      this.recomputeUnreadTotal();
+    }
+  }
+
+  private hasOlderChat(conversationId: string, oldest: number, hasMore: boolean): boolean {
+    return hasMore && oldest > (this.chatVisibility.get(conversationId)?.clearedBeforeId ?? 0);
+  }
+
+  private isChatIdVisible(conversationId: string, id: number): boolean {
+    return this.chatVisibility.get(conversationId)?.isVisible(id) ?? true;
+  }
+
+  private isChatMessageVisible(message: ChatMessage): boolean {
+    return this.isChatIdVisible(message.conversationId, message.id);
+  }
+
+  private visibleChatMessages(messages: ChatMessage[]): ChatMessage[] {
+    return messages.filter((message: ChatMessage): boolean => {
+      if (!this.isChatMessageVisible(message)) {
+        return false;
+      }
+      if (message.replyTo !== null && !this.isChatIdVisible(message.conversationId, message.replyTo.id)) {
+        message.replyTo = null;
+      }
+      return true;
+    });
+  }
+
+  private applyConversationVisibility(conversation: ChatConversationSummary): void {
+    const lastMessage = conversation.lastMessage;
+    if (lastMessage !== null && this.visibleChatMessages([lastMessage]).length === 0) {
+      conversation.lastMessage = null;
+      conversation.lastMessageAt = null;
+    }
+  }
+
+  private async revalidateActiveChat(): Promise<void> {
+    const snapshot = this.activeMessages;
+    if (!this.loggedIn || !this.canHideChat || snapshot.length === 0) {
+      return;
+    }
+    const conversationId = this.activeConversationId;
+    const window = this.chatWindowRevision;
+    const revision = ++this.chatRevalidationRevision;
+    const lastId = snapshot[snapshot.length - 1].id;
+    const missing = new Set<number>();
+    for (const message of snapshot) {
+      missing.add(message.id);
+    }
+    const chat = AppRuntime.getInstance().getChatService();
+    let cursor = snapshot[0].id - 1;
+    while (true) {
+      const page = await chat.listMessages(conversationId, { afterId: cursor, limit: 100 });
+      if (window !== this.chatWindowRevision || revision !== this.chatRevalidationRevision) {
+        return;
+      }
+      for (const message of page.messages) {
+        missing.delete(message.id);
+      }
+      const newest = page.messages[page.messages.length - 1]?.id ?? 0;
+      if (!page.hasMore || newest >= lastId) {
+        break;
+      }
+      if (newest <= cursor) {
+        return;
+      }
+      cursor = newest;
+    }
+    if (missing.size > 0) {
+      this.applyChatVisibilityChange(conversationId, Array.from(missing));
+    }
   }
 
   private recomputeUnreadTotal(): void {

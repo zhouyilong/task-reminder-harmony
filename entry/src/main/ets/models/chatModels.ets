@@ -63,9 +63,27 @@ export interface ChatConversationDetail {
   members: ChatMember[];
 }
 
-export interface ChatMessagePage {
+export interface ChatSearchPage {
   messages: ChatMessage[];
   hasMore: boolean;
+}
+
+export interface ChatMessagePage extends ChatSearchPage {
+  hasNewer: boolean;
+}
+
+export interface HideChatMessagesRequest {
+  messageIds: number[];
+}
+
+export interface HideChatMessagesResponse {
+  conversationId: string;
+  messageIds: number[];
+}
+
+export interface ClearChatResponse {
+  conversationId: string;
+  clearedBeforeId: number;
 }
 
 export interface OpenDirectChatRequest {
@@ -111,6 +129,8 @@ export interface ChatEventPayload {
   muted?: boolean;
   message?: ChatMessage;
   messageId?: number;
+  messageIds?: number[];
+  clearedBeforeId?: number;
   recalledBy?: string;
   recalledAt?: string;
   change?: ChatConversationChangeValue;

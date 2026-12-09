@@ -109,6 +109,13 @@ export function normalizeGroupName(value: string): string | null {
   return cleaned.length > 0 && truncateChars(cleaned, MAX_GROUP_NAME_CHARS) === cleaned ? cleaned : null;
 }
 
+export function normalizeChatSearch(value: string): string | null {
+  const terms = Array.from(new Set<string>(value.trim().split(/\s+/)));
+  const query = terms.join(' ');
+  // The v3.2.4 server limits the entire normalized query to 100 Unicode characters.
+  return query.length > 0 && terms.length <= 5 && truncateChars(query, 100) === query ? query : null;
+}
+
 function addText(segments: MessageSegment[], text: string): void {
   if (text.length === 0) {
     return;

@@ -1,3 +1,4 @@
+import chatHistoryTest from './ChatHistory.test';
 import focusStatsTest from './FocusStats.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
@@ -11,6 +12,7 @@ import lwwTest from './Lww.test';
 import markdownTest from './Markdown.test';
 import nlpTest from './Nlp.test';
 import normalizeTest from './Normalize.test';
+import notificationTargetTest from './NotificationTarget.test';
 import recurringTest from './Recurring.test';
 import reminderPlanTest from './ReminderPlan.test';
 import sseParserTest from './SseParser.test';
@@ -21,6 +23,8 @@ export default function testsuite(): void {
   localUnitTest();
   timeTest();
   normalizeTest();
+  notificationTargetTest();
+  chatHistoryTest();
   markdownTest();
   kindsTest();
   lwwTest();

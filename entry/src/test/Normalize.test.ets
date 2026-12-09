@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  extractChecklistProgress, isInsecureHttpUrl, markdownToPlainText, normalizeGroupName, normalizeMessageContent,
+  extractChecklistProgress, isInsecureHttpUrl, markdownToPlainText, normalizeChatSearch, normalizeGroupName, normalizeMessageContent,
   normalizePriority, normalizeProject, normalizeServerUrl, normalizeStickyColor, normalizeTags, parseMessageSegments,
   resolveDisplayStickyColor, tagsFromDb, tagsToDb, toggleChecklistItemAt
 } from '../main/ets/common/normalize';
@@ -51,6 +51,15 @@ export default function normalizeTest(): void {
       expect(normalizeMessageContent('字'.repeat(4001))).assertNull();
       expect(normalizeGroupName(' 项目组 ')).assertEqual('项目组');
       expect(normalizeGroupName('名'.repeat(41))).assertNull();
+    });
+
+    it('normalizesChatSearchWithServerKeywordAndUnicodeLimits', 0, () => {
+      expect(normalizeChatSearch(' 发布\t清单　发布 \n测试 ')).assertEqual('发布 清单 测试');
+      expect(normalizeChatSearch('a b c d e')).assertEqual('a b c d e');
+      expect(normalizeChatSearch('a b c d e f')).assertNull();
+      expect(normalizeChatSearch(' \t')).assertNull();
+      expect(normalizeChatSearch('😀'.repeat(100))).assertEqual('😀'.repeat(100));
+      expect(normalizeChatSearch('😀'.repeat(99) + ' 字')).assertNull();
     });
 
     it('createsOnlyHttpLinksAndPreservesTheText', 0, () => {

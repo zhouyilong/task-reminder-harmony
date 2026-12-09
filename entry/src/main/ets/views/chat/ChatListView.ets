@@ -304,7 +304,9 @@ export struct ChatListView {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 72 })
       }
+      .width('100%')
       .layoutWeight(1)
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')

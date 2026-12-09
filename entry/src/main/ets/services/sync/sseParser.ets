@@ -14,13 +14,31 @@ export class SseLineParser {
   private dataLines: string[] = [];
   private skipLf: boolean = false;
   private atStart: boolean = true;
+  private readonly onActivity?: () => void;
+
+  constructor(onActivity?: () => void) {
+    this.onActivity = onActivity;
+  }
 
   pushChunk(chunk: Uint8Array | ArrayBuffer): SseFrame[] {
     const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-    return bytes.length === 0 ? [] : this.pushText(this.decoder.decodeToString(bytes, STREAM_OPTIONS));
+    if (bytes.length === 0) {
+      return [];
+    }
+    // Count incoming bytes before decoding, including comments and partial UTF-8.
+    this.onActivity?.();
+    return this.parseText(this.decoder.decodeToString(bytes, STREAM_OPTIONS));
   }
 
   pushText(text: string): SseFrame[] {
+    if (text.length === 0) {
+      return [];
+    }
+    this.onActivity?.();
+    return this.parseText(text);
+  }
+
+  private parseText(text: string): SseFrame[] {
     const frames: SseFrame[] = [];
     if (text.length === 0) {
       return frames;

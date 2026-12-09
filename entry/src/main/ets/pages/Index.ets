@@ -3,6 +3,7 @@ import {
 } from '../common/constants';
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
 import { ReviewModal } from '../components/ReviewModal';
+import { NotificationTarget } from '../common/notificationTarget';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
 import { LoginView } from '../views/auth/LoginView';
@@ -34,6 +35,51 @@ interface TabDescriptor {
 struct Index {
   @Provider('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+
+  @Monitor('store.pendingTarget', 'store.initialized', 'store.loggedIn', 'store.mustChangePassword')
+  onPendingTargetChange(): void {
+    this.openPendingTarget();
+  }
+
+  aboutToAppear(): void {
+    this.openPendingTarget();
+  }
+
+  // 通知点击跳转：登录并初始化完成后才消费，避免冷启动时丢失目标
+  private openPendingTarget(): void {
+    if (!this.store.initialized || !this.store.loggedIn || this.store.mustChangePassword ||
+      this.store.pendingTarget === null) {
+      return;
+    }
+    const target: NotificationTarget | null = this.store.consumePendingTarget();
+    if (target === null) {
+      return;
+    }
+    const param: RouteParamId = { id: target.id };
+    this.navPathStack.clear();
+    if (target.kind === 'task') {
+      if (this.store.getTaskById(target.id) !== null) {
+        this.navPathStack.pushPathByName('TaskDetailPage', param);
+      } else {
+        this.store.activeTabIndex = 0;
+        this.store.showToast('该待办已不存在');
+      }
+    } else if (target.kind === 'recurring') {
+      if (this.store.getRecurringById(target.id) !== null) {
+        this.navPathStack.pushPathByName('RecurringDetailPage', param);
+      } else {
+        this.store.activeTabIndex = 1;
+        this.store.showToast('该循环提醒已不存在');
+      }
+    } else if (target.kind === 'chat') {
+      if (this.store.chatEnabled) {
+        this.store.activeTabIndex = 3;
+        this.navPathStack.pushPathByName('ChatThreadPage', param);
+      } else {
+        this.store.showToast('聊天功能当前不可用');
+      }
+    }
+  }
 
   private getTabs(): TabDescriptor[] {
     const items: TabDescriptor[] = [
