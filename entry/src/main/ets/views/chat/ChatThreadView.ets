@@ -1,10 +1,12 @@
 import { common, Want } from '@kit.AbilityKit';
-import { promptAction } from '@kit.ArkUI';
+import { KeyboardAvoidMode, promptAction, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
 import { formatChatTimestamp, now, parseUtcIso } from '../../common/time';
-import { ChatConversationSummary, ChatMessage, ChatSearchPage } from '../../models/chatModels';
+import {
+  ChatConversationSummary, ChatMessage, ChatReplyPreview, ChatSearchPage, PendingChatMessage
+} from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
 import { AppStore } from '../../stores/AppStore';
 
@@ -22,7 +24,6 @@ export struct ChatThreadView {
   @Local inputText: string = '';
   @Local replyTarget: ChatMessage | null = null;
   @Local actionMessage: ChatMessage | null = null;
-  @Local sending: boolean = false;
   @Local showSearch: boolean = false;
   @Local searchText: string = '';
   @Local searchKeywords: string[] = [];
@@ -31,15 +32,81 @@ export struct ChatThreadView {
   @Local searching: boolean = false;
   @Local searchDone: boolean = false;
   private scroller: Scroller = new Scroller();
+  // 首次定位到底部之前，忽略列表初始处于顶部时触发的 onReachStart，避免打开即加载更早消息
+  private initialScrolled: boolean = false;
+  // 记录本次打开会话的令牌，避免跨会话/同会话切换时旧页面卸载误关新会话
+  private conversationToken: number = 0;
+
+  // 软键盘高度（px），键盘弹出时输入区不再叠加底部小白条避让
+  @Local keyboardHeightPx: number = 0;
+  private chatWindow: window.Window | null = null;
+  private keyboardListener: (height: number) => void = (height: number) => {
+    const wasHidden = this.keyboardHeightPx <= 0;
+    this.keyboardHeightPx = height;
+    if (wasHidden && height > 0) {
+      // 键盘弹出后列表变矮，保持最新消息可见
+      setTimeout(() => {
+        this.scroller.scrollEdge(Edge.Bottom);
+      }, 60);
+    }
+  };
 
   aboutToAppear(): void {
-    this.store.openConversation(this.conversationId).catch(() => {
+    // 键盘弹出时压缩页面高度（而非默认的整体上推），保证顶部标题栏始终可见
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    this.listenKeyboard();
+    this.loadAndScrollToBottom();
+  }
+
+  private listenKeyboard(): void {
+    const hostContext = this.getUIContext().getHostContext();
+    if (hostContext === undefined) {
+      return;
+    }
+    window.getLastWindow(hostContext).then((win: window.Window) => {
+      this.chatWindow = win;
+      win.on('keyboardHeightChange', this.keyboardListener);
+    }).catch(() => {});
+  }
+
+  private inputBottomPadding(): number {
+    return this.keyboardHeightPx > 0 ? 10 : this.store.bottomAvoidVp + 10;
+  }
+
+  private loadAndScrollToBottom(): void {
+    this.initialScrolled = false;
+    const opening = this.store.openConversation(this.conversationId);
+    this.conversationToken = this.store.getActiveConversationToken();
+    opening.then(() => {
+      this.scrollToBottomAfterRender();
+    }).catch(() => {
+      this.initialScrolled = true;
       this.store.showToast('加载消息失败');
     });
   }
 
+  // 等待列表完成渲染与布局后再滚到底部；第二次兜底处理多行消息高度测量后的偏差
+  private scrollToBottomAfterRender(): void {
+    setTimeout(() => {
+      this.scroller.scrollEdge(Edge.Bottom);
+      setTimeout(() => {
+        this.scroller.scrollEdge(Edge.Bottom);
+        this.initialScrolled = true;
+      }, 120);
+    }, 30);
+  }
+
   aboutToDisappear(): void {
-    this.store.closeActiveConversation();
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET);
+    if (this.chatWindow !== null) {
+      try {
+        this.chatWindow.off('keyboardHeightChange', this.keyboardListener);
+      } catch (error) {
+        // 窗口已销毁时忽略
+      }
+      this.chatWindow = null;
+    }
+    this.store.closeActiveConversation(this.conversationId, this.conversationToken);
   }
 
   private getConversation(): ChatConversationSummary | null {
@@ -166,7 +233,7 @@ export struct ChatThreadView {
     Menu() {
       MenuItem({ content: '刷新' })
         .onClick(() => {
-          this.store.openConversation(this.conversationId).catch(() => {});
+          this.loadAndScrollToBottom();
         })
       if (this.store.canHideChat) {
         MenuItem({ content: '清空聊天记录' })
@@ -309,23 +376,131 @@ export struct ChatThreadView {
   }
 
   private async handleSend(): Promise<void> {
-    if (this.inputText.trim().length === 0 || this.sending) {
+    if (this.inputText.trim().length === 0) {
       return;
     }
-    this.sending = true;
+    const content = this.inputText;
+    const reply = this.replyTarget;
+    const replyPreview: ChatReplyPreview | null = reply !== null ? {
+      id: reply.id,
+      senderId: reply.senderId,
+      senderName: reply.senderName,
+      content: reply.content,
+      recalled: reply.recalledAt !== null
+    } : null;
+    this.inputText = '';
+    this.replyTarget = null;
     try {
-      await this.store.sendChatMessage(
+      await this.store.enqueueChatMessage(
         this.conversationId,
-        this.inputText,
-        this.replyTarget !== null ? this.replyTarget.id : null
+        content,
+        reply !== null ? reply.id : null,
+        replyPreview
       );
-      this.inputText = '';
-      this.replyTarget = null;
     } catch (error) {
+      this.inputText = content;
+      this.replyTarget = reply;
       this.store.showToast(`发送失败：${(error as Error).message}`);
-    } finally {
-      this.sending = false;
     }
+  }
+
+  @Builder
+  private buildPendingMessageItem(pending: PendingChatMessage) {
+    Column({ space: 4 }) {
+      Row({ space: 8 }) {
+        if (pending.status === 'sending') {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color($r('app.color.text_faint'))
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            Circle()
+              .width(22)
+              .height(22)
+              .fill($r('app.color.semantic_danger'))
+            Text('!')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_on_brand'))
+          }
+          .onClick(() => {
+            this.store.retryPendingChatMessage(pending.conversationId, pending.clientMsgId).catch(() => {});
+          })
+        }
+
+        Column({ space: 6 }) {
+          if (pending.replyTo !== null) {
+            Row({ space: 6 }) {
+              Row()
+                .width(2.5)
+                .height(14)
+                .borderRadius(1.5)
+                .flexShrink(0)
+                .backgroundColor($r('app.color.text_on_brand'))
+              Text(`回复 ${pending.replyTo.senderName}：${pending.replyTo.recalled ? '消息已撤回' : pending.replyTo.content}`)
+                .fontSize(12)
+                .lineHeight(16)
+                .fontColor($r('app.color.text_on_brand'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ minWidth: 0 })
+                .flexShrink(1)
+            }
+            .alignItems(VerticalAlign.Center)
+            .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+            .backgroundColor($r('app.color.chat_reply_on_brand_bg'))
+            .borderRadius(8)
+          }
+
+          Text(pending.content)
+            .fontSize(15)
+            .lineHeight(22)
+            .fontColor($r('app.color.text_on_brand'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.brand_primary'))
+        .opacity(pending.status === 'sending' ? 0.72 : 0.85)
+        .borderRadius(16)
+        .clip(true)
+        .constraintSize({ maxWidth: '78%' })
+      }
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.End)
+      .width('100%')
+
+      if (pending.status === 'sending') {
+        Text('发送中…')
+          .fontSize(11)
+          .fontColor($r('app.color.text_faint'))
+      } else {
+        Row({ space: 10 }) {
+          Text(pending.errorMessage.length > 0 ? pending.errorMessage : '发送失败')
+            .fontSize(11)
+            .fontColor($r('app.color.semantic_danger_text'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '58%' })
+          Text('重试')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_primary'))
+            .onClick(() => {
+              this.store.retryPendingChatMessage(pending.conversationId, pending.clientMsgId).catch(() => {});
+            })
+          Text('取消')
+            .fontSize(11)
+            .fontColor($r('app.color.text_muted'))
+            .onClick(() => {
+              this.store.removePendingChatMessage(pending.conversationId, pending.clientMsgId);
+            })
+        }
+        .justifyContent(FlexAlign.End)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.End)
   }
 
   @Builder
@@ -450,6 +625,28 @@ export struct ChatThreadView {
         .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
         .backgroundColor($r('app.color.bg_base'))
         .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+        // 断线提醒横幅（对齐 v3.2.5：离线时仍可发送，恢复后自动重发）
+        if (!this.store.sseConnected) {
+          Row({ space: 8 }) {
+            Text('云端连接中断，正在重连；消息仍可发送，失败的会在恢复后自动重发')
+              .fontSize(12)
+              .fontColor($r('app.color.semantic_warning_text'))
+              .layoutWeight(1)
+            Text('重连')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_primary'))
+              .padding({ left: 6, right: 2, top: 2, bottom: 2 })
+              .onClick(() => {
+                this.store.reconnectNow();
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.semantic_warning_soft'))
+          .border({ width: { bottom: 1 }, color: $r('app.color.semantic_warning_border') })
+        }
 
         // 长按消息快捷操作栏（转为待办 / 引用 / 复制 / 删除 / 撤回）
         if (this.actionMessage !== null) {
@@ -623,12 +820,22 @@ export struct ChatThreadView {
               }
             }
           }, (msg: ChatMessage) => `${msg.id}:${msg.recalledAt ?? ''}`)
+          if (!this.store.activeHasNewer) {
+            ForEach(this.store.activePendingMessages, (pending: PendingChatMessage) => {
+              ListItem() {
+                this.buildPendingMessageItem(pending);
+              }
+            }, (pending: PendingChatMessage) => `${pending.clientMsgId}:${pending.status}:${pending.errorMessage}`)
+          }
         }
         .layoutWeight(1)
         .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .scrollBar(BarState.Off)
         .onReachStart(() => {
+          if (!this.initialScrolled) {
+            return;
+          }
           this.store.loadOlderChat(this.conversationId).catch(() => {});
         })
 
@@ -688,14 +895,14 @@ export struct ChatThreadView {
                 this.inputText = val;
               })
 
-            Button(this.sending ? '…' : '发送')
+            Button('发送')
               .type(ButtonType.Capsule)
               .height(42)
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_on_brand'))
               .backgroundColor($r('app.color.brand_primary'))
-              .enabled(this.inputText.trim().length > 0 && !this.sending)
+              .enabled(this.inputText.trim().length > 0)
               .onClick(() => {
                 this.handleSend().catch(() => {});
               })
@@ -703,7 +910,7 @@ export struct ChatThreadView {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 10, bottom: this.store.bottomAvoidVp + 10 })
+        .padding({ left: 14, right: 14, top: 10, bottom: this.inputBottomPadding() })
         .backgroundColor($r('app.color.bg_base'))
         .border({ width: { top: 1 }, color: $r('app.color.border_subtle') })
       }
@@ -712,6 +919,12 @@ export struct ChatThreadView {
       .backgroundColor($r('app.color.bg_canvas'))
     }
     .hideTitleBar(true)
+    .onShown(() => {
+      this.store.onActiveConversationShown(this.conversationId, this.conversationToken);
+    })
+    .onHidden(() => {
+      this.store.stopChatPolling();
+    })
     .bindContentCover(this.showSearch, this.buildSearchPanel(), { modalTransition: ModalTransition.NONE })
   }
 }

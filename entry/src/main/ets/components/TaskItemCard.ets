@@ -4,7 +4,7 @@ import { formatFocusDuration } from '../common/focusStats';
 import { ChecklistProgress, extractChecklistProgress, tagsFromDb } from '../common/normalize';
 import { formatRelativeBusinessTime, isOverdue } from '../common/time';
 import { TaskStatus } from '../models/kinds';
-import { SyncTaskRow } from '../models/syncModels';
+import { isNoteTask, SyncTaskRow } from '../models/syncModels';
 import { getStickyColorTheme } from './StickyColorPalette';
 
 @ComponentV2
@@ -161,8 +161,19 @@ export struct TaskItemCard {
           .width('100%')
           .alignItems(VerticalAlign.Top)
 
-          // 语义胶囊行：加急 / 时间 / 便签标记 / 项目 / 标签
+          // 语义胶囊行：记事 / 加急 / 时间 / 便签标记 / 项目 / 标签
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            if (isNoteTask(this.task)) {
+              Text('记事')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.semantic_violet_text'))
+                .backgroundColor($r('app.color.semantic_violet_soft'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 4 })
+            }
+
             if (this.task.urgent && !this.isCompleted()) {
               Text('加急')
                 .fontSize(11)

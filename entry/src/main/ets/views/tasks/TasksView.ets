@@ -14,7 +14,7 @@ import {
 } from '../../common/time';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { isKnownRepeatMode, parseRepeatMode, TaskStatus } from '../../models/kinds';
-import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
+import { isTodoTask, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
 interface DayCell {
@@ -61,7 +61,7 @@ export struct TasksView {
   }
 
   private getPendingTasks(): SyncTaskRow[] {
-    return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status !== TaskStatus.COMPLETED);
+    return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status !== TaskStatus.COMPLETED && isTodoTask(t));
   }
 
   private getProjectChips(): string[] {

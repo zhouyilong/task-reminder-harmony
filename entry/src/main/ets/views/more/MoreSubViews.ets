@@ -3,7 +3,7 @@ import { formatRelativeBusinessTime } from '../../common/time';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { ChatContact, ChatConversationSummary } from '../../models/chatModels';
 import { ReminderAction, TaskStatus } from '../../models/kinds';
-import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
+import { isNoteTask, isTodoTask, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
 @ComponentV2
@@ -92,7 +92,7 @@ export struct GlobalSearchView {
                   },
                   onOpenDetail: (t: SyncTaskRow) => {
                     const param: RouteParamId = { id: t.id };
-                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                    this.navPathStack.pushPathByName(isNoteTask(t) ? 'StickyDetailPage' : 'TaskDetailPage', param);
                   }
                 })
               }
@@ -158,7 +158,7 @@ export struct CompletedView {
                   },
                   onOpenDetail: (t: SyncTaskRow) => {
                     const param: RouteParamId = { id: t.id };
-                    this.navPathStack.pushPathByName('TaskDetailPage', param);
+                    this.navPathStack.pushPathByName(isNoteTask(t) ? 'StickyDetailPage' : 'TaskDetailPage', param);
                   }
                 })
               }
@@ -283,7 +283,8 @@ export struct StatsView {
   @Local store: AppStore = AppStore.obtain();
 
   private countTasksByStatus(status: string): number {
-    return this.store.tasks.filter((t: SyncTaskRow): boolean => t.status === status).length;
+    return this.store.tasks.filter((t: SyncTaskRow): boolean =>
+      t.status === status && (status === TaskStatus.COMPLETED || isTodoTask(t))).length;
   }
 
   private countRecordsByAction(action: string): number {

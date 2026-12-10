@@ -1,4 +1,6 @@
 import chatHistoryTest from './ChatHistory.test';
+import chatNotificationTest from './ChatNotification.test';
+import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
@@ -25,6 +27,8 @@ export default function testsuite(): void {
   normalizeTest();
   notificationTargetTest();
   chatHistoryTest();
+  chatNotificationTest();
+  chatServiceTest();
   markdownTest();
   kindsTest();
   lwwTest();

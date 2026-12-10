@@ -13,21 +13,33 @@ import {
   resolveDisplayStickyColor,
   toggleChecklistItemAt
 } from '../../common/normalize';
+import { formatDateTime, formatRelativeBusinessTime, isOverdue, now, parseBusinessDateTime } from '../../common/time';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { MarkdownToolbar } from '../../components/MarkdownToolbar';
 import { getStickyColorTheme, STICKY_COLOR_THEMES, StickyColorTheme } from '../../components/StickyColorPalette';
-import { SyncTaskRow } from '../../models/syncModels';
+import { TaskStatus } from '../../models/kinds';
+import { isNoteTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
+
+export interface StickyRouteParam {
+  id: string;
+  isNote?: boolean;
+}
 
 @ComponentV2
 export struct StickyDetailView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Require @Param taskId: string;
+  @Param initialIsNote: boolean = false;
   @Local store: AppStore = AppStore.obtain();
 
   @Local titleInput: string = '';
   @Local contentInput: string = '';
   @Local colorValue: string = '';
+  @Local isNoteValue: boolean = false;
+  @Local dueAtValue: string | null = null;
+  @Local reminderTimeValue: string | null = null;
+  @Local completedValue: boolean = false;
   @Local dirty: boolean = false;
   @Local isEditing: boolean = false;
   @Local selectionStart: number = 0;
@@ -44,6 +56,10 @@ export struct StickyDetailView {
       this.titleInput = '';
       this.contentInput = '';
       this.colorValue = 'green';
+      this.isNoteValue = this.initialIsNote;
+      this.dueAtValue = null;
+      this.reminderTimeValue = null;
+      this.completedValue = false;
       this.isEditing = true;
     } else {
       const row: SyncTaskRow | null = this.store.getTaskById(this.taskId);
@@ -51,6 +67,10 @@ export struct StickyDetailView {
         this.titleInput = row.description;
         this.contentInput = row.stickyContent;
         this.colorValue = row.stickyColor;
+        this.isNoteValue = isNoteTask(row);
+        this.dueAtValue = row.dueAt;
+        this.reminderTimeValue = row.reminderTime;
+        this.completedValue = row.status === TaskStatus.COMPLETED;
         this.isEditing = row.stickyContent.trim().length === 0;
       } else {
         this.isEditing = true;
@@ -87,12 +107,16 @@ export struct StickyDetailView {
       if (this.titleInput.trim().length === 0 && this.contentInput.trim().length === 0) {
         return;
       }
-      const created = await this.store.createSticky(this.titleInput, this.contentInput, this.colorValue);
+      const created = await this.store.createSticky(this.titleInput, this.contentInput, this.colorValue,
+        this.isNoteValue);
       this.currentTaskId = created.id;
       this.isNewSticky = false;
+      if (this.dueAtValue !== null) {
+        await this.store.updateStickyDue(created.id, this.dueAtValue);
+      }
       this.dirty = false;
       if (!silent) {
-        this.store.showToast('已保存新建便签');
+        this.store.showToast(this.isNoteValue ? '已保存新建记事' : '已保存新建便签');
       }
       return;
     }
@@ -100,9 +124,93 @@ export struct StickyDetailView {
       await this.store.saveSticky(this.currentTaskId, this.titleInput, this.contentInput, this.colorValue);
       this.dirty = false;
       if (!silent) {
-        this.store.showToast('便签已保存并同步');
+        this.store.showToast(this.isNoteValue ? '记事已保存并同步' : '便签已保存并同步');
       }
     }
+  }
+
+  private async toggleNoteKind(): Promise<void> {
+    const nextIsNote = !this.isNoteValue;
+    this.isNoteValue = nextIsNote;
+    if (this.isNewSticky || this.currentTaskId.length === 0) {
+      this.dirty = true;
+      this.store.showToast(nextIsNote ? '将保存为记事（不进入待办）' : '将保存为待办便签');
+      return;
+    }
+    try {
+      await this.store.setTaskNote(this.currentTaskId, nextIsNote);
+      const localOnlyHint = !this.store.supportsTaskNote() ? '（服务端未升级，仅本机生效）' : '';
+      this.store.showToast((nextIsNote ? '已转为记事，不再进入待办' : '已转为待办') + localOnlyHint);
+    } catch (error) {
+      this.isNoteValue = !nextIsNote;
+      this.store.showToast('切换类型失败');
+    }
+  }
+
+  private openDuePicker(): void {
+    const parsed = this.dueAtValue !== null ? parseBusinessDateTime(this.dueAtValue) : null;
+    const initialDate = parsed !== null ? parsed : now();
+    const options: DatePickerDialogOptions = {
+      start: new Date(2020, 0, 1),
+      end: new Date(2099, 11, 31),
+      selected: initialDate,
+      showTime: true,
+      useMilitaryTime: true,
+      onDateAccept: (value: Date) => {
+        const picked = new Date(value.getTime());
+        picked.setSeconds(0, 0);
+        this.applyDueChange(formatDateTime(picked)).catch(() => {});
+      }
+    };
+    this.getUIContext().showDatePickerDialog(options);
+  }
+
+  private async applyDueChange(nextDue: string | null): Promise<void> {
+    const previous = this.dueAtValue;
+    if (previous === nextDue) {
+      return;
+    }
+    this.dueAtValue = nextDue;
+    if (this.isNewSticky || this.currentTaskId.length === 0) {
+      this.dirty = true;
+      return;
+    }
+    try {
+      await this.store.updateStickyDue(this.currentTaskId, nextDue);
+      const refreshed = this.store.getTaskById(this.currentTaskId);
+      if (refreshed !== null) {
+        this.dueAtValue = refreshed.dueAt;
+        this.reminderTimeValue = refreshed.reminderTime;
+      }
+      this.store.showToast(nextDue === null ? '已清除截止时间' : '已更新截止时间');
+    } catch (error) {
+      this.dueAtValue = previous;
+      this.store.showToast('更新截止时间失败');
+    }
+  }
+
+  private async handleCompleteSticky(): Promise<void> {
+    if (this.isNewSticky || this.currentTaskId.length === 0) {
+      return;
+    }
+    if (this.dirty) {
+      await this.saveNow(true);
+    }
+    const row = this.store.getTaskById(this.currentTaskId);
+    if (row === null) {
+      return;
+    }
+    await this.store.toggleTaskComplete(row);
+    const nowDone = row.status !== TaskStatus.COMPLETED;
+    this.completedValue = nowDone;
+    this.store.showToast(nowDone ? '已完成，已移入已办归档' : '已恢复为未完成');
+    if (nowDone) {
+      this.navPathStack.pop();
+    }
+  }
+
+  private isDueOverdue(): boolean {
+    return !this.completedValue && this.dueAtValue !== null && isOverdue(this.dueAtValue);
   }
 
   private copyNoteText(): void {
@@ -325,8 +433,109 @@ export struct StickyDetailView {
           }
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: 10 })
+        .padding({ left: 16, right: 16, bottom: 8 })
         .alignItems(VerticalAlign.Center)
+
+        // 记事/待办切换 + 截止时间 + 完成操作条（对齐 v3.2.5）
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Row({ space: 4 }) {
+            Text(this.isNoteValue ? '记事' : '待办')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.isNoteValue ? $r('app.color.semantic_violet_text') : $r('app.color.brand_text'))
+            Text(this.isNoteValue ? '· 转为待办' : '· 转为记事')
+              .fontSize(11)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .backgroundColor(this.isNoteValue ? $r('app.color.semantic_violet_soft') : $r('app.color.bg_surface'))
+          .borderRadius(999)
+          .border({ width: 1, color: $r('app.color.border_subtle') })
+          .margin({ right: 8, bottom: 6 })
+          .onClick(() => {
+            this.toggleNoteKind().catch(() => {});
+          })
+
+          if (this.dueAtValue !== null) {
+            Row({ space: 6 }) {
+              Text(`截止 ${formatRelativeBusinessTime(this.dueAtValue)}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.isDueOverdue()
+                  ? $r('app.color.semantic_danger_text')
+                  : $r('app.color.brand_text'))
+                .onClick(() => {
+                  this.openDuePicker();
+                })
+              Text('×')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.isDueOverdue()
+                  ? $r('app.color.semantic_danger_text')
+                  : $r('app.color.text_muted'))
+                .padding({ left: 2, right: 2 })
+                .onClick(() => {
+                  this.applyDueChange(null).catch(() => {});
+                })
+            }
+            .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+            .backgroundColor(this.isDueOverdue()
+              ? $r('app.color.semantic_danger_soft')
+              : $r('app.color.brand_soft'))
+            .borderRadius(999)
+            .border({
+              width: 1,
+              color: this.isDueOverdue()
+                ? $r('app.color.semantic_danger_border')
+                : $r('app.color.brand_border')
+            })
+            .margin({ right: 8, bottom: 6 })
+          } else {
+            Text('+ 截止时间')
+              .fontSize(11)
+              .fontColor($r('app.color.text_muted'))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(999)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .margin({ right: 8, bottom: 6 })
+              .onClick(() => {
+                this.openDuePicker();
+              })
+          }
+
+          if (this.reminderTimeValue !== null && this.reminderTimeValue !== this.dueAtValue) {
+            Text(`提醒 ${formatRelativeBusinessTime(this.reminderTimeValue)}`)
+              .fontSize(11)
+              .fontColor($r('app.color.text_muted'))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(999)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .margin({ right: 8, bottom: 6 })
+          }
+
+          if (!this.isNewSticky && this.currentTaskId.length > 0) {
+            Text(this.completedValue ? '已办 · 恢复' : '✓ 完成')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.completedValue
+                ? $r('app.color.text_muted')
+                : $r('app.color.semantic_success_text'))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.completedValue
+                ? $r('app.color.bg_surface')
+                : $r('app.color.semantic_success_soft'))
+              .borderRadius(999)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .margin({ bottom: 6 })
+              .onClick(() => {
+                this.handleCompleteSticky().catch(() => {});
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 4 })
 
         // 清单完成进度细条
         if (this.getChecklist() !== null) {

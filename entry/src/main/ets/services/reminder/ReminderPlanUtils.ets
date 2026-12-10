@@ -1,3 +1,4 @@
+import { MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
 import { daysUntil } from '../../common/countdown';
 import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
 import { isChinaWorkday } from '../../common/holidays';
@@ -9,7 +10,7 @@ import { TaskStatus } from '../../models/kinds';
 import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 
 export const OFFWORK_REVIEW_KEY = 'review:offwork';
-export const MIN_REMINDER_NOTIFICATION_ID = 100000;
+export { MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
 const MAX_REMINDER_NOTIFICATION_ID = 2147483646;
 const REMINDER_NOTIFICATION_ID_COUNT = MAX_REMINDER_NOTIFICATION_ID - MIN_REMINDER_NOTIFICATION_ID + 1;
 const MAX_FOREGROUND_DELAY_MS = 60000;

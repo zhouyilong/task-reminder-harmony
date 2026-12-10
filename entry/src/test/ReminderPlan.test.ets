@@ -20,6 +20,26 @@ function planAt(hour: number): ReminderPlan {
 
 export default function reminderPlanTest(): void {
   describe('ReminderPlan', (): void => {
+    it('suppressesStaleHolidayOccurrencesAndTheirAdvanceReminders', 0, (): void => {
+      const ref = new Date(2027, 1, 1);
+      const row = createDefaultRecurringRow('workday-only', '2027-01-01T09:00:00');
+      row.repeatMode = RepeatMode.MONTHLY;
+      row.scheduleDay = 5;
+      row.scheduleTime = '09:00';
+      row.nextTrigger = '2027-02-05T09:00:00';
+      row.repeatOptions = '{"advanceDays":2,"workdayOnly":true}';
+      expect(recurringReminderPlans(row, ref).length).assertEqual(0);
+      row.repeatOptions = '{"advanceDays":2}';
+      expect(recurringReminderPlans(row, ref).length).assertEqual(2);
+      row.repeatOptions = '{"advanceDays":2,"workdayOnly":true}';
+      row.scheduleDay = 14;
+      row.nextTrigger = '2027-02-14T09:00:00';
+      const plans = recurringReminderPlans(row, ref);
+      expect(plans.length).assertEqual(2);
+      expect(plans[0].triggerAt).assertEqual('2027-02-14T09:00:00');
+      expect(plans[1].triggerAt).assertEqual('2027-02-12T09:00:00');
+    });
+
     it('assignsStablePositiveIdsInTheReminderRange', 0, (): void => {
       const ids = new ReminderNotificationIds();
       const nextSession = new ReminderNotificationIds();

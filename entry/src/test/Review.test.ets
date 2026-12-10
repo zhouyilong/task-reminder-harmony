@@ -63,6 +63,27 @@ export default function reviewTest(): void {
       expect(reviewSubtitle(LAST_WEEK)).assertEqual('11/30 - 12/06');
     });
 
+    it('keepsCompletedNotesAndExcludesOpenNotesFromOverdueAndPlan', 0, (): void => {
+      const overdue = createDefaultTaskRow('overdue-note', '2026-11-30T09:00:00');
+      overdue.isNote = true;
+      overdue.dueAt = '2026-12-01T09:00:00';
+      const upcoming = createDefaultTaskRow('upcoming-note', overdue.createdAt);
+      upcoming.isNote = true;
+      upcoming.dueAt = '2026-12-08T09:00:00';
+      const completed = createDefaultTaskRow('completed-note', overdue.createdAt);
+      completed.isNote = true;
+      completed.status = TaskStatus.COMPLETED;
+      completed.completedAt = '2026-12-02T09:00:00';
+      const input: ReviewBuildInput = {
+        now: MONDAY, tasks: [overdue, upcoming, completed], recurringTasks: [], records: [], sessions: []
+      };
+      const data = buildReviewData(LAST_WEEK, input);
+      expect(data.overdueTotal).assertEqual(0);
+      expect(data.planTotal).assertEqual(0);
+      expect(data.completedTotal).assertEqual(1);
+      expect(data.completed[0].id).assertEqual(completed.id);
+    });
+
     it('buildsWeeklyCountsTruncatedListsAndEarliestRecurringPlan', 0, (): void => {
       const tasks: SyncTaskRow[] = [];
       for (let index = 0; index < 10; index++) {

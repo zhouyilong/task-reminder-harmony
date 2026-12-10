@@ -1,5 +1,5 @@
 import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
-import { SyncTaskRow } from '../../models/syncModels';
+import { isTodoTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
 
 @ComponentV2
@@ -147,7 +147,8 @@ export struct MineView {
   }
 
   private getPendingTaskCount(): number {
-    return this.store.tasks.filter((task: SyncTaskRow): boolean => task.status !== TaskStatus.COMPLETED).length;
+    return this.store.tasks.filter((task: SyncTaskRow): boolean =>
+      task.status !== TaskStatus.COMPLETED && isTodoTask(task)).length;
   }
 
   private getReviewSummary(): string {
@@ -463,7 +464,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.2.0',
+              value: 'v1.4.0',
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

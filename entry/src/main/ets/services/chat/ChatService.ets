@@ -11,6 +11,8 @@ import { ApiClient, ApiError } from '../http/ApiClient';
 
 const CONVERSATIONS = '/chat/conversations';
 const DEFAULT_SEARCH_LIMIT = 20;
+const CHAT_MAX_RETRIES = 2;
+const CHAT_RETRY_DELAY_MS = 250;
 
 export interface ChatMessageQuery {
   beforeId?: number;
@@ -23,18 +25,18 @@ export class ChatService {
   private activeConversation = '';
   private lastMessageId: number | null = null;
   private conversationVersion = 0;
-  private streamVersion = 0;
-  private needsCatchUp = false;
-  private readonly deliveredWhileCatchingUp = new Set<number>();
+  private readonly streamedMessageIds = new Set<number>();
 
   private readonly api: ApiClient;
+  private readonly retryDelayMs: number;
 
-  constructor(api: ApiClient) {
+  constructor(api: ApiClient, retryDelayMs: number = CHAT_RETRY_DELAY_MS) {
     this.api = api;
+    this.retryDelayMs = retryDelayMs;
   }
 
   async listContacts(): Promise<ChatContact[]> {
-    const contacts = await this.api.getJson<ChatContact[]>('/chat/contacts');
+    const contacts = await this.withNetworkRetry<ChatContact[]>(() => this.api.getJson<ChatContact[]>('/chat/contacts'));
     if (!Array.isArray(contacts) || contacts.some((contact: ChatContact) => !this.validContact(contact))) {
       throw this.invalidResponse();
     }
@@ -42,7 +44,8 @@ export class ChatService {
   }
 
   async listConversations(): Promise<ChatConversationSummary[]> {
-    const conversations = await this.api.getJson<ChatConversationSummary[]>(CONVERSATIONS);
+    const conversations = await this.withNetworkRetry<ChatConversationSummary[]>(() =>
+      this.api.getJson<ChatConversationSummary[]>(CONVERSATIONS));
     if (!Array.isArray(conversations)) {
       throw this.invalidResponse();
     }
@@ -54,8 +57,9 @@ export class ChatService {
 
   async openDirect(peerUserId: string): Promise<ChatConversationSummary> {
     const request: OpenDirectChatRequest = { peerUserId: peerUserId };
-    return this.validateConversation(await this.api.postJson<ChatConversationSummary>(CONVERSATIONS + '/direct',
-      request));
+    const result = await this.withNetworkRetry<ChatConversationSummary>(() =>
+      this.api.postJson<ChatConversationSummary>(CONVERSATIONS + '/direct', request));
+    return this.validateConversation(result);
   }
 
   async createGroup(name: string, memberIds: string[] = []): Promise<ChatConversationSummary> {
@@ -65,7 +69,8 @@ export class ChatService {
   }
 
   async getConversation(conversationId: string): Promise<ChatConversationDetail> {
-    const detail = await this.api.getJson<ChatConversationDetail>(this.path(conversationId));
+    const detail = await this.withNetworkRetry<ChatConversationDetail>(() =>
+      this.api.getJson<ChatConversationDetail>(this.path(conversationId)));
     if (!detail || !Array.isArray(detail.members) ||
       detail.members.some((member: ChatMember) => !this.validMember(member))) {
       throw this.invalidResponse();
@@ -80,8 +85,9 @@ export class ChatService {
       name: typeof update.name === 'string' ? this.groupName(update.name) : update.name,
       muted: update.muted
     };
-    return this.validateConversation(await this.api.patchJson<ChatConversationSummary>(this.path(conversationId),
-      request));
+    const result = await this.withNetworkRetry<ChatConversationSummary>(() =>
+      this.api.patchJson<ChatConversationSummary>(this.path(conversationId), request));
+    return this.validateConversation(result);
   }
 
   async listMessages(conversationId: string, query: ChatMessageQuery = {}): Promise<ChatMessagePage> {
@@ -90,7 +96,7 @@ export class ChatService {
     if (version === this.conversationVersion && conversationId === this.activeConversation &&
       query.beforeId === undefined && query.afterId === undefined && query.aroundId === undefined) {
       const newest = page.messages[page.messages.length - 1]?.id ?? 0;
-      this.lastMessageId = Math.max(this.lastMessageId ?? 0, newest);
+      this.advanceMessageCursor(newest);
     }
     return page;
   }
@@ -101,8 +107,8 @@ export class ChatService {
       throw new ApiError(0, 'invalid_message_ids', '请选择 1 至 100 条要隐藏的消息');
     }
     const payload: HideChatMessagesRequest = { messageIds: ids };
-    const result = await this.api.postJson<HideChatMessagesResponse>(this.path(conversationId) + '/messages/hide',
-      payload);
+    const result = await this.withNetworkRetry<HideChatMessagesResponse>(() =>
+      this.api.postJson<HideChatMessagesResponse>(this.path(conversationId) + '/messages/hide', payload));
     if (!result || result.conversationId !== conversationId || !this.validIds(result.messageIds) ||
       result.messageIds.some((id: number): boolean => !ids.includes(id))) {
       throw this.invalidResponse();
@@ -111,7 +117,8 @@ export class ChatService {
   }
 
   async clearConversation(conversationId: string): Promise<ClearChatResponse> {
-    const result = await this.api.postJson<ClearChatResponse>(this.path(conversationId) + '/clear');
+    const result = await this.withNetworkRetry<ClearChatResponse>(() =>
+      this.api.postJson<ClearChatResponse>(this.path(conversationId) + '/clear'));
     if (!result || result.conversationId !== conversationId || !this.validId(result.clearedBeforeId, true)) {
       throw this.invalidResponse();
     }
@@ -126,8 +133,9 @@ export class ChatService {
     }
     const pageSize = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : DEFAULT_SEARCH_LIMIT;
     const before = beforeId === undefined ? '' : '&beforeId=' + beforeId.toString();
-    const page = await this.api.getJson<ChatSearchPage>(this.path(conversationId) + '/messages/search?q=' +
-      encodeURIComponent(query) + before + '&limit=' + pageSize.toString());
+    const page = await this.withNetworkRetry<ChatSearchPage>(() =>
+      this.api.getJson<ChatSearchPage>(this.path(conversationId) + '/messages/search?q=' +
+        encodeURIComponent(query) + before + '&limit=' + pageSize.toString()));
     this.validatePage(page, conversationId);
     return page;
   }
@@ -145,25 +153,21 @@ export class ChatService {
     const request: SendChatMessageRequest = {
       content: content, clientMsgId: clientMsgId, replyToId: input.replyToId
     };
-    try {
-      return await this.postMessage(conversationId, request);
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'network_error') {
-        // The first request may have committed before the connection dropped.
-        return this.postMessage(conversationId, request);
-      }
-      throw error as Error;
-    }
+    const message = await this.withNetworkRetry<ChatMessage>(() =>
+      this.api.postJson<ChatMessage>(this.path(conversationId) + '/messages', request));
+    return this.validateMessage(message, conversationId);
   }
 
   async recallMessage(conversationId: string, messageId: number): Promise<ChatMessage> {
-    const message = await this.api.postJson<ChatMessage>(this.path(conversationId) + `/messages/${messageId}/recall`);
+    const message = await this.withNetworkRetry<ChatMessage>(() =>
+      this.api.postJson<ChatMessage>(this.path(conversationId) + `/messages/${messageId}/recall`));
     return this.validateMessage(message, conversationId);
   }
 
   async markRead(conversationId: string, lastReadMsgId: number): Promise<MarkChatReadResponse> {
     const request: MarkChatReadRequest = { lastReadMsgId: lastReadMsgId };
-    const result = await this.api.postJson<MarkChatReadResponse>(this.path(conversationId) + '/read', request);
+    const result = await this.withNetworkRetry<MarkChatReadResponse>(() =>
+      this.api.postJson<MarkChatReadResponse>(this.path(conversationId) + '/read', request));
     if (!result || result.conversationId !== conversationId || !this.validId(result.lastReadMsgId, true) ||
       !this.validId(result.unreadCount, true)) {
       throw this.invalidResponse();
@@ -176,15 +180,10 @@ export class ChatService {
     if (id !== this.activeConversation || lastMessageId !== undefined) {
       this.conversationVersion++;
       this.activeConversation = id;
-      this.deliveredWhileCatchingUp.clear();
+      this.streamedMessageIds.clear();
       this.lastMessageId = id.length > 0 && lastMessageId !== undefined && this.validId(lastMessageId, true) ?
         lastMessageId : null;
     }
-  }
-
-  markStreamGap(): void {
-    this.streamVersion++;
-    this.needsCatchUp = true;
   }
 
   recordEvent(event: ChatEventPayload): boolean {
@@ -193,21 +192,16 @@ export class ChatService {
       message.conversationId !== this.activeConversation || this.lastMessageId === null) {
       return true;
     }
-    if (message.id <= this.lastMessageId || this.deliveredWhileCatchingUp.has(message.id)) {
+    if (message.id <= this.lastMessageId || this.streamedMessageIds.has(message.id)) {
       return false;
     }
-    if (this.needsCatchUp) {
-      this.deliveredWhileCatchingUp.add(message.id);
-    } else {
-      this.lastMessageId = message.id;
-    }
+    // SSE can deliver a newer message before REST has filled a gap.
+    this.streamedMessageIds.add(message.id);
     return true;
   }
 
-  async catchUpActiveConversation(onMessage: (message: ChatMessage) => boolean,
-    streamConnected: boolean): Promise<void> {
+  async catchUpActiveConversation(onMessage: (message: ChatMessage) => boolean): Promise<void> {
     const version = this.conversationVersion;
-    const stream = this.streamVersion;
     const conversationId = this.activeConversation;
     if (!conversationId || this.lastMessageId === null) {
       return;
@@ -223,25 +217,18 @@ export class ChatService {
         if (message.id <= cursor) {
           throw this.invalidResponse();
         }
-        if (!this.deliveredWhileCatchingUp.has(message.id) && message.id > (this.lastMessageId ?? 0) &&
+        if (!this.streamedMessageIds.has(message.id) && message.id > (this.lastMessageId ?? 0) &&
           !onMessage(message)) {
           return;
         }
         if (version !== this.conversationVersion) {
           return;
         }
-        this.deliveredWhileCatchingUp.delete(message.id);
         cursor = message.id;
         this.lastMessageId = Math.max(this.lastMessageId ?? 0, cursor);
       }
+      this.advanceMessageCursor(cursor);
       if (!page.hasMore) {
-        if (streamConnected && stream === this.streamVersion) {
-          for (const id of this.deliveredWhileCatchingUp) {
-            this.lastMessageId = Math.max(this.lastMessageId ?? 0, id);
-          }
-          this.deliveredWhileCatchingUp.clear();
-          this.needsCatchUp = false;
-        }
         return;
       }
       if (page.messages.length === 0) {
@@ -287,9 +274,35 @@ export class ChatService {
     }
   }
 
-  private async postMessage(conversationId: string, request: SendChatMessageRequest): Promise<ChatMessage> {
-    const message = await this.api.postJson<ChatMessage>(this.path(conversationId) + '/messages', request);
-    return this.validateMessage(message, conversationId);
+  private advanceMessageCursor(id: number): void {
+    const cursor = Math.max(this.lastMessageId ?? 0, id);
+    this.lastMessageId = cursor;
+    for (const streamedId of this.streamedMessageIds) {
+      if (streamedId <= cursor) {
+        this.streamedMessageIds.delete(streamedId);
+      }
+    }
+  }
+
+  private async withNetworkRetry<T>(operation: () => Promise<T>): Promise<T> {
+    const session = this.api.getSessionRevision();
+    for (let attempt = 0; ; attempt++) {
+      if (session !== this.api.getSessionRevision()) {
+        throw new ApiError(0, 'session_changed', '会话已切换');
+      }
+      try {
+        return await operation();
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'network_error' || attempt >= CHAT_MAX_RETRIES) {
+          throw error as Error;
+        }
+        if (this.retryDelayMs > 0) {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(() => resolve(), this.retryDelayMs);
+          });
+        }
+      }
+    }
   }
 
   private async fetchMessages(conversationId: string, query: ChatMessageQuery): Promise<ChatMessagePage> {
@@ -305,7 +318,8 @@ export class ChatService {
       parameters.push('limit=' + query.limit.toString());
     }
     const suffix = parameters.length === 0 ? '' : '?' + parameters.join('&');
-    const page = await this.api.getJson<ChatMessagePage>(this.path(conversationId) + '/messages' + suffix);
+    const page = await this.withNetworkRetry<ChatMessagePage>(() =>
+      this.api.getJson<ChatMessagePage>(this.path(conversationId) + '/messages' + suffix));
     this.validatePage(page, conversationId);
     if (page.hasNewer !== undefined && typeof page.hasNewer !== 'boolean') {
       throw this.invalidResponse();

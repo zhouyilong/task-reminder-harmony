@@ -61,6 +61,10 @@ export class ApiClient {
     return this.token;
   }
 
+  getSessionRevision(): number {
+    return this.session;
+  }
+
   resetSession(): void {
     this.session++;
     this.token = '';

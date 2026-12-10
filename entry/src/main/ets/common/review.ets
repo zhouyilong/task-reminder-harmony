@@ -247,6 +247,9 @@ export function buildReviewData(request: ReviewRequest, input: ReviewBuildInput)
       }
       continue;
     }
+    if (task.isNote === true) {
+      continue;
+    }
     const anchor = taskAnchorTime(task);
     if (anchor !== null && compareBusinessDateTime(anchor, null) > 0) {
       if (compareBusinessDateTime(anchor, nowText) < 0) {

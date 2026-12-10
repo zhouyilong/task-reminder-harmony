@@ -3,7 +3,8 @@ import {
   filterTasksForQuadrant, groupTasksByQuadrant, QuadrantDef, QuadrantKey, QUADRANTS
 } from '../../common/quadrant';
 import { TaskItemCard } from '../../components/TaskItemCard';
-import { SyncTaskRow } from '../../models/syncModels';
+import { TaskStatus } from '../../models/kinds';
+import { isTodoTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
 interface QuadrantTheme {
@@ -64,7 +65,7 @@ export struct QuadrantView {
     const projects = new Set<string>();
     for (let i = 0; i < this.store.tasks.length; i++) {
       const task = this.store.tasks[i];
-      if (task.project.length > 0 && task.deletedAt === null) {
+      if (task.project.length > 0 && task.deletedAt === null && task.status !== TaskStatus.COMPLETED && isTodoTask(task)) {
         projects.add(task.project);
       }
     }
@@ -75,7 +76,7 @@ export struct QuadrantView {
     const tags = new Set<string>();
     for (let i = 0; i < this.store.tasks.length; i++) {
       const task = this.store.tasks[i];
-      if (task.deletedAt !== null) {
+      if (task.deletedAt !== null || task.status === TaskStatus.COMPLETED || !isTodoTask(task)) {
         continue;
       }
       const parsed = tagsFromDb(task.tags);

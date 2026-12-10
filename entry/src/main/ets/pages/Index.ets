@@ -4,6 +4,7 @@ import {
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
 import { ReviewModal } from '../components/ReviewModal';
 import { NotificationTarget } from '../common/notificationTarget';
+import { isNoteTask } from '../models/syncModels';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
 import { LoginView } from '../views/auth/LoginView';
@@ -16,7 +17,7 @@ import {
 } from '../views/more/MoreSubViews';
 import { QuadrantView } from '../views/quadrant/QuadrantView';
 import { StickiesView } from '../views/stickies/StickiesView';
-import { StickyDetailView } from '../views/stickies/StickyDetailView';
+import { StickyDetailView, StickyRouteParam } from '../views/stickies/StickyDetailView';
 import { RecurringDetailView } from '../views/tasks/RecurringDetailView';
 import { TaskDetailView } from '../views/tasks/TaskDetailView';
 import { TasksView } from '../views/tasks/TasksView';
@@ -58,8 +59,9 @@ struct Index {
     const param: RouteParamId = { id: target.id };
     this.navPathStack.clear();
     if (target.kind === 'task') {
-      if (this.store.getTaskById(target.id) !== null) {
-        this.navPathStack.pushPathByName('TaskDetailPage', param);
+      const targetTask = this.store.getTaskById(target.id);
+      if (targetTask !== null) {
+        this.navPathStack.pushPathByName(isNoteTask(targetTask) ? 'StickyDetailPage' : 'TaskDetailPage', param);
       } else {
         this.store.activeTabIndex = 0;
         this.store.showToast('该待办已不存在');
@@ -153,7 +155,10 @@ struct Index {
     } else if (name === 'RecurringDetailPage') {
       RecurringDetailView({ recurringId: (param as RouteParamId).id });
     } else if (name === 'StickyDetailPage') {
-      StickyDetailView({ taskId: (param as RouteParamId).id });
+      StickyDetailView({
+        taskId: (param as StickyRouteParam).id,
+        initialIsNote: (param as StickyRouteParam).isNote === true
+      });
     } else if (name === 'ChatThreadPage') {
       ChatThreadView({ conversationId: (param as RouteParamId).id });
     } else if (name === 'ChatContactsPage') {

@@ -70,5 +70,15 @@ export default function quadrantTest(): void {
       expect(filterTasksForQuadrant([row], '回顾', 'te', '').length).assertEqual(0);
       expect(filterTasksForQuadrant([row], '', '', 'road').length).assertEqual(0);
     });
+
+    it('excludesOpenNotesFromFiltersAndGroups', 0, (): void => {
+      const todo = quadrantTask('todo', 3, true);
+      const note = quadrantTask('note', 3, true);
+      note.isNote = true;
+      expect(filterTasksForQuadrant([note, todo], '', '', '').length).assertEqual(1);
+      const results = groupTasksByQuadrant([note, todo]).get('do') ?? [];
+      expect(results.length).assertEqual(1);
+      expect(results[0].id).assertEqual(todo.id);
+    });
   });
 }

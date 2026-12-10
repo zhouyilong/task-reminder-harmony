@@ -2,13 +2,15 @@ import { resolveDisplayStickyColor } from '../../common/normalize';
 import { STICKY_COLOR_THEMES, StickyColorTheme } from '../../components/StickyColorPalette';
 import { StickyNoteCard } from '../../components/StickyNoteCard';
 import { TaskStatus } from '../../models/kinds';
-import { SyncTaskRow } from '../../models/syncModels';
-import { AppStore, RouteParamId } from '../../stores/AppStore';
+import { isNoteTask, isTodoTask, SyncTaskRow } from '../../models/syncModels';
+import { AppStore } from '../../stores/AppStore';
+import { StickyRouteParam } from './StickyDetailView';
 
 @ComponentV2
 export struct StickiesView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local selectedKind: string = 'all';
   @Local selectedColor: string = 'all';
 
   private getStickyTasks(): SyncTaskRow[] {
@@ -18,13 +20,36 @@ export struct StickiesView {
       if (task.status === TaskStatus.COMPLETED) {
         continue;
       }
-      if (task.stickyContent.trim().length > 0 || task.stickyColor.length > 0) {
+      if (task.stickyContent.trim().length > 0 || task.stickyColor.length > 0 || isNoteTask(task)) {
+        if (this.selectedKind === 'notes' && !isNoteTask(task)) {
+          continue;
+        }
+        if (this.selectedKind === 'todos' && !isTodoTask(task)) {
+          continue;
+        }
         if (this.selectedColor === 'all' || resolveDisplayStickyColor(task.stickyColor) === this.selectedColor) {
           result.push(task);
         }
       }
     }
     return result;
+  }
+
+  private getEmptyTitle(): string {
+    if (this.selectedKind === 'notes') {
+      return '暂无记事便签';
+    }
+    if (this.selectedKind === 'todos') {
+      return '暂无待办便签';
+    }
+    return '暂无云端便签';
+  }
+
+  private getEmptyHint(): string {
+    if (this.selectedKind === 'notes') {
+      return '点击右上角「+ 记事」创建，记事不会进入待办与四象限';
+    }
+    return '点击右下角 + 新建一张便签，将自动与桌面端同步';
   }
 
   private getColumnItems(colIndex: number): SyncTaskRow[] {
@@ -55,6 +80,20 @@ export struct StickiesView {
 
         Blank()
 
+        Button('+ 记事')
+          .type(ButtonType.Capsule)
+          .height(34)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.semantic_violet_text'))
+          .backgroundColor($r('app.color.semantic_violet_soft'))
+          .padding({ left: 12, right: 12 })
+          .margin({ right: 8 })
+          .onClick(() => {
+            const param: StickyRouteParam = { id: '', isNote: true };
+            this.navPathStack.pushPathByName('StickyDetailPage', param);
+          })
+
         Button('搜')
           .type(ButtonType.Circle)
           .width(34)
@@ -70,27 +109,70 @@ export struct StickiesView {
       .width('100%')
       .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
 
-      // 6 色筛选条
+      // 类型 + 6 色筛选条
       Scroll() {
         Row({ space: 8 }) {
           Text('全部')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.selectedColor === 'all'
+            .fontColor(this.selectedKind === 'all'
               ? $r('app.color.text_on_brand')
               : $r('app.color.text_primary'))
-            .backgroundColor(this.selectedColor === 'all'
+            .backgroundColor(this.selectedKind === 'all'
               ? $r('app.color.brand_primary')
               : $r('app.color.bg_surface'))
-            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .padding({ left: 13, right: 13, top: 6, bottom: 6 })
             .borderRadius(999)
             .border({
               width: 1,
-              color: this.selectedColor === 'all' ? $r('app.color.brand_primary') : $r('app.color.border_subtle')
+              color: this.selectedKind === 'all' ? $r('app.color.brand_primary') : $r('app.color.border_subtle')
             })
             .onClick(() => {
-              this.selectedColor = 'all';
+              this.selectedKind = 'all';
             })
+
+          Text('记事')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.selectedKind === 'notes'
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.semantic_violet_text'))
+            .backgroundColor(this.selectedKind === 'notes'
+              ? $r('app.color.semantic_violet')
+              : $r('app.color.semantic_violet_soft'))
+            .padding({ left: 13, right: 13, top: 6, bottom: 6 })
+            .borderRadius(999)
+            .border({
+              width: 1,
+              color: this.selectedKind === 'notes' ? $r('app.color.semantic_violet') : $r('app.color.border_subtle')
+            })
+            .onClick(() => {
+              this.selectedKind = this.selectedKind === 'notes' ? 'all' : 'notes';
+            })
+
+          Text('待办便签')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.selectedKind === 'todos'
+              ? $r('app.color.text_on_brand')
+              : $r('app.color.text_primary'))
+            .backgroundColor(this.selectedKind === 'todos'
+              ? $r('app.color.brand_primary')
+              : $r('app.color.bg_surface'))
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(999)
+            .border({
+              width: 1,
+              color: this.selectedKind === 'todos' ? $r('app.color.brand_primary') : $r('app.color.border_subtle')
+            })
+            .onClick(() => {
+              this.selectedKind = this.selectedKind === 'todos' ? 'all' : 'todos';
+            })
+
+          Row()
+            .width(1)
+            .height(16)
+            .backgroundColor($r('app.color.border_subtle'))
 
           ForEach(STICKY_COLOR_THEMES, (theme: StickyColorTheme) => {
             Row({ space: 6 }) {
@@ -117,7 +199,7 @@ export struct StickiesView {
                 : $r('app.color.border_subtle')
             })
             .onClick(() => {
-              this.selectedColor = theme.key;
+              this.selectedColor = this.selectedColor === theme.key ? 'all' : theme.key;
             })
           }, (theme: StickyColorTheme) => theme.key)
         }
@@ -130,11 +212,11 @@ export struct StickiesView {
 
       if (this.getStickyTasks().length === 0) {
         Column({ space: 10 }) {
-          Text('暂无云端便签')
+          Text(this.getEmptyTitle())
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
-          Text('点击右下角 + 新建一张便签，将自动与桌面端同步')
+          Text(this.getEmptyHint())
             .fontSize(12)
             .fontColor($r('app.color.text_muted'))
         }
@@ -150,11 +232,12 @@ export struct StickiesView {
                 StickyNoteCard({
                   task: task,
                   onOpenSticky: (t: SyncTaskRow) => {
-                    const param: RouteParamId = { id: t.id };
+                    const param: StickyRouteParam = { id: t.id };
                     this.navPathStack.pushPathByName('StickyDetailPage', param);
                   }
                 })
-              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}`)
+              }, (task: SyncTaskRow) =>
+                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
@@ -165,11 +248,12 @@ export struct StickiesView {
                 StickyNoteCard({
                   task: task,
                   onOpenSticky: (t: SyncTaskRow) => {
-                    const param: RouteParamId = { id: t.id };
+                    const param: StickyRouteParam = { id: t.id };
                     this.navPathStack.pushPathByName('StickyDetailPage', param);
                   }
                 })
-              }, (task: SyncTaskRow) => `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}`)
+              }, (task: SyncTaskRow) =>
+                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)

@@ -42,6 +42,19 @@ export interface ChatMessage {
   recalledBy: string | null;
 }
 
+export type PendingChatStatus = 'sending' | 'failed';
+
+export interface PendingChatMessage {
+  clientMsgId: string;
+  conversationId: string;
+  content: string;
+  replyToId: number | null;
+  replyTo: ChatReplyPreview | null;
+  createdAt: string;
+  status: PendingChatStatus;
+  errorMessage: string;
+}
+
 export interface ChatConversationSummary {
   id: string;
   kind: ChatConversationKindValue;

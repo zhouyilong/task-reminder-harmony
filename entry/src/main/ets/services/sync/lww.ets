@@ -66,7 +66,8 @@ export function taskContentEqual(a: SyncTaskRow, b: SyncTaskRow): boolean {
     a.stickyColor === b.stickyColor &&
     sameNumber(a.sortOrder, b.sortOrder) &&
     a.project === b.project &&
-    a.urgent === b.urgent;
+    a.urgent === b.urgent &&
+    (a.isNote === true) === (b.isNote === true);
 }
 
 export function recurringContentEqual(a: SyncRecurringTaskRow, b: SyncRecurringTaskRow): boolean {

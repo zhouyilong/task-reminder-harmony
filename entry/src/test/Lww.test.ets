@@ -2,7 +2,7 @@ import { describe, expect, it } from '@ohos/hypium';
 import { EXPIRED_TOMBSTONE_TIME } from '../main/ets/common/constants';
 import {
   cloneRecurringRow, cloneTaskRow, cloneTimeSessionRow, createDefaultRecordRow, createDefaultRecurringRow,
-  createDefaultTaskRow, createDefaultTimeSessionRow
+  createDefaultTaskRow, createDefaultTimeSessionRow, isNoteTask, isTodoTask
 } from '../main/ets/models/syncModels';
 import {
   effectiveCompareTime, isIncomingNewer, recordContentEqual, recurringContentEqual, shouldOverwriteRecord,
@@ -14,6 +14,24 @@ const LATE: string = '2026-11-27T12:00:00';
 
 export default function lwwTest(): void {
   describe('Lww', () => {
+    it('classifiesNotesWithoutCollapsingTheOptionalSyncField', 0, (): void => {
+      const task = createDefaultTaskRow('note', EARLY);
+      expect(task.isNote).assertNull();
+      expect(isTodoTask(task)).assertTrue();
+      expect(isNoteTask(task)).assertFalse();
+      const incoming = cloneTaskRow(task);
+      incoming.isNote = undefined;
+      expect(isTodoTask(incoming)).assertTrue();
+      expect(cloneTaskRow(incoming).isNote === undefined).assertTrue();
+      incoming.isNote = false;
+      expect(isTodoTask(incoming)).assertTrue();
+      expect(taskContentEqual(task, incoming)).assertTrue();
+      incoming.isNote = true;
+      expect(isNoteTask(cloneTaskRow(incoming))).assertTrue();
+      expect(isTodoTask(incoming)).assertFalse();
+      expect(taskContentEqual(task, incoming)).assertFalse();
+    });
+
     it('takesTheLaterTimestampOrFallsBackForInvalidMetadata', 0, () => {
       expect(effectiveCompareTime(EARLY, LATE, null)).assertEqual(LATE);
       expect(effectiveCompareTime(LATE, EARLY, null)).assertEqual(LATE);

@@ -17,7 +17,7 @@ import {
 import { SyncStatusBadge } from '../../components/SyncStatusBadge';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { SyncStatusCode, TaskStatus } from '../../models/kinds';
-import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
+import { isTodoTask, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
 interface TimelineEntry {
@@ -48,7 +48,7 @@ export struct TodayView {
     const result: SyncTaskRow[] = [];
     for (let i = 0; i < this.store.tasks.length; i++) {
       const task = this.store.tasks[i];
-      if (task.status === TaskStatus.COMPLETED) {
+      if (task.status === TaskStatus.COMPLETED || !isTodoTask(task)) {
         continue;
       }
       const anchor = task.dueAt ?? task.reminderTime;
@@ -65,7 +65,7 @@ export struct TodayView {
     const result: SyncTaskRow[] = [];
     for (let i = 0; i < this.store.tasks.length; i++) {
       const task = this.store.tasks[i];
-      if (task.status === TaskStatus.COMPLETED) {
+      if (task.status === TaskStatus.COMPLETED || !isTodoTask(task)) {
         continue;
       }
       const anchor = task.dueAt ?? task.reminderTime;

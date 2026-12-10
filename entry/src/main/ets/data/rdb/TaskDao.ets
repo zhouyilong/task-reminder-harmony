@@ -11,6 +11,7 @@ import { SyncRowDao } from './SyncRowDao';
 
 export interface TaskUpdatePatch {
   reminderOffsets?: string | null;
+  isNote?: boolean;
   description?: string;
   type?: TaskTypeValue;
   status?: TaskStatusValue;
@@ -57,6 +58,10 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     return row;
   }
 
+  async setNote(id: string, isNote: boolean): Promise<boolean> {
+    return this.update(id, { isNote: isNote });
+  }
+
   update(id: string, patch: TaskUpdatePatch, expectedCursor?: SyncTaskRow): Promise<boolean> {
     return this.updateLocal(id, (row: SyncTaskRow): relationalStore.ValuesBucket | null => {
       if (row.deletedAt !== null || (expectedCursor !== undefined &&
@@ -90,7 +95,8 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       if (patch.priority !== undefined) {
         values['priority'] = normalizePriority(patch.priority);
       }
-      if (patch.dueAt !== undefined) {
+      const dueChanged = patch.dueAt !== undefined && patch.dueAt !== row.dueAt;
+      if (patch.dueAt !== undefined && dueChanged) {
         values['due_at'] = patch.dueAt;
       }
       if (patch.stickyColor !== undefined) {
@@ -105,10 +111,17 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       if (patch.urgent !== undefined) {
         values['urgent'] = patch.urgent;
       }
-      if (patch.reminderOffsets !== undefined || patch.dueAt === null) {
-        values['reminder_offsets'] = this.checkedOptions(patch.reminderOffsets ?? null);
+      if (patch.isNote !== undefined && (row.isNote === true) !== patch.isNote) {
+        values['is_note'] = patch.isNote ? 1 : null;
       }
-      if (patch.reminderOffsets !== undefined || patch.dueAt !== undefined) {
+      if (patch.dueAt === null) {
+        if (row.reminderOffsets !== null && row.reminderOffsets !== undefined) {
+          values['reminder_offsets'] = null;
+        }
+      } else if (patch.reminderOffsets !== undefined) {
+        values['reminder_offsets'] = this.checkedOptions(patch.reminderOffsets);
+      }
+      if (patch.dueAt !== null && (patch.reminderOffsets !== undefined || dueChanged)) {
         const dueAt = patch.dueAt === undefined ? row.dueAt : patch.dueAt;
         const rawOffsets = patch.reminderOffsets === undefined ? row.reminderOffsets : patch.reminderOffsets;
         const next = nextReminderCursor(dueAt, reminderOffsetsFromDb(rawOffsets));
@@ -146,6 +159,7 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     return {
       id: this.text(rows, 'id'),
       reminderOffsets: this.nullableText(rows, 'reminder_offsets'),
+      isNote: (this.nullableNumber(rows, 'is_note') ?? 0) !== 0 ? true : null,
       description: this.text(rows, 'description'),
       type: this.text(rows, 'type'),
       status: this.text(rows, 'status'),
@@ -219,6 +233,12 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     };
     if (row.reminderOffsets !== undefined) {
       values['reminder_offsets'] = this.checkedOptions(row.reminderOffsets);
+    }
+    if (row.isNote !== undefined) {
+      if (!this.validField(row.isNote, 'boolean', true)) {
+        throw new Error('isNote 字段格式无效');
+      }
+      values['is_note'] = row.isNote === true ? 1 : null;
     }
     return values;
   }

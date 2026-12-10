@@ -3,6 +3,10 @@ import { relationalStore } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
 import { notificationManager } from '@kit.NotificationKit';
+import {
+  ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationKey, chatNotificationLabel,
+  ChatNotificationTracker, dedupeNotificationKeys, matchAllChatNotifications, matchChatNotificationsForConversation
+} from '../common/chatNotification';
 import { SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
 import { Logger } from '../common/logger';
 import { normalizeServerUrl } from '../common/normalize';
@@ -17,20 +21,20 @@ import { SyncMetaDao } from '../data/rdb/SyncMetaDao';
 import { TaskDao } from '../data/rdb/TaskDao';
 import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
-import { ChatEventPayload, ChatMessage } from '../models/chatModels';
+import { ChatConversationSummary, ChatEventPayload, ChatMessage } from '../models/chatModels';
 import { ChatMessageType, SyncStatusCode } from '../models/kinds';
 import { HealthResponse, SyncEventPayload, SyncTaskRow, SyncTimeSessionRow, UserInfo } from '../models/syncModels';
 import { AuthService } from './auth/AuthService';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
 import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
-import { MIN_REMINDER_NOTIFICATION_ID } from './reminder/ReminderPlanUtils';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
 import { SyncEngine, SyncHooks, SyncResult } from './sync/SyncEngine';
 
 const SYNC_RETRY_MIN_SECONDS = 5;
 const SYNC_RETRY_MAX_SECONDS = 60;
+const NOTIFICATION_WANT_URI_KEY = 'ohos.notificationManager.wantUri';
 
 export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
@@ -40,6 +44,7 @@ export interface RuntimeCallbacks {
   onSseStateChange?: (connected: boolean) => void;
   onChatEvent?: (event: ChatEventPayload) => void;
   onChatReconnect?: () => void;
+  onChatAccountClosed?: () => void;
   onAuthRequired?: () => void;
   onReminderQuotaChange?: (status: ReminderQuotaStatus) => void;
   onReminderFired?: (title: string, content: string) => void;
@@ -61,6 +66,7 @@ class AccountRuntime {
   syncFlight: Promise<SyncResult> | null = null;
   syncAgain = false;
   chatFlight: Promise<void> | null = null;
+  readonly chatNotificationPublications = new Set<Promise<void>>();
   chatCatchUpAgain = false;
   chatRetryTimer = -1;
   reminderTimer = -1;
@@ -92,6 +98,7 @@ export class AppRuntime {
   private readonly api = new ApiClient();
   private readonly auth = new AuthService(this.api, this.prefs, new TokenVault(), () => this.handleAuthRequired());
   private readonly chat = new ChatService(this.api);
+  private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
   private context: common.UIAbilityContext | null = null;
   private account: AccountRuntime | null = null;
@@ -100,6 +107,7 @@ export class AppRuntime {
   private lifecycle: Promise<void> = Promise.resolve();
   private ready = false;
   private foreground = true;
+  private needsNotificationReconcile = false;
   private syncStatus = SyncStatusCode.LOCAL;
   private syncOfflineReason = '';
   private sseOfflineReason = '';
@@ -136,6 +144,11 @@ export class AppRuntime {
 
   onForeground(): void {
     this.foreground = true;
+    this.needsNotificationReconcile = true;
+    const activeChatId = this.chatNotifications.getActiveConversationId();
+    if (activeChatId.length > 0) {
+      this.clearChatNotifications(activeChatId).catch(() => {});
+    }
     this.observeNetwork();
     const account = this.account;
     if (account !== null) {
@@ -148,7 +161,6 @@ export class AppRuntime {
 
   onBackground(): void {
     this.foreground = false;
-    this.chat.markStreamGap();
     this.sse.disconnect();
     const account = this.account;
     if (account !== null) {
@@ -321,6 +333,108 @@ export class AppRuntime {
     return this.chat;
   }
 
+  setActiveChatConversation(conversationId: string | null, lastMessageId?: number): void {
+    this.chat.setActiveConversation(conversationId, lastMessageId);
+    this.chatNotifications.setActiveConversation(conversationId);
+    if (conversationId) {
+      this.clearChatNotifications(conversationId).catch(() => {});
+    }
+  }
+
+  async clearChatNotifications(conversationId: string, upToMessageId?: number): Promise<void> {
+    if (conversationId.length === 0) {
+      return;
+    }
+    const account = this.account;
+    const keys: ChatNotificationKey[] = this.chatNotifications.consumeConversation(conversationId, upToMessageId);
+    if (upToMessageId === undefined) {
+      try {
+        await notificationManager.cancelGroup(chatNotificationGroupName(conversationId));
+      } catch {
+        // Individual cancellations also cover devices where the group is already absent.
+      }
+    }
+    if (this.account !== account) {
+      return;
+    }
+    try {
+      const active = await this.listActiveNotificationMeta();
+      keys.push(...matchChatNotificationsForConversation(active, conversationId, upToMessageId));
+    } catch {
+      // Cancel tracked notifications even if the system list is unavailable.
+    }
+    await this.cancelChatNotificationKeys(keys, account);
+  }
+
+  async reconcileChatReadWatermarks(conversations: ChatConversationSummary[]): Promise<void> {
+    const account = this.account;
+    const readConversations = conversations.filter((item: ChatConversationSummary): boolean => item.lastReadMsgId > 0);
+    const keys: ChatNotificationKey[] = [];
+    for (const conversation of readConversations) {
+      keys.push(...this.chatNotifications.consumeConversation(conversation.id, conversation.lastReadMsgId));
+    }
+    if (keys.length === 0 && (!this.needsNotificationReconcile || readConversations.length === 0)) {
+      return;
+    }
+    this.needsNotificationReconcile = false;
+    try {
+      const active = await this.listActiveNotificationMeta();
+      for (const conversation of readConversations) {
+        keys.push(...matchChatNotificationsForConversation(active, conversation.id, conversation.lastReadMsgId));
+      }
+    } catch {
+      if (this.account === account) {
+        this.needsNotificationReconcile = true;
+      }
+    }
+    await this.cancelChatNotificationKeys(keys, account);
+  }
+
+  async clearAllChatNotifications(): Promise<void> {
+    const account = this.account;
+    const keys: ChatNotificationKey[] = this.chatNotifications.consumeAll();
+    this.chatNotifications.reset();
+    this.needsNotificationReconcile = false;
+    try {
+      keys.push(...matchAllChatNotifications(await this.listActiveNotificationMeta()));
+    } catch {
+      // Fall back to notifications tracked during this session.
+    }
+    await this.cancelChatNotificationKeys(keys, account);
+  }
+
+  private async listActiveNotificationMeta(): Promise<ActiveNotificationMeta[]> {
+    const active = await notificationManager.getActiveNotifications();
+    return active.map((request: notificationManager.NotificationRequest): ActiveNotificationMeta => {
+      const extraInfo = request.extraInfo as Record<string, Object> | undefined;
+      const wantUri = extraInfo?.[NOTIFICATION_WANT_URI_KEY];
+      return {
+        id: request.id ?? -1,
+        label: request.label ?? '',
+        groupName: request.groupName ?? '',
+        wantUri: typeof wantUri === 'string' ? wantUri : ''
+      };
+    });
+  }
+
+  private async cancelChatNotificationKeys(keys: ChatNotificationKey[], account: AccountRuntime | null): Promise<void> {
+    for (const key of dedupeNotificationKeys(keys)) {
+      if (this.account !== account) {
+        return;
+      }
+      try {
+        await notificationManager.cancel(key.id, key.label);
+      } catch {
+        // The notification may already have been dismissed or cleared by its group.
+      }
+    }
+  }
+
+  catchUpActiveChat(): Promise<void> {
+    const account = this.account;
+    return account === null ? Promise.resolve() : this.catchUpChat(account, false);
+  }
+
   getTaskDao(): TaskDao {
     return this.requireAccount().tasks;
   }
@@ -398,6 +512,7 @@ export class AppRuntime {
       throw error as Error;
     }
     this.account = account;
+    this.needsNotificationReconcile = true;
     account.reminders.setForeground(this.foreground);
     this.queueReminders(account);
     this.notify(() => this.callbacks.onDataChanged?.());
@@ -409,10 +524,12 @@ export class AppRuntime {
     this.syncOfflineReason = '';
     this.sseOfflineReason = '';
     this.sse.disconnect();
-    this.chat.setActiveConversation(null);
+    this.setActiveChatConversation(null);
     if (account === null) {
+      await this.clearAllChatNotifications();
       return;
     }
+    this.notify(() => this.callbacks.onChatAccountClosed?.());
     account.reminders.setForeground(false);
     account.sync.stop();
     this.cancelRecovery(account);
@@ -422,6 +539,9 @@ export class AppRuntime {
       account.reminderTimer = -1;
     }
     try {
+      // Finish any in-flight publication and its rollback before another account can publish.
+      await Promise.all(Array.from(account.chatNotificationPublications));
+      await this.clearAllChatNotifications();
       await account.reminders.cancelAll();
     } finally {
       await account.db.close();
@@ -457,8 +577,6 @@ export class AppRuntime {
           }
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
-        } else {
-          this.chat.markStreamGap();
         }
       },
       onSyncEvent: (event: SyncEventPayload) => {
@@ -478,7 +596,6 @@ export class AppRuntime {
               account.syncAgain = true;
             }
           }
-          this.chat.markStreamGap();
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
         }
@@ -487,8 +604,21 @@ export class AppRuntime {
         if (this.account === account && this.prefs.getSnapshot().chatEnabled) {
           const event = this.chat.parseEvent(data);
           if (event !== null && this.chat.recordEvent(event)) {
+            if (event.type === 'conversation_read' && event.userId === settings.activeUserId &&
+              event.conversationId && event.lastReadMsgId !== undefined) {
+              this.clearChatNotifications(event.conversationId, event.lastReadMsgId).catch(() => {});
+            } else if (event.type === 'conversation_cleared' && event.conversationId &&
+              event.clearedBeforeId !== undefined) {
+              this.clearChatNotifications(event.conversationId, event.clearedBeforeId).catch(() => {});
+            }
             this.notify(() => this.callbacks.onChatEvent?.(event));
-            this.publishChatNotification(account, event).catch(() => {});
+            if (event.type === 'message_created') {
+              const publication = this.publishChatNotification(account, event).catch(() => {});
+              account.chatNotificationPublications.add(publication);
+              publication.then(() => {
+                account.chatNotificationPublications.delete(publication);
+              });
+            }
           }
         }
       }
@@ -525,13 +655,13 @@ export class AppRuntime {
     }
   }
 
-  private catchUpChat(account: AccountRuntime): void {
+  private catchUpChat(account: AccountRuntime, tryAgain: boolean = true): Promise<void> {
     if (this.account !== account || !this.foreground || !this.prefs.getSnapshot().chatEnabled) {
-      return;
+      return Promise.resolve();
     }
     if (account.chatFlight !== null) {
-      account.chatCatchUpAgain = true;
-      return;
+      account.chatCatchUpAgain = account.chatCatchUpAgain || tryAgain;
+      return account.chatFlight;
     }
     this.cancelChatRetry(account);
     const flight = this.chat.catchUpActiveConversation((message: ChatMessage): boolean => {
@@ -542,8 +672,7 @@ export class AppRuntime {
         message: message };
       this.notify(() => this.callbacks.onChatEvent?.(event));
       return true;
-    }, this.sse.isConnected());
-    account.chatFlight = flight;
+    });
     const finish = (): void => {
       account.chatFlight = null;
       if (account.chatCatchUpAgain) {
@@ -551,9 +680,10 @@ export class AppRuntime {
         this.catchUpChat(account);
       }
     };
-    flight.then(finish, (error: Error) => {
+    account.chatFlight = flight.then(finish, (error: Error) => {
       finish();
-      if (this.account === account && this.foreground && account.chatRetryTimer < 0 && error instanceof ApiError &&
+      if (this.account === account && this.foreground && account.chatFlight === null &&
+        account.chatRetryTimer < 0 && error instanceof ApiError &&
         (error.code === 'network_error' || error.statusCode >= 500 || error.statusCode === 429)) {
         account.chatRetryTimer = setTimeout(() => {
           account.chatRetryTimer = -1;
@@ -561,6 +691,7 @@ export class AppRuntime {
         }, SYNC_RETRY_MIN_SECONDS * 1000);
       }
     });
+    return account.chatFlight;
   }
 
   private scheduleRecovery(account: AccountRuntime): void {
@@ -617,17 +748,26 @@ export class AppRuntime {
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd))) {
       return;
     }
-    if (!await notificationManager.isNotificationEnabled() || this.account !== account || !this.foreground) {
+    const conversationId = message.conversationId;
+    const clearRev = this.chatNotifications.getClearRevision(conversationId);
+    if (this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
+      return;
+    }
+    const notificationEnabled = await notificationManager.isNotificationEnabled();
+    if (!notificationEnabled || this.account !== account || !this.foreground ||
+      this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
       return;
     }
     const context = this.context;
     if (context === null) {
       return;
     }
-    const id = message.id % MIN_REMINDER_NOTIFICATION_ID;
-    const targetUri = buildTargetUri({ kind: 'chat', id: message.conversationId });
+    const id = chatNotificationId(message.id);
+    const label = chatNotificationLabel(message.id);
+    const targetUri = buildTargetUri({ kind: 'chat', id: conversationId });
     const agent = await createNotificationWantAgent(context, targetUri, id);
-    if (this.account !== account || !this.foreground) {
+    if (this.account !== account || !this.foreground ||
+      this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
       return;
     }
     const content: notificationManager.NotificationContent = {
@@ -637,13 +777,18 @@ export class AppRuntime {
     const request: notificationManager.NotificationRequest = {
       id: id,
       wantAgent: agent,
-      label: `chat:${message.id}`,
+      label: label,
+      groupName: chatNotificationGroupName(conversationId),
       appMessageId: `chat:${settings.activeUserId}:${message.id}`,
       notificationSlotType: settings.chatSoundEnabled ? notificationManager.SlotType.SOCIAL_COMMUNICATION :
         notificationManager.SlotType.CONTENT_INFORMATION,
       content: content
     };
     await notificationManager.publish(request);
+    if (this.account !== account ||
+      !this.chatNotifications.recordPublished(conversationId, { id: id, label: label, messageId: message.id }, clearRev)) {
+      await notificationManager.cancel(id, label).catch(() => {});
+    }
   }
 
   private dataChanged(account: AccountRuntime): void {

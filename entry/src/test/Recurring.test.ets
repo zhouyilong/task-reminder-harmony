@@ -1,10 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   computeNextTrigger, computeRecurringAdvanceTrigger, createDefaultRecurringDraft, formatRecurringAnniversary,
-  formatRecurringEnd, formatRecurringRule, isRecurringEnded, maxAdvanceDays, monthKeyOf, parseRepeatOptions,
+  firstRecurringTriggerInRange, formatRecurringEnd, formatRecurringRule, isRecurringEnded, isWorkdayOnlyRecurring,
+  maxAdvanceDays, monthKeyOf, parseRepeatOptions,
   MAX_REPEAT_COUNT, PreparedRecurringResult, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring,
   REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, recurringDraftNeedsRepeatOptions,
-  serializeRepeatOptions, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
+  serializeRepeatOptions, supportsWorkdayOnly, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
   WEEKDAY_MASK_WORKDAYS, weekdaysToMask
 } from '../main/ets/common/recurrence';
 import { RepeatMode, RepeatModeValue, TaskStatus, TaskType } from '../main/ets/models/kinds';
@@ -587,6 +588,73 @@ export default function recurringTest(): void {
       row.tempReplaces = '2026-03-10T09:00';
       row.tempTrigger = '2026-03-09T09:00:00';
       expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
+    });
+  });
+
+  describe('RecurringWorkdayOnly', (): void => {
+    it('parsesAndSerializesTheManagedKeyAndKeepsOtherKeys', 0, (): void => {
+      const base = new Date(2027, 1, 1);
+      const draft = dailyRecurringDraft();
+      draft.repeatMode = RepeatMode.MONTHLY;
+      draft.scheduleDay = 14;
+      draft.advanceDays = 2;
+      expect(draft.workdayOnly).assertFalse();
+      draft.workdayOnly = true;
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertTrue();
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(isWorkdayOnlyRecurring(row)).assertTrue();
+      expect(recurringDraftFromRow(row, base).workdayOnly).assertTrue();
+      expect(formatRecurringRule(row)).assertEqual('每月 14 日 09:00（提前 2 天） · 仅工作日');
+      expect(parseRepeatOptions('{"workdayOnly":"true"}').workdayOnly === undefined).assertTrue();
+      draft.workdayOnly = undefined;
+      const legacyEdit = requireRecurringRow(prepareUpdateRecurring(row, draft, base));
+      expect(isWorkdayOnlyRecurring(legacyEdit)).assertTrue();
+      const options = parseRepeatOptions('{"workdayOnly":true}');
+      expect(serializeRepeatOptions(RepeatMode.MONTHLY, options, '{"future":{"keep":true}}'))
+        .assertEqual('{"workdayOnly":true,"future":{"keep":true}}');
+      expect(serializeRepeatOptions(RepeatMode.MONTHLY, { workdayOnly: false }, '{"workdayOnly":true}')).assertNull();
+    });
+
+    it('skipsHolidaysAndWeekendsButUsesMakeupWorkdays', 0, (): void => {
+      const base = new Date(2027, 1, 4, 10);
+      const draft = dailyRecurringDraft();
+      draft.workdayOnly = true;
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(row.nextTrigger).assertEqual('2027-02-14T09:00:00');
+      expect(computeNextTrigger(row, new Date(2027, 1, 19, 10))).assertEqual('2027-02-22T09:00:00');
+      row.nextTrigger = '2027-02-05T09:00:00';
+      row.remainingCount = 1;
+      expect(upcomingRecurringTriggers(row, 3, base).join(',')).assertEqual('2027-02-14T09:00:00');
+      expect(firstRecurringTriggerInRange(row, '2027-02-05T00:00:00', '2027-02-14T23:59:59'))
+        .assertEqual('2027-02-14T09:00:00');
+    });
+
+    it('reportsWhenNoWorkdayCanBeReached', 0, (): void => {
+      const base = new Date(2028, 0, 1);
+      const draft = dailyRecurringDraft();
+      draft.repeatMode = RepeatMode.WEEKLY;
+      draft.scheduleWeekdays = weekdaysToMask([7]);
+      draft.workdayOnly = true;
+      const result = prepareCreateRecurring(draft, base, RECURRING_ID);
+      expect(result.row).assertNull();
+      expect(result.error).assertEqual('该规则在可预见的时间内都不会落在法定工作日，请取消“仅法定工作日生效”或修改规则');
+    });
+
+    it('doesNotWriteTheFlagForModesThatAlreadyUseWorkdays', 0, (): void => {
+      const base = new Date(2027, 1, 4, 10);
+      const draft = dailyRecurringDraft();
+      draft.repeatMode = RepeatMode.WORKDAY;
+      draft.workdayOnly = true;
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertFalse();
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(row.repeatOptions).assertNull();
+      expect(row.nextTrigger).assertEqual('2027-02-14T09:00:00');
+      row.repeatOptions = '{"workdayOnly":true,"future":1}';
+      expect(isWorkdayOnlyRecurring(row)).assertFalse();
+      expect(serializeRepeatOptions(RepeatMode.WORKDAY, { workdayOnly: true }, row.repeatOptions))
+        .assertEqual('{"future":1}');
+      expect(supportsWorkdayOnly(RepeatMode.MONTHLY_LAST_WORKDAY)).assertFalse();
+      expect(supportsWorkdayOnly('FUTURE')).assertFalse();
     });
   });
 }

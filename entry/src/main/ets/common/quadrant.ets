@@ -38,7 +38,7 @@ export function quadrantOf(task: SyncTaskRow): QuadrantKey {
 }
 
 function isOpenTask(task: SyncTaskRow): boolean {
-  return task.status !== TaskStatus.COMPLETED && !task.deletedAt;
+  return task.status !== TaskStatus.COMPLETED && !task.deletedAt && task.isNote !== true;
 }
 
 function compareInQuadrant(a: SyncTaskRow, b: SyncTaskRow): number {

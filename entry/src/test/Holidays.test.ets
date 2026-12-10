@@ -7,7 +7,7 @@ import { createDefaultRecurringRow } from '../main/ets/models/syncModels';
 export default function holidaysTest(): void {
   describe('Holidays', (): void => {
     it('usesOfficialDaysOffAndMakeupWeekends', 0, (): void => {
-      expect(coveredHolidayYears().join(',')).assertEqual('2025,2026');
+      expect(coveredHolidayYears().join(',')).assertEqual('2025,2026,2027');
       expect(isChinaWorkday(new Date(2025, 0, 28))).assertFalse();
       expect(isChinaWorkday(new Date(2025, 9, 8))).assertFalse();
       expect(isChinaWorkday(new Date(2025, 0, 26))).assertTrue();
@@ -16,6 +16,17 @@ export default function holidaysTest(): void {
       expect(isChinaWorkday(new Date(2026, 1, 14))).assertTrue();
       expect(isChinaWorkday(new Date(2026, 8, 20))).assertTrue();
       expect(isChinaWorkday(new Date(2026, 9, 10))).assertTrue();
+      expect(isChinaWorkday(new Date(2027, 0, 1))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 1, 5))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 1, 13))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 5, 9))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 8, 15))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 9, 7))).assertFalse();
+      expect(isChinaWorkday(new Date(2027, 0, 31))).assertTrue();
+      expect(isChinaWorkday(new Date(2027, 1, 14))).assertTrue();
+      expect(isChinaWorkday(new Date(2027, 4, 8))).assertTrue();
+      expect(isChinaWorkday(new Date(2027, 8, 26))).assertTrue();
+      expect(isChinaWorkday(new Date(2027, 9, 9))).assertTrue();
     });
 
     it('expandsRangesAndIgnoresInvalidEntries', 0, (): void => {

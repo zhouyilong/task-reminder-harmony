@@ -11,7 +11,7 @@ const SCHEMA: string[] = [
     sticky_width REAL NOT NULL DEFAULT 420, sticky_height REAL NOT NULL DEFAULT 300,
     tags TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0, due_at TEXT,
     sticky_color TEXT NOT NULL DEFAULT '', sort_order REAL, project TEXT NOT NULL DEFAULT '',
-    urgent INTEGER NOT NULL DEFAULT 0, reminder_offsets TEXT)`,
+    urgent INTEGER NOT NULL DEFAULT 0, reminder_offsets TEXT, is_note INTEGER)`,
   `CREATE TABLE IF NOT EXISTS recurring_tasks (
     id TEXT PRIMARY KEY NOT NULL, description TEXT NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, completed_at TEXT, interval_minutes INTEGER NOT NULL, last_triggered TEXT,
@@ -71,15 +71,18 @@ export class RdbManager {
             await transaction.execute(sql);
           }
           if (previousVersion < 2) {
-            await this.ensureTextColumn(transaction, 'tasks', 'reminder_offsets');
-            await this.ensureTextColumn(transaction, 'recurring_tasks', 'repeat_options');
+            await this.ensureColumn(transaction, 'tasks', 'reminder_offsets', 'TEXT');
+            await this.ensureColumn(transaction, 'recurring_tasks', 'repeat_options', 'TEXT');
           }
-          if (previousVersion > 0 && previousVersion < 3) {
-            await transaction.execute("UPDATE sync_meta SET value = '0' WHERE key = 'server_seq'");
+          if (previousVersion < 4) {
+            await this.ensureColumn(transaction, 'tasks', 'is_note', 'INTEGER');
+            if (previousVersion > 0) {
+              await transaction.execute("UPDATE sync_meta SET value = '0' WHERE key = 'server_seq'");
+            }
           }
         });
-        if (previousVersion < 3) {
-          store.version = 3;
+        if (previousVersion < 4) {
+          store.version = 4;
         }
         this.store = store;
       } catch (error) {
@@ -105,8 +108,8 @@ export class RdbManager {
     return this.enqueue(() => this.transact(this.requireStore(), operation));
   }
 
-  private async ensureTextColumn(transaction: relationalStore.Transaction, table: string, column: string):
-    Promise<void> {
+  private async ensureColumn(transaction: relationalStore.Transaction, table: string, column: string,
+    columnType: string): Promise<void> {
     const rows = await transaction.querySql(`SELECT * FROM ${table} LIMIT 0`);
     try {
       if (rows.columnNames.includes(column)) {
@@ -115,7 +118,7 @@ export class RdbManager {
     } finally {
       rows.close();
     }
-    await transaction.execute(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    await transaction.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${columnType}`);
   }
 
   private requireStore(): relationalStore.RdbStore {

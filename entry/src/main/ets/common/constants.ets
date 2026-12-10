@@ -24,11 +24,13 @@ export const STICKY_DEFAULT_Y: number = 76;
 export const STICKY_DEFAULT_WIDTH: number = 420;
 export const STICKY_DEFAULT_HEIGHT: number = 300;
 export const MAX_AGENT_REMINDER_SLOTS: number = 25;
+export const MIN_REMINDER_NOTIFICATION_ID: number = 100000;
 export const CHAT_FEATURE_HIDE: string = 'chat.hide';
 export const CHAT_FEATURE_SEARCH: string = 'chat.search';
 export const NOTIFY_TARGET_KEY: string = 'targetUri';
 
 export const SYNC_FEATURE_TASK_REMINDER_OFFSETS: string = 'task.reminderOffsets';
+export const SYNC_FEATURE_TASK_NOTE: string = 'task.note';
 export const SYNC_FEATURE_RECURRING_REPEAT_OPTIONS: string = 'recurring.repeatOptions';
 export const MAX_REMINDER_OFFSETS_BYTES: number = 256;
 export const MAX_REPEAT_OPTIONS_BYTES: number = 1024;

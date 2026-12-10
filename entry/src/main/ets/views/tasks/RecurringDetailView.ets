@@ -1,4 +1,5 @@
 import { SYNC_FEATURE_RECURRING_REPEAT_OPTIONS } from '../../common/constants';
+import { coveredHolidayYears } from '../../common/holidays';
 import {
   LUNAR_DAY_OPTIONS,
   LUNAR_MONTH_OPTIONS,
@@ -25,10 +26,12 @@ import {
   recurringDraftFromRow,
   REPEAT_MODE_OPTIONS,
   RepeatModeOption,
+  supportsWorkdayOnly,
   upcomingRecurringTriggers,
   WEEKDAY_MASK_ALL,
   WEEKDAY_MASK_WORKDAYS,
-  weekMondayOf
+  weekMondayOf,
+  WORKDAY_ONLY_HINT
 } from '../../common/recurrence';
 import {
   addDays,
@@ -124,6 +127,7 @@ export struct RecurringDetailView {
   @Local anchorMonth: string = '';
   @Local advanceDays: number = 0;
   @Local sinceYearText: string = '';
+  @Local workdayOnly: boolean = false;
 
   @Local readOnlyUnknownMode: boolean = false;
   @Local unknownModeRaw: string = '';
@@ -171,6 +175,18 @@ export struct RecurringDetailView {
     this.anchorMonth = draft.anchorMonth ?? monthKeyOf(ref);
     this.advanceDays = draft.advanceDays ?? 0;
     this.sinceYearText = draft.sinceYear !== null && draft.sinceYear !== undefined ? `${draft.sinceYear}` : '';
+    this.workdayOnly = draft.workdayOnly === true;
+  }
+
+  private getHolidayYearRangeText(): string {
+    const years = coveredHolidayYears();
+    if (years.length === 0) {
+      return '暂无';
+    }
+    if (years.length === 1) {
+      return `${years[0]} 年`;
+    }
+    return `${years[0]}–${years[years.length - 1]} 年`;
   }
 
   private supportsRepeatOptions(): boolean {
@@ -308,7 +324,8 @@ export struct RecurringDetailView {
       anchorDate: this.anchorDate,
       anchorMonth: this.anchorMonth,
       advanceDays: safeAdvance,
-      sinceYear: isAnnual ? this.parseSinceYear() : null
+      sinceYear: isAnnual ? this.parseSinceYear() : null,
+      workdayOnly: this.workdayOnly
     };
   }
 
@@ -334,7 +351,8 @@ export struct RecurringDetailView {
       anchorDate: draft.anchorDate,
       anchorMonth: draft.anchorMonth,
       advanceDays: draft.advanceDays,
-      sinceYear: draft.sinceYear
+      sinceYear: draft.sinceYear,
+      workdayOnly: draft.workdayOnly
     };
     const existing = this.getExistingRow();
     if (existing !== null) {
@@ -1664,6 +1682,51 @@ export struct RecurringDetailView {
     .border({ width: 1, color: $r('app.color.border_subtle') })
   }
 
+  @Builder
+  private buildWorkdayOnlySection() {
+    Column({ space: 6 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text('仅法定工作日生效')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_title'))
+            if (!this.supportsRepeatOptions()) {
+              Text('需服务端 v3.2.0')
+                .fontSize(10)
+                .fontColor($r('app.color.semantic_warning_text'))
+                .backgroundColor($r('app.color.semantic_warning_soft'))
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(999)
+            }
+          }
+          Text(`${WORKDAY_ONLY_HINT}（内置 ${this.getHolidayYearRangeText()} 节假日）`)
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.workdayOnly })
+          .selectedColor($r('app.color.brand_primary'))
+          .enabled(this.supportsRepeatOptions() || this.workdayOnly)
+          .onChange((isOn: boolean) => {
+            if (isOn && !this.supportsRepeatOptions()) {
+              this.workdayOnly = false;
+              this.store.showToast('请先把服务端升级到 v3.2.0');
+              return;
+            }
+            this.workdayOnly = isOn;
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -1840,7 +1903,7 @@ export struct RecurringDetailView {
                   }
 
                   if (this.repeatMode === RepeatMode.WORKDAY) {
-                    Text('跳过中国法定节假日，调休上班日照常提醒（内置 2025–2026 年节假日，其他年份按周一至周五）')
+                    Text(`跳过中国法定节假日，调休上班日照常提醒（内置 ${this.getHolidayYearRangeText()} 节假日，其他年份按周一至周五）`)
                       .fontSize(12)
                       .lineHeight(18)
                       .fontColor($r('app.color.text_faint'))
@@ -1852,6 +1915,11 @@ export struct RecurringDetailView {
                       .fontColor($r('app.color.text_faint'))
                       .width('100%')
                   }
+                }
+
+                if (supportsWorkdayOnly(this.repeatMode)) {
+                  Divider().color($r('app.color.border_subtle'))
+                  this.buildWorkdayOnlySection();
                 }
 
                 this.buildPreviewBanner(this.getPreviewResult());
