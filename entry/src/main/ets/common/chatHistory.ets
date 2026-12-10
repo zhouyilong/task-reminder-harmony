@@ -1,4 +1,36 @@
-import { ChatMessage, PendingChatMessage, PendingChatStatus } from '../models/chatModels';
+import { ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatMessage, PendingChatStatus } from '../models/chatModels';
+
+export interface ChatRecall {
+  recalledAt: string;
+  recalledBy: string | null;
+}
+
+export function recallChatReply(reply: ChatReplyPreview): ChatReplyPreview {
+  return {
+    id: reply.id, senderId: reply.senderId, senderName: reply.senderName, content: '', recalled: true
+  };
+}
+
+export function applyChatRecall(message: ChatMessage, recall?: ChatRecall, replyRecalled: boolean = false): ChatMessage {
+  if (recall === undefined && (!replyRecalled || message.replyTo === null || (message.replyTo.recalled && message.replyTo.content.length === 0))) {
+    return message;
+  }
+  return {
+    id: message.id,
+    conversationId: message.conversationId,
+    senderId: message.senderId,
+    senderName: message.senderName,
+    msgType: message.msgType,
+    content: recall === undefined ? message.content : '',
+    attachment: recall === undefined ? message.attachment : null,
+    replyToId: message.replyToId,
+    replyTo: replyRecalled && message.replyTo !== null ? recallChatReply(message.replyTo) : message.replyTo,
+    clientMsgId: message.clientMsgId,
+    createdAt: message.createdAt,
+    recalledAt: recall?.recalledAt ?? message.recalledAt,
+    recalledBy: recall === undefined ? message.recalledBy : recall.recalledBy
+  };
+}
 
 export class ChatVisibility {
   private cutoff = 0;
@@ -53,15 +85,32 @@ export function setPendingChatStatus(queue: PendingChatMessage[], clientMsgId: s
     return queue;
   }
   const item = queue[index];
+  return replacePendingChatMessage(queue, index, item.attachment, status, status === 'sending' ? '' : errorMessage);
+}
+
+export function updatePendingChatAttachment(queue: PendingChatMessage[], clientMsgId: string,
+  attachment: PendingChatAttachment): PendingChatMessage[] {
+  const index = queue.findIndex((item: PendingChatMessage): boolean => item.clientMsgId === clientMsgId);
+  if (index < 0) {
+    return queue;
+  }
+  return replacePendingChatMessage(queue, index, attachment, queue[index].status, queue[index].errorMessage);
+}
+
+function replacePendingChatMessage(queue: PendingChatMessage[], index: number,
+  attachment: PendingChatAttachment | null, status: PendingChatStatus, errorMessage: string): PendingChatMessage[] {
+  const item = queue[index];
   const updated: PendingChatMessage = {
     clientMsgId: item.clientMsgId,
     conversationId: item.conversationId,
     content: item.content,
+    msgType: item.msgType,
+    attachment: attachment,
     replyToId: item.replyToId,
     replyTo: item.replyTo,
     createdAt: item.createdAt,
     status: status,
-    errorMessage: status === 'sending' ? '' : errorMessage
+    errorMessage: errorMessage
   };
   const next = queue.slice();
   next[index] = updated;

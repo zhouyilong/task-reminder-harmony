@@ -1,9 +1,13 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { ChatEventPayload, ChatMessage, ChatMessagePage, SendChatMessageRequest } from '../main/ets/models/chatModels';
+import { http } from '@kit.NetworkKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { ChatAttachment, ChatEventPayload, ChatFileLookupRequest, ChatMessage, ChatMessagePage, ChatUploadedFile,
+  SendChatMessageRequest } from '../main/ets/models/chatModels';
 import { ChatService } from '../main/ets/services/chat/ChatService';
-import { ApiClient, ApiError } from '../main/ets/services/http/ApiClient';
+import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../main/ets/services/http/ApiClient';
 
 const TEST_CONVERSATION = 'chat-test';
+const TEST_SHA256 = '1a'.repeat(32);
 
 function chatServiceMessage(id: number, clientMsgId: string | null = null): ChatMessage {
   return {
@@ -17,6 +21,12 @@ class ChatTestApiClient extends ApiClient {
   readonly paths: string[] = [];
   readonly sentIds: string[] = [];
   response: Object = [];
+  postBody: Object | undefined = undefined;
+  postOptions: ApiRequestOptions | undefined = undefined;
+  form: http.MultiFormData[] = [];
+  largeFileFields: rcp.MultipartFormFields | undefined = undefined;
+  downloadPath = '';
+  failureStatus = 0;
   failures = 0;
   failureCode = 'network_error';
   resetOnFailure = false;
@@ -26,12 +36,37 @@ class ChatTestApiClient extends ApiClient {
     return this.takeResponse<T>();
   }
 
-  async postJson<T>(path: string, body?: Object): Promise<T> {
+  async postJson<T>(path: string, body?: Object, options?: ApiRequestOptions): Promise<T> {
     this.paths.push(path);
+    this.postBody = body;
+    this.postOptions = options;
     if (body !== undefined && path.endsWith('/messages')) {
       this.sentIds.push((body as SendChatMessageRequest).clientMsgId ?? '');
     }
     return this.takeResponse<T>();
+  }
+
+  async postMultipartJson<T>(path: string, formDataList: http.MultiFormData[]): Promise<T> {
+    this.paths.push(path);
+    this.form = formDataList;
+    return this.takeResponse<T>();
+  }
+
+  async getBinary(path: string): Promise<BinaryHttpResponse> {
+    this.paths.push(path);
+    return this.takeResponse<BinaryHttpResponse>();
+  }
+
+  async postFileMultipartJson<T>(path: string, fields: rcp.MultipartFormFields): Promise<T> {
+    this.paths.push(path);
+    this.largeFileFields = fields;
+    return this.takeResponse<T>();
+  }
+
+  async getBinaryToFile(path: string, localPath: string): Promise<BinaryHttpHeaders> {
+    this.paths.push(path);
+    this.downloadPath = localPath;
+    return this.takeResponse<BinaryHttpHeaders>();
   }
 
   private takeResponse<T>(): T {
@@ -40,7 +75,7 @@ class ChatTestApiClient extends ApiClient {
       if (this.resetOnFailure) {
         this.resetSession();
       }
-      throw new ApiError(0, this.failureCode, '请求失败');
+      throw new ApiError(this.failureStatus, this.failureCode, '请求失败');
     }
     return this.response as T;
   }
@@ -56,6 +91,161 @@ export default function chatServiceTest(): void {
       const sent = await new ChatService(api, 0).sendMessage(TEST_CONVERSATION, request);
       expect(sent.id).assertEqual(1);
       expect(api.sentIds.join(',')).assertEqual('pending-id,pending-id,pending-id');
+    });
+
+    it('sendsOnlyAttachmentMessagesWithTheExplicitTypeAndFileId', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const legacy = chatServiceMessage(1);
+      api.response = legacy;
+      const text: SendChatMessageRequest = {
+        msgType: 'text', fileId: 'unused', content: '\n 原文  \n', clientMsgId: 'text'
+      };
+      await chat.sendMessage(TEST_CONVERSATION, text);
+      expect(JSON.stringify(api.postBody)).assertEqual('{"content":" 原文","clientMsgId":"text"}');
+
+      legacy.msgType = 'image';
+      const image: SendChatMessageRequest = {
+        msgType: 'image', fileId: ' image-id ', content: '../目录/报告.jpg', clientMsgId: 'image', replyToId: 1
+      };
+      await chat.sendMessage(TEST_CONVERSATION, image);
+      const sent = api.postBody as SendChatMessageRequest;
+      expect(sent.content).assertEqual('报告.jpg');
+      expect(sent.fileId).assertEqual('image-id');
+      expect(sent.msgType).assertEqual('image');
+      expect(sent.replyToId).assertEqual(1);
+
+      legacy.msgType = 'file';
+      const file: SendChatMessageRequest = { msgType: 'file', fileId: 'file-id', content: '.报告.zip', clientMsgId: 'file' };
+      await chat.sendMessage(TEST_CONVERSATION, file);
+      expect((api.postBody as SendChatMessageRequest).content).assertEqual('报告.zip');
+      expect((api.postBody as SendChatMessageRequest).msgType).assertEqual('file');
+      file.fileId = '   ';
+      let failureCode = '';
+      try {
+        await chat.sendMessage(TEST_CONVERSATION, file);
+      } catch (error) {
+        failureCode = (error as ApiError).code;
+      }
+      expect(failureCode).assertEqual('missing_file');
+      expect(api.paths.length).assertEqual(3);
+    });
+
+    it('validatesAttachmentFieldsForImageAndFileMessagesAndKeepsLegacyMessages', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api);
+      const image = chatServiceMessage(1);
+      image.msgType = 'image';
+      const attachment: ChatAttachment = {
+        id: 'attachment', name: '报告.jpg', size: 140, mime: 'image/jpeg', sha256: TEST_SHA256, available: true
+      };
+      image.attachment = attachment;
+      const file = chatServiceMessage(2);
+      file.msgType = 'file';
+      file.attachment = {
+        id: 'expired', name: '报告.zip', size: 2048, mime: 'application/octet-stream',
+        sha256: TEST_SHA256, available: false
+      };
+      const recalled = chatServiceMessage(3);
+      recalled.msgType = 'image';
+      recalled.attachment = null;
+      const legacy = chatServiceMessage(4);
+      const page: ChatMessagePage = { messages: [image, file, recalled, legacy], hasMore: false, hasNewer: false };
+      api.response = page;
+      expect((await chat.listMessages(TEST_CONVERSATION)).messages.length).assertEqual(4);
+      expect((await chat.listMessages(TEST_CONVERSATION)).messages[1].attachment?.available).assertFalse();
+      attachment.sha256 = TEST_SHA256.toUpperCase();
+      let failureCode = '';
+      try {
+        await chat.listMessages(TEST_CONVERSATION);
+      } catch (error) {
+        failureCode = (error as ApiError).code;
+      }
+      expect(failureCode).assertEqual('invalid_response');
+      const event: ChatEventPayload = {
+        type: 'message_created', conversationId: TEST_CONVERSATION, conversationKind: 'group',
+        conversationName: '测试群', muted: false, message: image
+      };
+      expect(chat.parseEvent(JSON.stringify(event))).assertNull();
+      attachment.sha256 = TEST_SHA256;
+      attachment.size = 0;
+      expect(chat.parseEvent(JSON.stringify(event))).assertNull();
+      attachment.size = 140;
+      expect(chat.parseEvent(JSON.stringify(event))?.message?.attachment?.id).assertEqual('attachment');
+    });
+
+    it('looksUpUploadsAndDownloadsUsingTheChatFileRoutes', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const lookup: ChatFileLookupRequest = { name: '../报告.zip', size: 21, sha256: TEST_SHA256 };
+      api.failures = 1;
+      api.failureStatus = 404;
+      expect(await chat.lookupFile(lookup)).assertNull();
+      expect(api.paths[0]).assertEqual('/chat/files/lookup');
+      expect((api.postBody as ChatFileLookupRequest).name).assertEqual('报告.zip');
+      const response: ChatUploadedFile = {
+        id: 'file-id', name: '报告.zip', size: 21, mime: 'application/octet-stream',
+        kind: 'file', sha256: TEST_SHA256, deduplicated: false
+      };
+      api.response = response;
+      expect((await chat.uploadFile('/sandbox/file.part', '../报告.zip', TEST_SHA256)).id).assertEqual('file-id');
+      expect(api.paths[1]).assertEqual('/chat/files');
+      expect(api.form[0].name).assertEqual('sha256');
+      expect(api.form[0].data).assertEqual(TEST_SHA256);
+      expect(api.form[1].name).assertEqual('file');
+      expect(api.form[1].filePath).assertEqual('/sandbox/file.part');
+      expect(api.form[1].remoteFileName).assertEqual('报告.zip');
+      const binary: BinaryHttpResponse = { data: new ArrayBuffer(21), contentType: response.mime,
+        contentSha256: TEST_SHA256 };
+      api.response = binary;
+      expect((await chat.downloadMessageFile('群/聊', 23)).data.byteLength).assertEqual(21);
+      expect(api.paths[2]).assertEqual('/chat/conversations/%E7%BE%A4%2F%E8%81%8A/messages/23/file');
+    });
+
+    it('streamsFilesBeyondTheBufferedTransferThresholdUsingTheSameProtocol', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const response: ChatUploadedFile = {
+        id: 'large-id', name: '大文件.zip', size: 51 * 1024 * 1024, mime: 'application/octet-stream',
+        kind: 'file', sha256: TEST_SHA256, deduplicated: false
+      };
+      api.response = response;
+      const uploaded = await chat.uploadFile('/sandbox/large.part', response.name, TEST_SHA256, response.size);
+      expect(uploaded.id).assertEqual('large-id');
+      const file = api.largeFileFields?.['file'] as rcp.FormFieldFileValue;
+      expect(file.contentOrPath).assertEqual('/sandbox/large.part');
+      expect(file.remoteFileName).assertEqual('大文件.zip');
+      expect(api.largeFileFields?.['sha256']).assertEqual(TEST_SHA256);
+      const headers: BinaryHttpHeaders = { contentType: response.mime, contentSha256: TEST_SHA256 };
+      api.response = headers;
+      expect((await chat.downloadMessageFileToPath(TEST_CONVERSATION, 5, '/sandbox/download.part')).contentSha256)
+        .assertEqual(TEST_SHA256);
+      expect(api.paths.join(',')).assertEqual('/chat/files,/chat/conversations/chat-test/messages/5/file');
+      expect(api.downloadPath).assertEqual('/sandbox/download.part');
+    });
+
+    it('validatesTypingWireFieldsAndReportsWithoutRetry', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const valid = '{"type":"typing","conversationId":"public-lobby","userId":"user","userName":"甲"}';
+      expect(chat.parseEvent(valid)?.userName).assertEqual('甲');
+      expect(chat.parseEvent(valid.replace('"甲"', '20'))).assertNull();
+      expect(chat.parseEvent(valid.replace('"user"', '" "'))).assertNull();
+      expect(chat.parseEvent(valid.replace('"public-lobby"', 'null'))).assertNull();
+      const future = '{"type":"future_event","conversationId":"public-lobby"}';
+      expect(chat.parseEvent(future)?.type).assertEqual('future_event');
+
+      api.failures = 2;
+      api.failureStatus = 401;
+      let failureStatus = 0;
+      try {
+        await chat.reportTyping(TEST_CONVERSATION);
+      } catch (error) {
+        failureStatus = (error as ApiError).statusCode;
+      }
+      expect(failureStatus).assertEqual(401);
+      expect(api.paths.join(',')).assertEqual('/chat/conversations/chat-test/typing');
+      expect(api.postOptions?.retryUnauthorized).assertFalse();
     });
 
     it('boundsRetriesAndDoesNotRetryGroupCreationOrOtherErrors', 0, async (): Promise<void> => {

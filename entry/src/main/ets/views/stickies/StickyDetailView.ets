@@ -26,6 +26,18 @@ export interface StickyRouteParam {
   isNote?: boolean;
 }
 
+interface StickyPriorityOption {
+  value: number;
+  label: string;
+}
+
+const STICKY_PRIORITY_OPTIONS: StickyPriorityOption[] = [
+  { value: 3, label: '高' },
+  { value: 2, label: '中' },
+  { value: 1, label: '低' },
+  { value: 0, label: '无' }
+];
+
 @ComponentV2
 export struct StickyDetailView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
@@ -37,6 +49,9 @@ export struct StickyDetailView {
   @Local contentInput: string = '';
   @Local colorValue: string = '';
   @Local isNoteValue: boolean = false;
+  @Local priorityValue: number = 0;
+  @Local urgentValue: boolean = false;
+  @Local showPriorityPicker: boolean = false;
   @Local dueAtValue: string | null = null;
   @Local reminderTimeValue: string | null = null;
   @Local completedValue: boolean = false;
@@ -57,6 +72,9 @@ export struct StickyDetailView {
       this.contentInput = '';
       this.colorValue = 'green';
       this.isNoteValue = this.initialIsNote;
+      this.priorityValue = 0;
+      this.urgentValue = false;
+      this.showPriorityPicker = false;
       this.dueAtValue = null;
       this.reminderTimeValue = null;
       this.completedValue = false;
@@ -68,6 +86,9 @@ export struct StickyDetailView {
         this.contentInput = row.stickyContent;
         this.colorValue = row.stickyColor;
         this.isNoteValue = isNoteTask(row);
+        this.priorityValue = row.priority;
+        this.urgentValue = row.urgent;
+        this.showPriorityPicker = false;
         this.dueAtValue = row.dueAt;
         this.reminderTimeValue = row.reminderTime;
         this.completedValue = row.status === TaskStatus.COMPLETED;
@@ -114,6 +135,14 @@ export struct StickyDetailView {
       if (this.dueAtValue !== null) {
         await this.store.updateStickyDue(created.id, this.dueAtValue);
       }
+      if (!this.isNoteValue) {
+        if (this.priorityValue > 0) {
+          await this.store.setTaskPriority(created.id, this.priorityValue);
+        }
+        if (this.urgentValue) {
+          await this.store.setTaskUrgent(created.id, true);
+        }
+      }
       this.dirty = false;
       if (!silent) {
         this.store.showToast(this.isNoteValue ? '已保存新建记事' : '已保存新建便签');
@@ -132,6 +161,9 @@ export struct StickyDetailView {
   private async toggleNoteKind(): Promise<void> {
     const nextIsNote = !this.isNoteValue;
     this.isNoteValue = nextIsNote;
+    if (nextIsNote) {
+      this.showPriorityPicker = false;
+    }
     if (this.isNewSticky || this.currentTaskId.length === 0) {
       this.dirty = true;
       this.store.showToast(nextIsNote ? '将保存为记事（不进入待办）' : '将保存为待办便签');
@@ -144,6 +176,110 @@ export struct StickyDetailView {
     } catch (error) {
       this.isNoteValue = !nextIsNote;
       this.store.showToast('切换类型失败');
+    }
+  }
+
+  private getPriorityPillLabel(): string {
+    if (this.priorityValue >= 3) {
+      return '高优先级';
+    }
+    if (this.priorityValue === 2) {
+      return '中优先级';
+    }
+    if (this.priorityValue === 1) {
+      return '低优先级';
+    }
+    return '优先级';
+  }
+
+  private getPriorityTextColor(priority: number): Resource {
+    if (priority >= 3) {
+      return $r('app.color.semantic_danger_text');
+    }
+    if (priority === 2) {
+      return $r('app.color.semantic_warning_text');
+    }
+    if (priority === 1) {
+      return $r('app.color.brand_text');
+    }
+    return $r('app.color.text_muted');
+  }
+
+  private getPriorityBgColor(priority: number): Resource {
+    if (priority >= 3) {
+      return $r('app.color.semantic_danger_soft');
+    }
+    if (priority === 2) {
+      return $r('app.color.semantic_warning_soft');
+    }
+    if (priority === 1) {
+      return $r('app.color.brand_soft');
+    }
+    return $r('app.color.bg_surface');
+  }
+
+  private getPriorityBorderColor(priority: number): Resource {
+    if (priority >= 3) {
+      return $r('app.color.semantic_danger_border');
+    }
+    if (priority === 2) {
+      return $r('app.color.semantic_warning_border');
+    }
+    if (priority === 1) {
+      return $r('app.color.brand_border');
+    }
+    return $r('app.color.border_subtle');
+  }
+
+  private async applyPriorityChange(nextPriority: number): Promise<void> {
+    this.showPriorityPicker = false;
+    const previous = this.priorityValue;
+    if (previous === nextPriority || this.isNoteValue) {
+      return;
+    }
+    this.priorityValue = nextPriority;
+    if (this.isNewSticky || this.currentTaskId.length === 0) {
+      this.dirty = true;
+      return;
+    }
+    try {
+      const updated = await this.store.setTaskPriority(this.currentTaskId, nextPriority);
+      if (updated === null) {
+        this.priorityValue = previous;
+        this.store.showToast('更新优先级失败');
+        return;
+      }
+      this.priorityValue = updated.priority;
+      this.store.showToast(nextPriority === 0 ? '已清除优先级' : `已设为${this.getPriorityPillLabel()}`);
+    } catch (error) {
+      this.priorityValue = previous;
+      this.store.showToast('更新优先级失败');
+    }
+  }
+
+  private async toggleUrgentFlag(): Promise<void> {
+    if (this.isNoteValue) {
+      return;
+    }
+    const previous = this.urgentValue;
+    const nextUrgent = !previous;
+    this.urgentValue = nextUrgent;
+    if (this.isNewSticky || this.currentTaskId.length === 0) {
+      this.dirty = true;
+      return;
+    }
+    try {
+      const updated = await this.store.setTaskUrgent(this.currentTaskId, nextUrgent);
+      if (updated === null) {
+        this.urgentValue = previous;
+        this.store.showToast('更新加急状态失败');
+        return;
+      }
+      this.urgentValue = updated.urgent;
+      this.store.showToast(nextUrgent ? '已标记为加急' : '已取消加急');
+    } catch (error) {
+      this.urgentValue = previous;
+      this.store.showToast('更新加急状态失败');
     }
   }
 
@@ -436,7 +572,7 @@ export struct StickyDetailView {
         .padding({ left: 16, right: 16, bottom: 8 })
         .alignItems(VerticalAlign.Center)
 
-        // 记事/待办切换 + 截止时间 + 完成操作条（对齐 v3.2.5）
+        // 记事/待办切换 + 优先级/加急（v3.2.7）+ 截止时间 + 完成操作条
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           Row({ space: 4 }) {
             Text(this.isNoteValue ? '记事' : '待办')
@@ -455,6 +591,37 @@ export struct StickyDetailView {
           .onClick(() => {
             this.toggleNoteKind().catch(() => {});
           })
+
+          if (!this.isNoteValue) {
+            Text(`${this.getPriorityPillLabel()} ▾`)
+              .fontSize(11)
+              .fontWeight(this.priorityValue > 0 ? FontWeight.Medium : FontWeight.Regular)
+              .fontColor(this.getPriorityTextColor(this.priorityValue))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.getPriorityBgColor(this.priorityValue))
+              .borderRadius(999)
+              .border({ width: 1, color: this.getPriorityBorderColor(this.priorityValue) })
+              .margin({ right: 8, bottom: 6 })
+              .onClick(() => {
+                this.showPriorityPicker = !this.showPriorityPicker;
+              })
+
+            Text(this.urgentValue ? '急 · 已加急' : '+ 加急')
+              .fontSize(11)
+              .fontWeight(this.urgentValue ? FontWeight.Bold : FontWeight.Regular)
+              .fontColor(this.urgentValue ? $r('app.color.semantic_danger_text') : $r('app.color.text_muted'))
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.urgentValue ? $r('app.color.semantic_danger_soft') : $r('app.color.bg_surface'))
+              .borderRadius(999)
+              .border({
+                width: 1,
+                color: this.urgentValue ? $r('app.color.semantic_danger_border') : $r('app.color.border_subtle')
+              })
+              .margin({ right: 8, bottom: 6 })
+              .onClick(() => {
+                this.toggleUrgentFlag().catch(() => {});
+              })
+          }
 
           if (this.dueAtValue !== null) {
             Row({ space: 6 }) {
@@ -536,6 +703,40 @@ export struct StickyDetailView {
         }
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 4 })
+
+        if (!this.isNoteValue && this.showPriorityPicker) {
+          Row({ space: 8 }) {
+            Text('优先级')
+              .fontSize(11)
+              .fontColor($r('app.color.text_muted'))
+
+            ForEach(STICKY_PRIORITY_OPTIONS, (option: StickyPriorityOption) => {
+              Text(this.priorityValue === option.value ? `${option.label} ✓` : option.label)
+                .fontSize(11)
+                .fontWeight(this.priorityValue === option.value ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(option.value === 0
+                  ? (this.priorityValue === 0 ? $r('app.color.text_title') : $r('app.color.text_muted'))
+                  : this.getPriorityTextColor(option.value))
+                .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                .backgroundColor(option.value === 0
+                  ? (this.priorityValue === 0 ? $r('app.color.bg_muted') : $r('app.color.bg_surface'))
+                  : this.getPriorityBgColor(option.value))
+                .borderRadius(999)
+                .border({
+                  width: this.priorityValue === option.value ? 1.5 : 1,
+                  color: option.value === 0
+                    ? (this.priorityValue === 0 ? $r('app.color.border_strong') : $r('app.color.border_subtle'))
+                    : this.getPriorityBorderColor(option.value)
+                })
+                .onClick(() => {
+                  this.applyPriorityChange(option.value).catch(() => {});
+                })
+            }, (option: StickyPriorityOption) => `${option.value}`)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+        }
 
         // 清单完成进度细条
         if (this.getChecklist() !== null) {

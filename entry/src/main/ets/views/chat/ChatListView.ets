@@ -1,7 +1,8 @@
+import { formatChatMessageSummary } from '../../common/chatFiles';
 import { PUBLIC_LOBBY_ID } from '../../common/constants';
 import { formatChatTimestamp } from '../../common/time';
 import { ChatConversationSummary } from '../../models/chatModels';
-import { ChatConversationKind } from '../../models/kinds';
+import { ChatConversationKind, ChatMessageType } from '../../models/kinds';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../../stores/AppStore';
 
 @ComponentV2
@@ -46,10 +47,17 @@ export struct ChatListView {
     if (conv.lastMessage.recalledAt !== null) {
       return `${conv.lastMessage.senderName} 撤回了一条消息`;
     }
-    if (conv.kind === ChatConversationKind.DIRECT) {
-      return conv.lastMessage.content;
+    const summary = formatChatMessageSummary(conv.lastMessage.msgType, conv.lastMessage.content);
+    if (conv.lastMessage.msgType === ChatMessageType.SYSTEM) {
+      return summary;
     }
-    return `${conv.lastMessage.senderName}：${conv.lastMessage.content}`;
+    if (conv.lastMessage.senderId === this.store.userId) {
+      return `我：${summary}`;
+    }
+    if (conv.kind === ChatConversationKind.DIRECT) {
+      return summary;
+    }
+    return `${conv.lastMessage.senderName}：${summary}`;
   }
 
   private openChat(conv: ChatConversationSummary): void {

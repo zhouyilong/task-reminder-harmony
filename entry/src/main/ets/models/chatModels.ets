@@ -27,6 +27,45 @@ export interface ChatReplyPreview {
   recalled: boolean;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  sha256: string;
+  available: boolean;
+}
+
+export interface ChatUploadedFile {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  kind: ChatMessageTypeValue;
+  sha256: string;
+  deduplicated: boolean;
+}
+
+export interface ChatFileLookupRequest {
+  sha256: string;
+  size: number;
+  name: string;
+}
+
+export interface ChatFileLimits {
+  imageMaxBytes: number;
+  fileMaxBytes: number;
+}
+
+export interface PendingChatAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  size: number;
+  localPath: string;
+  sha256: string;
+  uploaded: ChatUploadedFile | null;
+}
+
 export interface ChatMessage {
   id: number;
   conversationId: string;
@@ -40,6 +79,7 @@ export interface ChatMessage {
   createdAt: string;
   recalledAt: string | null;
   recalledBy: string | null;
+  attachment?: ChatAttachment | null;
 }
 
 export type PendingChatStatus = 'sending' | 'failed';
@@ -48,6 +88,8 @@ export interface PendingChatMessage {
   clientMsgId: string;
   conversationId: string;
   content: string;
+  msgType: ChatMessageTypeValue;
+  attachment: PendingChatAttachment | null;
   replyToId: number | null;
   replyTo: ChatReplyPreview | null;
   createdAt: string;
@@ -121,6 +163,8 @@ export interface SendChatMessageRequest {
   content: string;
   replyToId?: number | null;
   clientMsgId?: string | null;
+  msgType?: ChatMessageTypeValue;
+  fileId?: string;
 }
 
 export interface MarkChatReadRequest {
@@ -148,6 +192,7 @@ export interface ChatEventPayload {
   recalledAt?: string;
   change?: ChatConversationChangeValue;
   userId?: string;
+  userName?: string;
   lastReadMsgId?: number;
   online?: boolean;
 }

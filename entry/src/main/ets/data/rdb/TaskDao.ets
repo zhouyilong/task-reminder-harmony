@@ -58,6 +58,49 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     return row;
   }
 
+  setPriority(id: string, priority: number): Promise<SyncTaskRow | null> {
+    return this.updateTaskImportance(id, normalizePriority(priority), undefined);
+  }
+
+  setUrgent(id: string, urgent: boolean): Promise<SyncTaskRow | null> {
+    return this.updateTaskImportance(id, undefined, urgent);
+  }
+
+  private async updateTaskImportance(id: string, priority: number | undefined,
+    urgent: boolean | undefined): Promise<SyncTaskRow | null> {
+    let changed = false;
+    const row = await this.db.transaction(async (tx: relationalStore.Transaction): Promise<SyncTaskRow | null> => {
+      const current = await this.getById(id, tx);
+      if (current === null || current.deletedAt !== null || current.isNote === true) {
+        return null;
+      }
+      const nextPriority = priority ?? current.priority;
+      const nextUrgent = urgent ?? current.urgent;
+      if (nextPriority === current.priority && nextUrgent === current.urgent) {
+        return current;
+      }
+      const timestamp = this.nextTimestamp(current);
+      const patch: relationalStore.ValuesBucket = { updated_at: timestamp };
+      if (nextPriority !== current.priority) {
+        patch['priority'] = nextPriority;
+      }
+      if (nextUrgent !== current.urgent) {
+        patch['urgent'] = nextUrgent;
+      }
+      await tx.update(patch, this.byId(id));
+      await this.queueChange(id, timestamp, tx);
+      current.priority = nextPriority;
+      current.urgent = nextUrgent;
+      current.updatedAt = timestamp;
+      changed = true;
+      return current;
+    });
+    if (changed) {
+      this.notifyLocalChange();
+    }
+    return row;
+  }
+
   async setNote(id: string, isNote: boolean): Promise<boolean> {
     return this.update(id, { isNote: isNote });
   }

@@ -129,6 +129,8 @@ export function parseChatConversationKind(value: string): ChatConversationKindVa
 
 export enum ChatMessageType {
   TEXT = 'text',
+  IMAGE = 'image',
+  FILE = 'file',
   SYSTEM = 'system'
 }
 
@@ -136,7 +138,11 @@ export type ChatMessageTypeValue = string;
 
 export function isKnownChatMessageType(value: ChatMessageTypeValue): boolean {
   return value === ChatMessageType.TEXT ||
-    value === ChatMessageType.SYSTEM;
+    value === ChatMessageType.SYSTEM || isAttachmentMessageType(value);
+}
+
+export function isAttachmentMessageType(value: ChatMessageTypeValue): boolean {
+  return value === ChatMessageType.IMAGE || value === ChatMessageType.FILE;
 }
 
 export function parseChatMessageType(value: string): ChatMessageTypeValue {

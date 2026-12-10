@@ -1,5 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { normalizeChatFileLimits } from '../../common/chatFiles';
+import { normalizeRecentEmojis } from '../../common/emoji';
+import { ChatFileLimits } from '../../models/chatModels';
 import { DEFAULT_SERVER_URL, DEVICE_ID_PREFIX } from '../../common/constants';
 import { normalizeServerUrl } from '../../common/normalize';
 import { DEFAULT_REVIEW_PREFS, normalizeReviewPrefs, ReviewPrefs } from '../../common/review';
@@ -22,7 +25,10 @@ export interface AppPrefsSnapshot {
   chatSoundEnabled: boolean;
   chatEnabled: boolean;
   chatFeatures: string[];
+  chatFileLimits: ChatFileLimits;
+  recentEmojis: string[];
   syncFeatures: string[];
+  authFeatures: string[];
   showCalendarLunar: boolean;
   reviewPrefs: ReviewPrefs;
 }
@@ -55,7 +61,10 @@ const DEFAULTS: AppPrefsSnapshot = {
   chatSoundEnabled: true,
   chatEnabled: false,
   chatFeatures: [],
+  chatFileLimits: normalizeChatFileLimits(),
+  recentEmojis: [],
   syncFeatures: [],
+  authFeatures: [],
   showCalendarLunar: true,
   reviewPrefs: DEFAULT_REVIEW_PREFS
 };
@@ -108,7 +117,9 @@ export class AppPrefs {
         settings.serverUrl = normalized;
         settings.chatEnabled = false;
         settings.chatFeatures = [];
+        settings.chatFileLimits = normalizeChatFileLimits();
         settings.syncFeatures = [];
+        settings.authFeatures = [];
         settings.activeUserId = '';
         settings.activeUsername = '';
         settings.activeNickname = '';
@@ -186,14 +197,24 @@ export class AppPrefs {
   }
 
   setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
-    chatFeatures: string[]): Promise<void> {
+    chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[]): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
+    const normalizedAuthFeatures = normalizeSyncFeatures(authFeatures);
     return this.change((settings: AppPrefsSnapshot) => {
       if (settings.serverUrl === serverUrl) {
         settings.chatEnabled = chatEnabled;
         settings.chatFeatures = normalizeSyncFeatures(chatFeatures);
+        settings.chatFileLimits = normalizeChatFileLimits(chatFileLimits);
         settings.syncFeatures = normalized;
+        settings.authFeatures = normalizedAuthFeatures;
       }
+    });
+  }
+
+  setRecentEmojis(emojis: string[]): Promise<void> {
+    const recent = normalizeRecentEmojis(emojis);
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.recentEmojis = recent;
     });
   }
 
@@ -218,7 +239,10 @@ export class AppPrefs {
       chatSoundEnabled: data.chatSoundEnabled !== false,
       chatEnabled: data.chatEnabled === true,
       chatFeatures: normalizeSyncFeatures(data.chatFeatures),
+      chatFileLimits: normalizeChatFileLimits(data.chatFileLimits),
+      recentEmojis: normalizeRecentEmojis(data.recentEmojis),
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
+      authFeatures: normalizeSyncFeatures(data.authFeatures),
       showCalendarLunar: data.showCalendarLunar !== false,
       reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)
     };

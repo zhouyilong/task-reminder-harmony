@@ -1,9 +1,12 @@
+import chatFilesTest from './ChatFiles.test';
+import emojiTest from './Emoji.test';
 import chatHistoryTest from './ChatHistory.test';
 import chatNotificationTest from './ChatNotification.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
+import qrLoginTest from './QrLogin.test';
 import reviewTest from './Review.test';
 import countdownTest from './Countdown.test';
 import dueTest from './Due.test';
@@ -26,9 +29,11 @@ export default function testsuite(): void {
   timeTest();
   normalizeTest();
   notificationTargetTest();
+  chatFilesTest();
   chatHistoryTest();
   chatNotificationTest();
   chatServiceTest();
+  emojiTest();
   markdownTest();
   kindsTest();
   lwwTest();
@@ -42,6 +47,7 @@ export default function testsuite(): void {
   reminderPlanTest();
   holidaysTest();
   quadrantTest();
+  qrLoginTest();
   focusStatsTest();
   reviewTest();
 }

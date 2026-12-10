@@ -1,4 +1,6 @@
+import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
 import { API_PREFIX } from '../../common/constants';
 import { normalizeServerUrl } from '../../common/normalize';
 import { ApiErrorBody } from '../../models/syncModels';
@@ -6,10 +8,16 @@ import { ApiErrorBody } from '../../models/syncModels';
 const REQUEST_TIMEOUT_MS = 30000;
 const SYNC_TIMEOUT_MS = 60000;
 
-interface RequestHeaders {
-  'Accept': string;
-  'Content-Type': string;
-  'Authorization'?: string;
+const FILE_TIMEOUT_MS = 600000;
+const MAX_BUFFERED_RESPONSE_BYTES = 100 * 1024 * 1024;
+
+export interface BinaryHttpHeaders {
+  contentType: string;
+  contentSha256: string;
+}
+
+export interface BinaryHttpResponse extends BinaryHttpHeaders {
+  data: ArrayBuffer;
 }
 
 export interface ApiRequestOptions {
@@ -99,6 +107,56 @@ export class ApiClient {
     return this.request<T>(http.RequestMethod.DELETE, path, undefined, options);
   }
 
+  postMultipartJson<T>(path: string, formDataList: http.MultiFormData[], options?: ApiRequestOptions): Promise<T> {
+    return this.authorizedRequest<T>(async (token: string): Promise<T> => {
+      const requestOptions = this.requestOptions(http.RequestMethod.POST, token, 'multipart/form-data',
+        options?.timeoutMs ?? FILE_TIMEOUT_MS);
+      requestOptions.multiFormDataList = formDataList;
+      return this.parseJson<T>(await this.send(path, requestOptions));
+    }, options);
+  }
+
+  getBinary(path: string, options?: ApiRequestOptions): Promise<BinaryHttpResponse> {
+    return this.authorizedRequest<BinaryHttpResponse>(async (token: string): Promise<BinaryHttpResponse> => {
+      const requestOptions = this.requestOptions(http.RequestMethod.GET, token, 'application/json',
+        options?.timeoutMs ?? FILE_TIMEOUT_MS);
+      requestOptions.expectDataType = http.HttpDataType.ARRAY_BUFFER;
+      requestOptions.maxLimit = MAX_BUFFERED_RESPONSE_BYTES;
+      const response = await this.send(path, requestOptions);
+      if (!(response.result instanceof ArrayBuffer)) {
+        throw new ApiError(response.responseCode, 'invalid_response', '服务器响应类型无效');
+      }
+      return {
+        data: response.result,
+        contentType: this.readHeader(response.header, 'content-type'),
+        contentSha256: this.readHeader(response.header, 'x-content-sha256')
+      };
+    }, options);
+  }
+
+  postFileMultipartJson<T>(path: string, fields: rcp.MultipartFormFields, options?: ApiRequestOptions): Promise<T> {
+    return this.authorizedRequest<T>(async (token: string): Promise<T> => {
+      const request = this.fileRequest(path, 'POST', token, options);
+      request.content = new rcp.MultipartForm(fields);
+      const response = await this.sendFileRequest(request);
+      return this.decodeJson<T>(response.statusCode, response.body === undefined ? '' : util.TextDecoder.create('utf-8')
+        .decodeToString(new Uint8Array(response.body)));
+    }, options);
+  }
+
+  getBinaryToFile(path: string, localPath: string, options?: ApiRequestOptions): Promise<BinaryHttpHeaders> {
+    return this.authorizedRequest<BinaryHttpHeaders>(async (token: string): Promise<BinaryHttpHeaders> => {
+      const request = this.fileRequest(path, 'GET', token, options);
+      const destination: rcp.DownloadToFile = { kind: 'file', file: localPath, keepLocal: false };
+      request.destination = destination;
+      const response = await this.sendFileRequest(request);
+      return {
+        contentType: this.readHeader(response.headers, 'content-type'),
+        contentSha256: this.readHeader(response.headers, 'x-content-sha256')
+      };
+    }, options);
+  }
+
   async refreshAccessToken(rejectedToken: string = this.token): Promise<string> {
     if (this.token.length > 0 && this.token !== rejectedToken) {
       return this.token;
@@ -150,13 +208,23 @@ export class ApiClient {
     }
   }
 
-  private async request<T>(method: http.RequestMethod, path: string, body: Object | undefined,
+  private request<T>(method: http.RequestMethod, path: string, body: Object | undefined,
     options: ApiRequestOptions | undefined): Promise<T> {
+    return this.authorizedRequest<T>(async (token: string): Promise<T> => {
+      const timeout = options?.timeoutMs ?? (path.startsWith('/sync/') ? SYNC_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      const requestOptions = this.requestOptions(method, token, 'application/json', timeout);
+      requestOptions.extraData = body === undefined ? undefined : JSON.stringify(body);
+      return this.parseJson<T>(await this.send(path, requestOptions));
+    }, options);
+  }
+
+  private async authorizedRequest<T>(operation: (token: string) => Promise<T>,
+    options?: ApiRequestOptions): Promise<T> {
     const session = this.session;
     const authenticated = options?.authenticated !== false;
     const sentToken = authenticated ? this.token : '';
     try {
-      const result = await this.send<T>(method, path, body, sentToken, options);
+      const result = await operation(sentToken);
       this.requireSession(session);
       return result;
     } catch (error) {
@@ -168,10 +236,11 @@ export class ApiClient {
     const latestToken = await this.refreshAccessToken(sentToken);
     this.requireSession(session);
     try {
-      const result = await this.send<T>(method, path, body, latestToken, options);
+      const result = await operation(latestToken);
       this.requireSession(session);
       return result;
     } catch (error) {
+      this.requireSession(session);
       if (error instanceof ApiError && error.statusCode === 401 && latestToken === this.token) {
         await this.invalidateSession(session);
       }
@@ -179,29 +248,64 @@ export class ApiClient {
     }
   }
 
-  private async send<T>(method: http.RequestMethod, path: string, body: Object | undefined,
-    token: string, options: ApiRequestOptions | undefined): Promise<T> {
-    if (this.baseUrl.length === 0 || !path.startsWith('/') || path.startsWith('//')) {
-      throw new ApiError(0, 'invalid_api_url', '接口地址无效');
-    }
-    const timeout = options?.timeoutMs ?? (path.startsWith('/sync/') ? SYNC_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
-    const headers: RequestHeaders = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+  private requestOptions(method: http.RequestMethod, token: string, contentType: string,
+    timeout: number): http.HttpRequestOptions {
+    const headers: Record<string, string> = { 'Accept': 'application/json', 'Content-Type': contentType };
     if (token.length > 0) {
-      headers.Authorization = 'Bearer ' + token;
+      headers['Authorization'] = 'Bearer ' + token;
     }
-    const requestOptions: http.HttpRequestOptions = {
+    return {
       method: method,
       header: headers,
       usingCache: false,
       expectDataType: http.HttpDataType.STRING,
       connectTimeout: timeout,
-      readTimeout: timeout,
-      extraData: body === undefined ? undefined : JSON.stringify(body)
+      readTimeout: timeout
     };
+  }
+
+  private requestUrl(path: string): string {
+    if (this.baseUrl.length === 0 || !path.startsWith('/') || path.startsWith('//')) {
+      throw new ApiError(0, 'invalid_api_url', '接口地址无效');
+    }
+    return this.baseUrl + API_PREFIX + path;
+  }
+
+  private fileRequest(path: string, method: rcp.HttpMethod, token: string,
+    options?: ApiRequestOptions): rcp.Request {
+    const headers: rcp.RequestHeaders = { 'accept': method === 'GET' ? '*/*' : 'application/json' };
+    if (token.length > 0) {
+      headers['authorization'] = 'Bearer ' + token;
+    }
+    const timeoutMs = options?.timeoutMs ?? FILE_TIMEOUT_MS;
+    const configuration: rcp.Configuration = {
+      transfer: { autoRedirect: false, timeout: { connectMs: timeoutMs, transferMs: timeoutMs } }
+    };
+    return new rcp.Request(this.requestUrl(path), method, headers, undefined, undefined, undefined, configuration);
+  }
+
+  private async sendFileRequest(request: rcp.Request): Promise<rcp.Response> {
+    const session = rcp.createSession();
+    let response: rcp.Response;
+    try {
+      response = await session.fetch(request);
+    } catch (error) {
+      throw new ApiError(0, 'network_error', '无法连接服务器，或文件传输失败');
+    } finally {
+      session.close();
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw this.responseError(response.statusCode, response.body ?? '');
+    }
+    return response;
+  }
+
+  private async send(path: string, requestOptions: http.HttpRequestOptions): Promise<http.HttpResponse> {
+    const url = this.requestUrl(path);
     const request = http.createHttp();
     let response: http.HttpResponse;
     try {
-      response = await request.request(this.baseUrl + API_PREFIX + path, requestOptions);
+      response = await request.request(url, requestOptions);
     } catch (error) {
       throw new ApiError(0, 'network_error', '无法连接服务器，或请求已超时');
     } finally {
@@ -211,23 +315,50 @@ export class ApiClient {
     if (status < 200 || status >= 300) {
       throw this.responseError(status, response.result);
     }
+    return response;
+  }
+
+  private readHeader(header: Object, name: string): string {
+    if (!header || typeof header !== 'object') {
+      return '';
+    }
+    const values = header as Record<string, string | string[] | undefined>;
+    const key = Object.keys(values).find((key: string): boolean => key.toLowerCase() === name);
+    const value = key === undefined ? undefined : values[key];
+    if (typeof value === 'string') {
+      return value.trim();
+    }
+    if (Array.isArray(value) && typeof value[0] === 'string') {
+      return value[0].trim();
+    }
+    return '';
+  }
+
+  private parseJson<T>(response: http.HttpResponse): T {
+    const status = response.responseCode;
     if (status === 204 || response.result === '') {
       return undefined as T;
     }
     if (typeof response.result === 'string') {
-      try {
-        return JSON.parse(response.result) as T;
-      } catch (error) {
-        throw new ApiError(status, 'invalid_response', '服务器响应不是有效 JSON');
-      }
+      return this.decodeJson<T>(status, response.result);
     }
     throw new ApiError(status, 'invalid_response', '服务器响应类型无效');
   }
 
+  private decodeJson<T>(status: number, content: string): T {
+    try {
+      return JSON.parse(content) as T;
+    } catch (error) {
+      throw new ApiError(status, 'invalid_response', '服务器响应不是有效 JSON');
+    }
+  }
+
   private responseError(status: number, content: string | Object | ArrayBuffer): ApiError {
-    if (typeof content === 'string') {
+    const text = content instanceof ArrayBuffer && content.byteLength <= 64 * 1024 ?
+      util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(content)) : content;
+    if (typeof text === 'string') {
       try {
-        const body = JSON.parse(content) as ApiErrorBody | null;
+        const body = JSON.parse(text) as ApiErrorBody | null;
         if (body !== null && typeof body.code === 'string' && typeof body.message === 'string') {
           return new ApiError(status, body.code, body.message);
         }

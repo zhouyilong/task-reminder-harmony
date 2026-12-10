@@ -1,15 +1,22 @@
-import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
+import { http } from '@kit.NetworkKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { isSha256Hex, normalizeFileName } from '../../common/chatFiles';
+import { DEFAULT_CHAT_FILE_MAX_BYTES, MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
 import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
 import {
-  ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload, ChatMember, ChatMessage,
+  ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload,
+  ChatFileLookupRequest, ChatMember, ChatMessage,
   ChatMessagePage, ChatReplyPreview, ChatSearchPage, ClearChatResponse, CreateGroupChatRequest,
   HideChatMessagesRequest, HideChatMessagesResponse, MarkChatReadRequest, MarkChatReadResponse, OpenDirectChatRequest,
-  SendChatMessageRequest, UpdateChatConversationRequest
+  ChatUploadedFile, SendChatMessageRequest, UpdateChatConversationRequest
 } from '../../models/chatModels';
-import { ApiClient, ApiError } from '../http/ApiClient';
+import { ChatMessageType, isAttachmentMessageType } from '../../models/kinds';
+import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../http/ApiClient';
 
 const CONVERSATIONS = '/chat/conversations';
+const FILES = '/chat/files';
+const TYPING_REQUEST: ApiRequestOptions = { retryUnauthorized: false };
 const DEFAULT_SEARCH_LIMIT = 20;
 const CHAT_MAX_RETRIES = 2;
 const CHAT_RETRY_DELAY_MS = 250;
@@ -141,7 +148,16 @@ export class ChatService {
   }
 
   async sendMessage(conversationId: string, input: SendChatMessageRequest): Promise<ChatMessage> {
-    const content = normalizeMessageContent(input.content);
+    const msgType = input.msgType ?? ChatMessageType.TEXT;
+    const attachment = isAttachmentMessageType(msgType);
+    const fileId = input.fileId?.trim() ?? '';
+    if (attachment && fileId.length === 0) {
+      throw new ApiError(0, 'missing_file', '缺少文件');
+    }
+    if (!attachment && msgType !== ChatMessageType.TEXT) {
+      throw new ApiError(0, 'invalid_message_type', '不支持的消息类型');
+    }
+    const content = attachment ? normalizeFileName(input.content) : normalizeMessageContent(input.content);
     if (content === null) {
       throw new ApiError(0, 'invalid_message', '消息须包含 1 至 4000 个字符');
     }
@@ -153,9 +169,58 @@ export class ChatService {
     const request: SendChatMessageRequest = {
       content: content, clientMsgId: clientMsgId, replyToId: input.replyToId
     };
+    if (attachment) {
+      request.msgType = msgType;
+      request.fileId = fileId;
+    }
     const message = await this.withNetworkRetry<ChatMessage>(() =>
       this.api.postJson<ChatMessage>(this.path(conversationId) + '/messages', request));
     return this.validateMessage(message, conversationId);
+  }
+
+  async lookupFile(input: ChatFileLookupRequest): Promise<ChatUploadedFile | null> {
+    const request: ChatFileLookupRequest = {
+      name: normalizeFileName(input.name), size: input.size, sha256: input.sha256
+    };
+    try {
+      return this.validateUploadedFile(await this.api.postJson<ChatUploadedFile>(FILES + '/lookup', request));
+    } catch (error) {
+      if (error instanceof ApiError && error.statusCode === 404) {
+        return null;
+      }
+      throw error as Error;
+    }
+  }
+
+  async uploadFile(filePath: string, fileName: string, sha256: string, size: number = 0): Promise<ChatUploadedFile> {
+    const name = normalizeFileName(fileName);
+    // Network Kit buffers file parts that specify remoteFileName.
+    if (size > DEFAULT_CHAT_FILE_MAX_BYTES) {
+      const file: rcp.FormFieldFileValue = {
+        contentOrPath: filePath, remoteFileName: name, contentType: 'application/octet-stream'
+      };
+      const fields: rcp.MultipartFormFields = { 'sha256': sha256, 'file': file };
+      return this.validateUploadedFile(await this.api.postFileMultipartJson<ChatUploadedFile>(FILES, fields));
+    }
+    const form: http.MultiFormData[] = [
+      { name: 'sha256', contentType: 'text/plain', data: sha256 },
+      { name: 'file', contentType: 'application/octet-stream', filePath: filePath,
+        remoteFileName: name }
+    ];
+    return this.validateUploadedFile(await this.api.postMultipartJson<ChatUploadedFile>(FILES, form));
+  }
+
+  async downloadMessageFile(conversationId: string, messageId: number): Promise<BinaryHttpResponse> {
+    return this.api.getBinary(this.messageFilePath(conversationId, messageId));
+  }
+
+  async downloadMessageFileToPath(conversationId: string, messageId: number,
+    localPath: string): Promise<BinaryHttpHeaders> {
+    return this.api.getBinaryToFile(this.messageFilePath(conversationId, messageId), localPath);
+  }
+
+  reportTyping(conversationId: string): Promise<void> {
+    return this.api.postJson<void>(this.path(conversationId) + '/typing', undefined, TYPING_REQUEST);
   }
 
   async recallMessage(conversationId: string, messageId: number): Promise<ChatMessage> {
@@ -244,6 +309,10 @@ export class ChatService {
         return null;
       }
       switch (event.type) {
+        case 'typing':
+          return typeof event.conversationId === 'string' && event.conversationId.trim().length > 0 &&
+            typeof event.userId === 'string' && event.userId.trim().length > 0 &&
+            typeof event.userName === 'string' && event.userName.trim().length > 0 ? event : null;
         case 'message_created':
           return typeof event.conversationId === 'string' && event.message !== undefined &&
             this.validMessage(event.message) && event.message.conversationId === event.conversationId &&
@@ -367,7 +436,26 @@ export class ChatService {
       (message.replyTo === null || this.validReply(message.replyTo)) &&
       this.nullableText(message.clientMsgId) && typeof message.createdAt === 'string' &&
       parseUtcIso(message.createdAt) !== null &&
-      this.nullableUtc(message.recalledAt) && this.nullableText(message.recalledBy);
+      this.nullableUtc(message.recalledAt) && this.nullableText(message.recalledBy) &&
+      (message.attachment === null || message.attachment === undefined || this.validAttachment(message.attachment));
+  }
+
+  private validAttachment(attachment: ChatAttachment): boolean {
+    return this.validFileFields(attachment.id, attachment.name, attachment.size, attachment.mime, attachment.sha256) &&
+      typeof attachment.available === 'boolean';
+  }
+
+  private validateUploadedFile(file: ChatUploadedFile): ChatUploadedFile {
+    if (!file || !this.validFileFields(file.id, file.name, file.size, file.mime, file.sha256) ||
+      !isAttachmentMessageType(file.kind) || typeof file.deduplicated !== 'boolean') {
+      throw this.invalidResponse();
+    }
+    return file;
+  }
+
+  private validFileFields(id: string, name: string, size: number, mime: string, sha256: string): boolean {
+    return typeof id === 'string' && id.trim().length > 0 && typeof name === 'string' && name.trim().length > 0 &&
+      this.validId(size) && typeof mime === 'string' && mime.trim().length > 0 && isSha256Hex(sha256);
   }
 
   private validContact(contact: ChatContact): boolean {
@@ -401,6 +489,13 @@ export class ChatService {
 
   private nullableUtc(value: string | null): boolean {
     return value === null || (typeof value === 'string' && parseUtcIso(value) !== null);
+  }
+
+  private messageFilePath(conversationId: string, messageId: number): string {
+    if (!this.validId(messageId)) {
+      throw new ApiError(0, 'invalid_message_id', '消息标识无效');
+    }
+    return this.path(conversationId) + `/messages/${messageId}/file`;
   }
 
   private path(conversationId: string): string {

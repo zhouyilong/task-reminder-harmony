@@ -30,6 +30,39 @@ export struct StickyNoteCard {
     return `${pct}%`;
   }
 
+  private getPriorityLabel(): string {
+    if (this.task.priority >= 3) {
+      return '高';
+    }
+    if (this.task.priority === 2) {
+      return '中';
+    }
+    if (this.task.priority === 1) {
+      return '低';
+    }
+    return '';
+  }
+
+  private getPriorityTextColor(): Resource {
+    if (this.task.priority >= 3) {
+      return $r('app.color.semantic_danger_text');
+    }
+    if (this.task.priority === 2) {
+      return $r('app.color.semantic_warning_text');
+    }
+    return $r('app.color.brand_text');
+  }
+
+  private getPriorityBgColor(): Resource {
+    if (this.task.priority >= 3) {
+      return $r('app.color.semantic_danger_soft');
+    }
+    if (this.task.priority === 2) {
+      return $r('app.color.semantic_warning_soft');
+    }
+    return $r('app.color.brand_soft');
+  }
+
   private getDueLabel(): string {
     if (this.task.dueAt !== null && this.task.dueAt.length > 0) {
       return `截止 ${formatRelativeBusinessTime(this.task.dueAt)}`;
@@ -61,7 +94,7 @@ export struct StickyNoteCard {
         .backgroundColor(this.getTheme().accent)
 
       Column({ space: 8 }) {
-        Row({ space: 6 }) {
+        Row({ space: 5 }) {
           if (isNoteTask(this.task)) {
             Text('记事')
               .fontSize(10)
@@ -71,6 +104,27 @@ export struct StickyNoteCard {
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(999)
               .margin({ top: 2 })
+          } else {
+            if (this.task.priority > 0) {
+              Text(this.getPriorityLabel())
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.getPriorityTextColor())
+                .backgroundColor(this.getPriorityBgColor())
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(999)
+                .margin({ top: 2 })
+            }
+            if (this.task.urgent) {
+              Text('急')
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.semantic_danger_text'))
+                .backgroundColor($r('app.color.semantic_danger_soft'))
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(999)
+                .margin({ top: 2 })
+            }
           }
           Text(this.task.description.length > 0 ? this.task.description : (isNoteTask(this.task) ? '未命名记事' : '未命名便签'))
             .fontSize(15)

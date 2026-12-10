@@ -1,9 +1,9 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  addPendingChatMessage, ChatVisibility, failedPendingChatMessages, mergeChatMessages, removeDeliveredPendingChat,
-  removePendingChatById, setPendingChatStatus
+  addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages, removeDeliveredPendingChat,
+  removePendingChatById, setPendingChatStatus, updatePendingChatAttachment
 } from '../main/ets/common/chatHistory';
-import { ChatMessage, PendingChatMessage } from '../main/ets/models/chatModels';
+import { ChatMessage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage } from '../main/ets/models/chatModels';
 
 function message(id: number, content: string = ''): ChatMessage {
   return {
@@ -15,7 +15,7 @@ function message(id: number, content: string = ''): ChatMessage {
 
 function pendingMessage(clientMsgId: string, conversationId: string = 'public-lobby'): PendingChatMessage {
   return {
-    clientMsgId: clientMsgId, conversationId: conversationId, content: '回复', replyToId: 21, replyTo: null,
+    clientMsgId: clientMsgId, conversationId: conversationId, content: '回复', msgType: 'text', attachment: null, replyToId: 21, replyTo: null,
     createdAt: '2026-12-08T12:00:00Z', status: 'sending', errorMessage: ''
   };
 }
@@ -38,6 +38,58 @@ export default function chatHistoryTest(): void {
       expect(retry[0].createdAt).assertEqual(first.createdAt);
       expect(retry[0].errorMessage).assertEqual('');
       expect(failedPendingChatMessages(retry).length).assertEqual(0);
+    });
+
+    it('preservesUploadedAttachmentsAndTheMessageIdDuringRetry', 0, (): void => {
+      const pending = pendingMessage('file-message');
+      pending.msgType = 'file';
+      const sha256 = 'a'.repeat(64);
+      const attachment: PendingChatAttachment = {
+        kind: 'file', name: '报告.zip', size: 7, localPath: '/sandbox/file', sha256: sha256, uploaded: null
+      };
+      pending.attachment = attachment;
+      const uploaded: ChatUploadedFile = {
+        id: 'file-id', name: attachment.name, size: attachment.size, mime: 'application/octet-stream',
+        kind: 'file', sha256: sha256, deduplicated: true
+      };
+      const finished: PendingChatAttachment = {
+        kind: 'file', name: attachment.name, size: attachment.size, localPath: attachment.localPath,
+        sha256: sha256, uploaded: uploaded
+      };
+      const queue = addPendingChatMessage([], pending);
+      const cached = updatePendingChatAttachment(queue, 'file-message', finished);
+      expect(queue[0].attachment?.uploaded).assertNull();
+      expect(cached[0].status).assertEqual('sending');
+      const failed = setPendingChatStatus(cached, 'file-message', 'failed', '消息发送失败');
+      const retry = setPendingChatStatus(failed, 'file-message', 'sending');
+      expect(retry[0].attachment?.uploaded?.id).assertEqual('file-id');
+      expect(retry[0].attachment?.localPath).assertEqual('/sandbox/file');
+      expect(retry[0].msgType).assertEqual('file');
+      expect(retry[0].clientMsgId).assertEqual('file-message');
+      expect(updatePendingChatAttachment(queue, 'missing', finished) === queue).assertTrue();
+    });
+
+    it('clearsTheAttachmentAndTheContentOfReferencesOnRecall', 0, (): void => {
+      const original = message(31, '报告.jpg');
+      original.msgType = 'image';
+      original.attachment = {
+        id: 'file-id', name: original.content, size: 31, mime: 'image/jpeg',
+        sha256: 'a'.repeat(64), available: true
+      };
+      const reply = message(32, '收到');
+      reply.replyToId = 31;
+      reply.replyTo = { id: 31, senderId: null, senderName: '用户', content: '[图片]', recalled: false };
+      const recall: ChatRecall = { recalledAt: '2026-12-08T12:01:00Z', recalledBy: 'user' };
+      const recalled = applyChatRecall(original, recall);
+      const updatedReply = applyChatRecall(reply, undefined, true);
+      expect(recalled.content).assertEqual('');
+      expect(recalled.attachment).assertNull();
+      expect(recalled.recalledBy).assertEqual('user');
+      expect(original.attachment?.id).assertEqual('file-id');
+      expect(updatedReply.replyTo?.recalled).assertTrue();
+      expect(updatedReply.replyTo?.content).assertEqual('');
+      expect(updatedReply.content).assertEqual('收到');
+      expect(reply.replyTo?.recalled).assertFalse();
     });
 
     it('removesOnlyTheMatchingReceiptFromItsConversation', 0, (): void => {

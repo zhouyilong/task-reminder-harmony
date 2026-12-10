@@ -1,6 +1,9 @@
+import { promptAction } from '@kit.ArkUI';
+import { formatFileSize } from '../../common/chatFiles';
 import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
 import { isTodoTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
+import { startQrLoginScan } from '../auth/QrLoginConfirmView';
 
 @ComponentV2
 struct MineGridTile {
@@ -101,6 +104,52 @@ struct MineSettingRow {
 export struct MineView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local clearingChatCache: boolean = false;
+
+  aboutToAppear(): void {
+    if (this.store.chatEnabled) {
+      this.store.refreshChatCacheStats().catch(() => {});
+    }
+  }
+
+  private getChatCacheSummary(): string {
+    if (this.clearingChatCache) {
+      return '清理中…';
+    }
+    if (this.store.chatCacheFileCount <= 0) {
+      return '暂无缓存';
+    }
+    return `${formatFileSize(this.store.chatCacheSizeBytes)} · ${this.store.chatCacheFileCount} 个`;
+  }
+
+  private confirmClearChatCache(): void {
+    if (this.clearingChatCache) {
+      return;
+    }
+    if (this.store.chatCacheFileCount <= 0) {
+      this.store.showToast('当前没有可清理的聊天文件缓存');
+      return;
+    }
+    this.getUIContext().getPromptAction().showDialog({
+      title: '清理聊天文件缓存',
+      message: `将清理本机缓存的 ${this.store.chatCacheFileCount} 个图片与文件（共 ${formatFileSize(this.store.chatCacheSizeBytes)}），不会影响云端消息记录。`,
+      buttons: [
+        { text: '取消', color: $r('app.color.text_muted') },
+        { text: '清理', color: $r('app.color.semantic_danger_text') }
+      ]
+    }).then((result: promptAction.ShowDialogSuccessResponse) => {
+      if (result.index === 1) {
+        this.clearingChatCache = true;
+        this.store.clearChatFileCache().then(() => {
+          this.store.showToast('已清理聊天文件缓存');
+        }).catch(() => {
+          this.store.showToast('清理缓存失败');
+        }).finally(() => {
+          this.clearingChatCache = false;
+        });
+      }
+    }).catch(() => {});
+  }
 
   private getThemeLabel(): string {
     if (this.store.themeMode === ThemeMode.LIGHT) {
@@ -189,8 +238,24 @@ export struct MineView {
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_title'))
+
+        Blank()
+
+        Button('扫一扫')
+          .type(ButtonType.Capsule)
+          .height(34)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_text'))
+          .backgroundColor($r('app.color.brand_soft'))
+          .border({ width: 1, color: $r('app.color.brand_border') })
+          .padding({ left: 14, right: 14 })
+          .onClick(() => {
+            startQrLoginScan(this.getUIContext(), this.navPathStack, this.store).catch(() => {});
+          })
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
       .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
 
       Scroll() {
@@ -453,6 +518,28 @@ export struct MineView {
               Divider().color($r('app.color.border_subtle')).margin({ left: 16, right: 16 })
             }
 
+            if (this.store.chatEnabled) {
+              MineSettingRow({
+                label: '聊天文件缓存',
+                subtitle: '清理本机已缓存的聊天图片与文件，释放存储空间',
+                value: this.getChatCacheSummary(),
+                valueColor: $r('app.color.text_muted'),
+                onTap: () => {
+                  this.confirmClearChatCache();
+                }
+              })
+            }
+
+            MineSettingRow({
+              label: '登录设备',
+              subtitle: '查看并管理已登录的桌面端、后台与手机设备',
+              value: this.store.authSessions.length > 0 ? `${this.store.authSessions.length} 台` : '设备管理',
+              valueColor: $r('app.color.text_muted'),
+              onTap: () => {
+                this.navPathStack.pushPathByName('AuthSessionsPage', null);
+              }
+            })
+
             MineSettingRow({
               label: '修改登录密码',
               value: '账号安全',
@@ -464,7 +551,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.4.0',
+              value: 'v1.5.0',
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

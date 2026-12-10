@@ -243,6 +243,18 @@
     {
       "name": "chat_reply_on_brand_bg",
       "value": "#2EFFFFFF"
+    },
+    {
+      "name": "chat_card_on_brand_bg",
+      "value": "#24FFFFFF"
+    },
+    {
+      "name": "media_viewer_bg",
+      "value": "#FF050912"
+    },
+    {
+      "name": "media_viewer_bar_bg",
+      "value": "#A6050912"
     }
   ]
 }

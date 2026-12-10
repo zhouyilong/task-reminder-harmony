@@ -237,7 +237,7 @@ export struct StickiesView {
                   }
                 })
               }, (task: SyncTaskRow) =>
-                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}`)
+                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}:${task.priority}:${task.urgent}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
@@ -253,7 +253,7 @@ export struct StickiesView {
                   }
                 })
               }, (task: SyncTaskRow) =>
-                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}`)
+                `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}:${task.priority}:${task.urgent}`)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)

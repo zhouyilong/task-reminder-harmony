@@ -1,5 +1,6 @@
 import { STICKY_DEFAULT_HEIGHT, STICKY_DEFAULT_WIDTH, STICKY_DEFAULT_X, STICKY_DEFAULT_Y } from '../common/constants';
 import { generateUuidV4, nowString } from '../common/time';
+import { ChatFileLimits } from './chatModels';
 import {
   ReminderAction, ReminderActionValue, ReminderKind, ReminderKindValue, RepeatMode, RepeatModeValue,
   TaskStatus, TaskStatusValue, TaskType, TaskTypeValue, TimeSessionKind, TimeSessionKindValue
@@ -11,7 +12,9 @@ export interface HealthResponse {
   schemaVersion: string;
   chatEnabled?: boolean;
   chatFeatures?: string[];
+  chatFileLimits?: ChatFileLimits | null;
   syncFeatures?: string[];
+  authFeatures?: string[];
 }
 
 export interface ServerTimeResponse {
@@ -72,6 +75,24 @@ export interface SessionInfo {
   lastUsedAt: string;
   expiresAt: string;
   isCurrent: boolean;
+}
+
+export interface QrLoginCodeRequest {
+  code: string;
+}
+
+export interface QrLoginScanInfo {
+  status: string;
+  clientKind: string;
+  deviceName: string;
+  ip: string;
+  userAgent: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface QrLoginActionResponse {
+  status: string;
 }
 
 export interface ApiErrorBody {

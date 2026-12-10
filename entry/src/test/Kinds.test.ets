@@ -3,7 +3,7 @@ import { maskSecret } from '../main/ets/common/logger';
 import { ChatEventPayload } from '../main/ets/models/chatModels';
 import {
   ChatConversationChange, ChatConversationKind, ChatMemberRole, ChatMessageType, isKnownChatConversationChange,
-  isExtendedRepeatMode, isKnownChatConversationKind, isKnownChatMemberRole, isKnownChatMessageType, isKnownReminderAction,
+  isAttachmentMessageType, isExtendedRepeatMode, isKnownChatConversationKind, isKnownChatMemberRole, isKnownChatMessageType, isKnownReminderAction,
   isKnownReminderKind, isKnownRepeatMode, isKnownSyncStatusCode, isKnownTaskStatus, isKnownTaskType, isKnownThemeMode,
   parseChatConversationChange, parseChatConversationKind, parseChatMemberRole, parseChatMessageType,
   parseReminderAction, parseReminderKind, parseRepeatMode, parseSyncStatusCode, parseTaskStatus, parseTaskType,
@@ -25,6 +25,13 @@ export default function kindsTest(): void {
       expect(isKnownRepeatMode(RepeatMode.CRON)).assertTrue();
       expect(isKnownChatConversationKind(ChatConversationKind.CHANNEL)).assertTrue();
       expect(isKnownChatMessageType(ChatMessageType.TEXT)).assertTrue();
+      expect(isKnownChatMessageType(ChatMessageType.IMAGE)).assertTrue();
+      expect(isKnownChatMessageType(ChatMessageType.FILE)).assertTrue();
+      expect(isAttachmentMessageType('image')).assertTrue();
+      expect(isAttachmentMessageType('file')).assertTrue();
+      expect(isAttachmentMessageType('text')).assertFalse();
+      expect(isKnownChatMessageType(parseChatMessageType('sticker'))).assertFalse();
+      expect(isAttachmentMessageType('sticker')).assertFalse();
       expect(isKnownChatMemberRole(ChatMemberRole.OWNER)).assertTrue();
       expect(isKnownChatConversationChange(ChatConversationChange.PREFERENCES)).assertTrue();
       expect(isKnownSyncStatusCode(SyncStatusCode.AUTH_REQUIRED)).assertTrue();

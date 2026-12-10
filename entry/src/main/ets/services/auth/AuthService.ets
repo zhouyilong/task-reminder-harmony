@@ -1,11 +1,12 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { normalizeChatFileLimits } from '../../common/chatFiles';
 import { Logger } from '../../common/logger';
 import { normalizeServerUrl } from '../../common/normalize';
 import { AppPrefs, normalizeSyncFeatures } from '../../data/prefs/AppPrefs';
 import { TokenVault } from '../../data/secret/TokenVault';
 import {
-  AuthTokenResponse, ChangePasswordRequest, HealthResponse, LoginRequest, LogoutRequest, RefreshRequest,
-  SessionInfo, UpdateProfileRequest, UserInfo
+  AuthTokenResponse, ChangePasswordRequest, HealthResponse, LoginRequest, LogoutRequest, QrLoginActionResponse,
+  QrLoginCodeRequest, QrLoginScanInfo, RefreshRequest, SessionInfo, UpdateProfileRequest, UserInfo
 } from '../../models/syncModels';
 import { ApiClient, ApiError, ApiRequestOptions } from '../http/ApiClient';
 
@@ -46,14 +47,19 @@ export class AuthService {
       (result.chatFeatures !== undefined && (!Array.isArray(result.chatFeatures) ||
         !result.chatFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.syncFeatures !== undefined && (!Array.isArray(result.syncFeatures) ||
-        !result.syncFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
+        !result.syncFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
+      (result.authFeatures !== undefined && (!Array.isArray(result.authFeatures) ||
+        !result.authFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
     }
     result.chatEnabled = result.chatEnabled === true;
     result.chatFeatures = normalizeSyncFeatures(result.chatFeatures);
     result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
+    result.authFeatures = normalizeSyncFeatures(result.authFeatures);
+    result.chatFileLimits = normalizeChatFileLimits(result.chatFileLimits);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
-      await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures, result.chatFeatures);
+      await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures,
+        result.chatFeatures, result.chatFileLimits, result.authFeatures);
     }
     return result;
   }
@@ -106,6 +112,25 @@ export class AuthService {
     return this.updateUser(await this.api.putJson<UserInfo>('/auth/password', request), epoch);
   }
 
+  async scanQrLogin(code: string): Promise<QrLoginScanInfo> {
+    const request: QrLoginCodeRequest = { code: code };
+    const result = await this.api.postJson<QrLoginScanInfo>('/auth/qr/scan', request);
+    if (!result || typeof result.status !== 'string' || typeof result.clientKind !== 'string' ||
+      typeof result.deviceName !== 'string' || typeof result.ip !== 'string' || typeof result.userAgent !== 'string' ||
+      typeof result.createdAt !== 'string' || typeof result.expiresAt !== 'string') {
+      throw this.invalidResponse();
+    }
+    return result;
+  }
+
+  confirmQrLogin(code: string): Promise<QrLoginActionResponse> {
+    return this.postQrLoginAction('/auth/qr/confirm', code);
+  }
+
+  rejectQrLogin(code: string): Promise<QrLoginActionResponse> {
+    return this.postQrLoginAction('/auth/qr/reject', code);
+  }
+
   async listSessions(): Promise<SessionInfo[]> {
     const sessions = await this.api.getJson<SessionInfo[]>('/auth/sessions');
     if (!Array.isArray(sessions)) {
@@ -124,6 +149,15 @@ export class AuthService {
 
   async revokeSession(sessionId: string): Promise<void> {
     await this.api.deleteJson<void>('/auth/sessions/' + encodeURIComponent(sessionId));
+  }
+
+  private async postQrLoginAction(path: string, code: string): Promise<QrLoginActionResponse> {
+    const request: QrLoginCodeRequest = { code: code };
+    const result = await this.api.postJson<QrLoginActionResponse>(path, request);
+    if (!result || typeof result.status !== 'string') {
+      throw this.invalidResponse();
+    }
+    return result;
   }
 
   async logout(): Promise<void> {

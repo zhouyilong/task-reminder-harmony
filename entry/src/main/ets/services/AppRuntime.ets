@@ -21,10 +21,14 @@ import { SyncMetaDao } from '../data/rdb/SyncMetaDao';
 import { TaskDao } from '../data/rdb/TaskDao';
 import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
-import { ChatConversationSummary, ChatEventPayload, ChatMessage } from '../models/chatModels';
-import { ChatMessageType, SyncStatusCode } from '../models/kinds';
-import { HealthResponse, SyncEventPayload, SyncTaskRow, SyncTimeSessionRow, UserInfo } from '../models/syncModels';
+import { ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage } from '../models/chatModels';
+import { ChatMessageType, isAttachmentMessageType, SyncStatusCode } from '../models/kinds';
+import {
+  HealthResponse, QrLoginActionResponse, QrLoginScanInfo, SessionInfo, SyncEventPayload, SyncTaskRow,
+  SyncTimeSessionRow, UserInfo
+} from '../models/syncModels';
 import { AuthService } from './auth/AuthService';
+import { ChatFileManager } from './chat/ChatFileManager';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
 import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
@@ -39,7 +43,8 @@ const NOTIFICATION_WANT_URI_KEY = 'ohos.notificationManager.wantUri';
 export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
   onDataChanged?: () => void;
-  onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[]) => void;
+  onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
+    chatFileLimits: ChatFileLimits, authFeatures: string[]) => void;
   onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
   onSseStateChange?: (connected: boolean) => void;
   onChatEvent?: (event: ChatEventPayload) => void;
@@ -98,6 +103,7 @@ export class AppRuntime {
   private readonly api = new ApiClient();
   private readonly auth = new AuthService(this.api, this.prefs, new TokenVault(), () => this.handleAuthRequired());
   private readonly chat = new ChatService(this.api);
+  private readonly chatFiles = new ChatFileManager(this.chat);
   private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
   private context: common.UIAbilityContext | null = null;
@@ -124,6 +130,7 @@ export class AppRuntime {
         return;
       }
       this.context = context;
+      this.chatFiles.init(context.cacheDir);
       await this.prefs.init(context);
       const settings = this.prefs.getSnapshot();
       this.api.setBaseUrl(settings.serverUrl);
@@ -179,7 +186,7 @@ export class AppRuntime {
     const settings = this.prefs.getSnapshot();
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -205,10 +212,10 @@ export class AppRuntime {
       this.setSyncStatus(SyncStatusCode.LOCAL);
       await this.prefs.setServerUrl(normalized);
       await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
-        health.chatFeatures ?? []);
+        health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures);
       const settings = this.prefs.getSnapshot();
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -288,6 +295,14 @@ export class AppRuntime {
     return this.requireAccount().tasks.setQuadrant(id, priority, urgent);
   }
 
+  setTaskPriority(id: string, priority: number): Promise<SyncTaskRow | null> {
+    return this.requireAccount().tasks.setPriority(id, priority);
+  }
+
+  setTaskUrgent(id: string, urgent: boolean): Promise<SyncTaskRow | null> {
+    return this.requireAccount().tasks.setUrgent(id, urgent);
+  }
+
   getReviewPrefs(): ReviewPrefs {
     return this.prefs.getSnapshot().reviewPrefs;
   }
@@ -329,8 +344,37 @@ export class AppRuntime {
     return this.auth;
   }
 
+  async scanQrLogin(code: string): Promise<QrLoginScanInfo> {
+    this.requireAccount();
+    return this.auth.scanQrLogin(code);
+  }
+
+  async confirmQrLogin(code: string): Promise<QrLoginActionResponse> {
+    this.requireAccount();
+    return this.auth.confirmQrLogin(code);
+  }
+
+  async rejectQrLogin(code: string): Promise<QrLoginActionResponse> {
+    this.requireAccount();
+    return this.auth.rejectQrLogin(code);
+  }
+
+  async listAuthSessions(): Promise<SessionInfo[]> {
+    this.requireAccount();
+    return this.auth.listSessions();
+  }
+
+  async revokeAuthSession(sessionId: string): Promise<void> {
+    this.requireAccount();
+    return this.auth.revokeSession(sessionId);
+  }
+
   getChatService(): ChatService {
     return this.chat;
+  }
+
+  getChatFileManager(): ChatFileManager {
+    return this.chatFiles;
   }
 
   setActiveChatConversation(conversationId: string | null, lastMessageId?: number): void {
@@ -521,6 +565,7 @@ export class AppRuntime {
   private async closeAccount(): Promise<void> {
     const account = this.account;
     this.account = null;
+    this.chatFiles.resetSession();
     this.syncOfflineReason = '';
     this.sseOfflineReason = '';
     this.sse.disconnect();
@@ -743,7 +788,8 @@ export class AppRuntime {
     const message = event.message;
     const settings = this.prefs.getSnapshot();
     if (!this.foreground || this.account !== account || event.type !== 'message_created' ||
-      message === undefined || message.msgType !== ChatMessageType.TEXT || message.senderId === settings.activeUserId ||
+      message === undefined || (message.msgType !== ChatMessageType.TEXT && !isAttachmentMessageType(message.msgType)) ||
+      message.senderId === settings.activeUserId ||
       event.muted || !settings.chatNotificationEnabled ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd))) {
       return;
@@ -770,9 +816,11 @@ export class AppRuntime {
       this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
       return;
     }
+    const text = message.msgType === ChatMessageType.IMAGE ? '发来一张图片' :
+      message.msgType === ChatMessageType.FILE ? '发来一个文件' : '收到一条新消息';
     const content: notificationManager.NotificationContent = {
       notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-      normal: { title: event.conversationName || '轻醒 · 聊天', text: '收到一条新消息' }
+      normal: { title: event.conversationName || '轻醒 · 聊天', text: text }
     };
     const request: notificationManager.NotificationRequest = {
       id: id,

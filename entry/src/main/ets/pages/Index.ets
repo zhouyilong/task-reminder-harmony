@@ -8,8 +8,10 @@ import { isNoteTask } from '../models/syncModels';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
 import { LoginView } from '../views/auth/LoginView';
+import { QrLoginConfirmRouteParam, QrLoginConfirmView } from '../views/auth/QrLoginConfirmView';
 import { ChatListView } from '../views/chat/ChatListView';
 import { ChatThreadView } from '../views/chat/ChatThreadView';
+import { AuthSessionsView } from '../views/mine/AuthSessionsView';
 import { MineView } from '../views/mine/MineView';
 import { ReviewSettingsView } from '../views/mine/ReviewSettingsView';
 import {
@@ -179,6 +181,13 @@ struct Index {
       QuadrantView();
     } else if (name === 'ReviewSettingsPage') {
       ReviewSettingsView();
+    } else if (name === 'QrLoginConfirmPage') {
+      QrLoginConfirmView({
+        code: (param as QrLoginConfirmRouteParam).code,
+        info: (param as QrLoginConfirmRouteParam).info
+      });
+    } else if (name === 'AuthSessionsPage') {
+      AuthSessionsView();
     }
   }
 
