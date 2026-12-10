@@ -7,6 +7,7 @@ import {
   isKnownRepeatMode, parseRepeatMode, RepeatMode, RepeatModeValue, TaskStatus, TaskStatusValue, TaskTypeValue
 } from '../../models/kinds';
 import { SyncRecurringTaskRow } from '../../models/syncModels';
+import { inheritAbsentRecurring, recurringContentEqual } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { SyncMetaDao, SyncTable } from './SyncMetaDao';
 import { SyncRowDao } from './SyncRowDao';
@@ -147,6 +148,14 @@ export class RecurringDao extends SyncRowDao<SyncRecurringTaskRow> {
 
   protected fallbackTime(row: SyncRecurringTaskRow): string {
     return row.createdAt;
+  }
+
+  protected contentEqual(a: SyncRecurringTaskRow, b: SyncRecurringTaskRow): boolean {
+    return recurringContentEqual(a, b);
+  }
+
+  protected inheritAbsent(existing: SyncRecurringTaskRow, incoming: SyncRecurringTaskRow): SyncRecurringTaskRow {
+    return inheritAbsentRecurring(existing, incoming);
   }
 
   protected readRow(rows: relationalStore.ResultSet): SyncRecurringTaskRow {

@@ -2,7 +2,7 @@ import { relationalStore } from '@kit.ArkData';
 import { EXPIRED_TOMBSTONE_TIME } from '../../common/constants';
 import { compareBusinessDateTime, nowString } from '../../common/time';
 import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow } from '../../models/syncModels';
-import { effectiveCompareTime } from '../../services/sync/lww';
+import { effectiveCompareTime, hasApplicableRemoteChanges, shouldApplyRemoteDecision } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { PendingItem, SyncMetaDao, SyncTable } from './SyncMetaDao';
 
@@ -28,6 +28,10 @@ export abstract class SyncRowDao<Row extends SyncRow> {
 
   protected contentEqual(_a: Row, _b: Row): boolean {
     return false;
+  }
+
+  protected inheritAbsent(_existing: Row, incoming: Row): Row {
+    return incoming;
   }
 
   protected localColumns(row: Row): relationalStore.ValuesBucket {
@@ -84,7 +88,6 @@ export abstract class SyncRowDao<Row extends SyncRow> {
     });
   }
 
-  // A push rejection can resolve an equal-time conflict if the rejected revision is still current.
   async upsertFromRemote(row: Row, transaction?: relationalStore.Transaction,
     rejectedRevision?: string): Promise<boolean> {
     if (transaction === undefined) {
@@ -99,13 +102,13 @@ export abstract class SyncRowDao<Row extends SyncRow> {
       await transaction.insert(this.table, fields);
       return true;
     }
-    const comparison = compareBusinessDateTime(this.compareTime(row), this.compareTime(existing));
-    if (this.contentEqual(existing, row) || comparison < 0 || (comparison === 0 && (rejectedRevision === undefined ||
-      rejectedRevision !== existing.updatedAt))) {
+    const effective = this.inheritAbsent(existing, row);
+    const comparison = compareBusinessDateTime(this.compareTime(effective), this.compareTime(existing));
+    if (!hasApplicableRemoteChanges(comparison, this.contentEqual(existing, effective))) {
       return false;
     }
     const pending = await this.meta.getPending(this.table, row.id, transaction);
-    if (comparison === 0 && pending !== rejectedRevision) {
+    if (!shouldApplyRemoteDecision(comparison, existing.updatedAt, pending, rejectedRevision)) {
       return false;
     }
     await transaction.update(fields, this.byId(row.id));

@@ -1,6 +1,7 @@
 import { relationalStore } from '@kit.ArkData';
 import { ReminderActionValue } from '../../models/kinds';
 import { SyncReminderRecordRow } from '../../models/syncModels';
+import { recordContentEqual } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { SyncMetaDao, SyncTable } from './SyncMetaDao';
 import { SyncRowDao } from './SyncRowDao';
@@ -37,6 +38,10 @@ export class RecordDao extends SyncRowDao<SyncReminderRecordRow> {
 
   protected fallbackTime(row: SyncReminderRecordRow): string {
     return row.triggerTime;
+  }
+
+  protected contentEqual(a: SyncReminderRecordRow, b: SyncReminderRecordRow): boolean {
+    return recordContentEqual(a, b);
   }
 
   protected readRow(rows: relationalStore.ResultSet): SyncReminderRecordRow {

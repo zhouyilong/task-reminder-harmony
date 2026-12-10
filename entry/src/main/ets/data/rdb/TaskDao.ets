@@ -5,6 +5,7 @@ import { isJsonField } from '../../common/jsonFields';
 import { normalizePriority, normalizeProject, normalizeStickyColor, tagsToDb } from '../../common/normalize';
 import { TaskStatus, TaskStatusValue, TaskTypeValue } from '../../models/kinds';
 import { SyncTaskRow } from '../../models/syncModels';
+import { inheritAbsentTask, taskContentEqual } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { SyncMetaDao, SyncTable } from './SyncMetaDao';
 import { SyncRowDao } from './SyncRowDao';
@@ -196,6 +197,14 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
 
   protected fallbackTime(row: SyncTaskRow): string {
     return row.createdAt;
+  }
+
+  protected contentEqual(a: SyncTaskRow, b: SyncTaskRow): boolean {
+    return taskContentEqual(a, b);
+  }
+
+  protected inheritAbsent(existing: SyncTaskRow, incoming: SyncTaskRow): SyncTaskRow {
+    return inheritAbsentTask(existing, incoming);
   }
 
   protected readRow(rows: relationalStore.ResultSet): SyncTaskRow {

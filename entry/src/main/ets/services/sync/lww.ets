@@ -1,5 +1,7 @@
 import { compareBusinessDateTime } from '../../common/time';
-import { SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow } from '../../models/syncModels';
+import {
+  cloneRecurringRow, cloneTaskRow, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow, SyncTimeSessionRow
+} from '../../models/syncModels';
 
 type BusinessTime = string | null | undefined;
 
@@ -17,6 +19,21 @@ export function effectiveCompareTime(updatedAt: BusinessTime, deletedAt: Busines
 
 export function isIncomingNewer(existing: BusinessTime, incoming: BusinessTime): boolean {
   return compareBusinessDateTime(incoming, existing) > 0;
+}
+
+export function hasApplicableRemoteChanges(comparison: number, sameContent: boolean): boolean {
+  return !sameContent && comparison >= 0;
+}
+
+export function shouldApplyRemoteDecision(comparison: number, existingRevision: string | null,
+  pending: string | null, rejectedRevision?: string): boolean {
+  if (comparison !== 0) {
+    return comparison > 0;
+  }
+  if (rejectedRevision === undefined) {
+    return pending === null;
+  }
+  return rejectedRevision === existingRevision && pending === rejectedRevision;
 }
 
 export function shouldOverwriteTask(existing: SyncTaskRow | null | undefined,
@@ -44,6 +61,25 @@ function sameNumber(a: number | null, b: number | null): boolean {
   return a === b || (a !== null && b !== null && Math.abs(a - b) <= FLOAT_TOLERANCE);
 }
 
+export function inheritAbsentTask(existing: SyncTaskRow, incoming: SyncTaskRow): SyncTaskRow {
+  if (incoming.reminderOffsets !== undefined && incoming.isNote !== undefined) {
+    return incoming;
+  }
+  const effective = cloneTaskRow(incoming);
+  effective.reminderOffsets = incoming.reminderOffsets === undefined ? existing.reminderOffsets : incoming.reminderOffsets;
+  effective.isNote = incoming.isNote === undefined ? existing.isNote : incoming.isNote;
+  return effective;
+}
+
+export function inheritAbsentRecurring(existing: SyncRecurringTaskRow, incoming: SyncRecurringTaskRow): SyncRecurringTaskRow {
+  if (incoming.repeatOptions !== undefined) {
+    return incoming;
+  }
+  const effective = cloneRecurringRow(incoming);
+  effective.repeatOptions = existing.repeatOptions;
+  return effective;
+}
+
 export function taskContentEqual(a: SyncTaskRow, b: SyncTaskRow): boolean {
   return a.id === b.id &&
     a.description === b.description &&
@@ -67,6 +103,7 @@ export function taskContentEqual(a: SyncTaskRow, b: SyncTaskRow): boolean {
     sameNumber(a.sortOrder, b.sortOrder) &&
     a.project === b.project &&
     a.urgent === b.urgent &&
+    (a.reminderOffsets ?? null) === (b.reminderOffsets ?? null) &&
     (a.isNote === true) === (b.isNote === true);
 }
 
@@ -95,7 +132,8 @@ export function recurringContentEqual(a: SyncRecurringTaskRow, b: SyncRecurringT
     a.endsOn === b.endsOn &&
     a.remainingCount === b.remainingCount &&
     a.tempTrigger === b.tempTrigger &&
-    a.tempReplaces === b.tempReplaces;
+    a.tempReplaces === b.tempReplaces &&
+    (a.repeatOptions ?? null) === (b.repeatOptions ?? null);
 }
 
 export function recordContentEqual(a: SyncReminderRecordRow, b: SyncReminderRecordRow): boolean {

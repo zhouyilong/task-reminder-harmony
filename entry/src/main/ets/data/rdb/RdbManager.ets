@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { Logger } from '../../common/logger';
 
+const DATABASE_VERSION: number = 5;
+
 const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY NOT NULL, description TEXT NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL,
@@ -76,13 +78,13 @@ export class RdbManager {
           }
           if (previousVersion < 4) {
             await this.ensureColumn(transaction, 'tasks', 'is_note', 'INTEGER');
-            if (previousVersion > 0) {
-              await transaction.execute("UPDATE sync_meta SET value = '0' WHERE key = 'server_seq'");
-            }
+          }
+          if (previousVersion > 0 && previousVersion < DATABASE_VERSION) {
+            await transaction.execute("UPDATE sync_meta SET value = '0' WHERE key = 'server_seq'");
           }
         });
-        if (previousVersion < 4) {
-          store.version = 4;
+        if (previousVersion < DATABASE_VERSION) {
+          store.version = DATABASE_VERSION;
         }
         this.store = store;
       } catch (error) {
