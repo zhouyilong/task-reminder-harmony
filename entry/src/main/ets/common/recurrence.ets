@@ -58,6 +58,7 @@ export interface RecurringDraft {
   advanceDays?: number;
   sinceYear?: number | null;
   workdayOnly?: boolean;
+  todoOnTrigger?: boolean;
 }
 
 export interface PreparedRecurringResult {
@@ -80,6 +81,16 @@ export function describeRepeatMode(value: RepeatModeValue): string {
 
 export function supportsWorkdayOnly(mode: RepeatModeValue): boolean {
   return isKnownRepeatMode(mode) && mode !== RepeatMode.WORKDAY && mode !== RepeatMode.MONTHLY_LAST_WORKDAY;
+}
+
+export const TODO_ON_TRIGGER_HINT = '到点时新建一条待办：标题为提醒描述，当天 17:30 截止（晚于 17:30 则次日），出现在便签集合；一天最多一条，删掉的不会再生成';
+
+export function supportsTodoOnTrigger(mode: RepeatModeValue): boolean {
+  return isKnownRepeatMode(mode) && mode !== RepeatMode.INTERVAL_RANGE;
+}
+
+export function isTodoOnTriggerRecurring(row: SyncRecurringTaskRow): boolean {
+  return supportsTodoOnTrigger(parseRepeatMode(row.repeatMode)) && parseRepeatOptions(row.repeatOptions).todoOnTrigger === true;
 }
 
 export function isWorkdayOnlyRecurring(row: SyncRecurringTaskRow): boolean {
@@ -142,7 +153,8 @@ export function createDefaultRecurringDraft(ref: Date = now()): RecurringDraft {
     anchorMonth: monthKeyOf(ref),
     advanceDays: 0,
     sinceYear: null,
-    workdayOnly: false
+    workdayOnly: false,
+    todoOnTrigger: false
   };
 }
 
@@ -174,7 +186,8 @@ export function recurringDraftFromRow(row: SyncRecurringTaskRow, ref: Date = now
     anchorMonth: mode === RepeatMode.EVERY_N_MONTHS ? options.anchor ?? monthKeyOf(ref) : monthKeyOf(ref),
     advanceDays: options.advanceDays ?? 0,
     sinceYear: options.sinceYear ?? null,
-    workdayOnly: options.workdayOnly === true
+    workdayOnly: options.workdayOnly === true,
+    todoOnTrigger: isTodoOnTriggerRecurring(row)
   };
 }
 
@@ -203,7 +216,8 @@ export function formatRecurringRule(row: SyncRecurringTaskRow): string {
   const rule = formatBaseRecurringRule(row, options);
   const advance = options.advanceDays ?? 0;
   const withAdvance = advance > 0 ? `${rule}（提前 ${advance} 天）` : rule;
-  return isWorkdayOnlyRecurring(row) ? withAdvance + ' · 仅工作日' : withAdvance;
+  const withWorkday = isWorkdayOnlyRecurring(row) ? withAdvance + ' · 仅工作日' : withAdvance;
+  return isTodoOnTriggerRecurring(row) ? withWorkday + ' · 生成待办' : withWorkday;
 }
 
 function formatBaseRecurringRule(row: SyncRecurringTaskRow, options: RepeatOptionsData): string {
@@ -359,7 +373,8 @@ export function applyRecurringDraft(row: SyncRecurringTaskRow, draft: RecurringD
       weekMondayOf(anchorDay) : draft.anchorMonth || monthKeyOf(base),
     advanceDays: draft.advanceDays,
     sinceYear: draft.sinceYear ?? undefined,
-    workdayOnly: draft.workdayOnly
+    workdayOnly: draft.workdayOnly,
+    todoOnTrigger: draft.todoOnTrigger
   };
   row.repeatOptions = serializeRepeatOptions(mode, options, row.repeatOptions);
 }
@@ -762,10 +777,11 @@ export interface RepeatOptionsData {
   advanceDays?: number;
   sinceYear?: number;
   workdayOnly?: boolean;
+  todoOnTrigger?: boolean;
 }
 
 const RULE_KEYS: string[] = ['month', 'leap', 'includeLeap', 'interval', 'anchor', 'advanceDays', 'sinceYear',
-  'workdayOnly'];
+  'workdayOnly', 'todoOnTrigger'];
 
 export const ADVANCE_DAYS_OPTIONS: number[] = [0, 1, 2, 3, 7, 14, 30];
 
@@ -830,7 +846,8 @@ export function parseRepeatOptions(raw: string | null | undefined): RepeatOption
     anchor: typeof anchor === 'string' ? anchor : undefined,
     advanceDays: optionInteger(data['advanceDays']),
     sinceYear: optionInteger(data['sinceYear']),
-    workdayOnly: optionBoolean(data['workdayOnly'])
+    workdayOnly: optionBoolean(data['workdayOnly']),
+    todoOnTrigger: optionBoolean(data['todoOnTrigger'])
   };
 }
 
@@ -842,6 +859,9 @@ export function serializeRepeatOptions(mode: RepeatModeValue, data: RepeatOption
   const options: RepeatOptionsData = {};
   if (supportsWorkdayOnly(mode) && data.workdayOnly === true) {
     options.workdayOnly = true;
+  }
+  if (supportsTodoOnTrigger(mode) && data.todoOnTrigger === true) {
+    options.todoOnTrigger = true;
   }
   if (isAnnualMode(mode)) {
     options.month = data.month;
@@ -883,7 +903,8 @@ export function serializeRepeatOptions(mode: RepeatModeValue, data: RepeatOption
 export function recurringDraftNeedsRepeatOptions(draft: RecurringDraft): boolean {
   return isExtendedRepeatMode(draft.repeatMode) || (draft.advanceDays ?? 0) > 0 ||
     (draft.sinceYear !== null && draft.sinceYear !== undefined) ||
-    (draft.workdayOnly === true && supportsWorkdayOnly(draft.repeatMode));
+    (draft.workdayOnly === true && supportsWorkdayOnly(draft.repeatMode)) ||
+    (draft.todoOnTrigger === true && supportsTodoOnTrigger(draft.repeatMode));
 }
 
 function inheritDraftOptions(draft: RecurringDraft, row: SyncRecurringTaskRow, base: Date): RecurringDraft {
@@ -909,7 +930,8 @@ function inheritDraftOptions(draft: RecurringDraft, row: SyncRecurringTaskRow, b
     anchorMonth: draft.anchorMonth ?? previous.anchorMonth,
     advanceDays: draft.advanceDays ?? previous.advanceDays,
     sinceYear: draft.sinceYear === undefined ? previous.sinceYear : draft.sinceYear,
-    workdayOnly: draft.workdayOnly ?? previous.workdayOnly
+    workdayOnly: draft.workdayOnly ?? previous.workdayOnly,
+    todoOnTrigger: draft.todoOnTrigger ?? previous.todoOnTrigger
   };
 }
 

@@ -1,7 +1,7 @@
 import { promptAction } from '@kit.ArkUI';
 import { formatFileSize } from '../../common/chatFiles';
 import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
-import { isTodoTask, SyncTaskRow } from '../../models/syncModels';
+import { isNoteTask, isTodoTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
 import { startQrLoginScan } from '../auth/QrLoginConfirmView';
 
@@ -200,6 +200,12 @@ export struct MineView {
       task.status !== TaskStatus.COMPLETED && isTodoTask(task)).length;
   }
 
+  private getStickyCount(): number {
+    return this.store.tasks.filter((task: SyncTaskRow): boolean =>
+      task.status !== TaskStatus.COMPLETED &&
+      (task.stickyContent.trim().length > 0 || task.stickyColor.length > 0 || isNoteTask(task))).length;
+  }
+
   private getReviewSummary(): string {
     const p = this.store.reviewPrefs;
     if (p.offworkTime.length > 0) {
@@ -363,13 +369,13 @@ export struct MineView {
                 }
               })
               MineGridTile({
-                title: '全局搜索',
-                subtitle: '聚合查找',
-                iconChar: '搜',
-                iconBg: $r('app.color.brand_soft'),
-                iconFg: $r('app.color.brand_text'),
+                title: '便签',
+                subtitle: `${this.getStickyCount()} 张便签`,
+                iconChar: '签',
+                iconBg: $r('app.color.sticky_green_bg'),
+                iconFg: $r('app.color.sticky_green_accent'),
                 onTap: () => {
-                  this.navPathStack.pushPathByName('GlobalSearchPage', null);
+                  this.navPathStack.pushPathByName('StickiesPage', null);
                 }
               })
               MineGridTile({
@@ -551,7 +557,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.5.0',
+              value: 'v1.6.0',
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

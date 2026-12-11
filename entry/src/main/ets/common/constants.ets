@@ -50,3 +50,11 @@ export const MAX_REMINDER_POINTS: number = 5;
 export const MAX_REMINDER_OFFSET_MINUTES: number = 43200;
 
 export const SYNC_FEATURE_TIME_SESSIONS: string = 'time.sessions';
+
+export const WORKBENCH_FEATURE_CATALOG: string = 'workbench.catalog';
+export const WORKBENCH_FEATURE_PREFS: string = 'workbench.prefs';
+export const WORKBENCH_PROTOCOL_VERSION: string = '3.2.8';
+export const WORKBENCH_MAX_FAVORITES: number = 16;
+export const WORKBENCH_MAX_RECENT: number = 6;
+export const WORKBENCH_MAX_OPEN_APPS: number = 6;
+export const WORKBENCH_APP_KIND_BUILTIN: string = 'builtin';

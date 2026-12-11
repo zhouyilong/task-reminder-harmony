@@ -15,6 +15,7 @@ export interface HealthResponse {
   chatFileLimits?: ChatFileLimits | null;
   syncFeatures?: string[];
   authFeatures?: string[];
+  workbenchFeatures?: string[];
 }
 
 export interface ServerTimeResponse {

@@ -30,6 +30,16 @@ export default function sseParserTest(): void {
       expect(frames[1].data).assertEqual('sync');
     });
 
+    it('parsesWorkbenchCatalogVersionInASeparateFrame', 0, () => {
+      const parser = new SseLineParser();
+      expect(parser.pushText('event: workbench\r\ndata: {"catalog').length).assertEqual(0);
+      const frames = parser.pushText('Version":42}\r\n\r\nevent: resync\ndata: {}\n\n');
+      expect(frames.length).assertEqual(2);
+      expect(frames[0].event).assertEqual('workbench');
+      expect(frames[0].data).assertEqual('{"catalogVersion":42}');
+      expect(frames[1].event).assertEqual('resync');
+    });
+
     it('ignoresHeartbeatsAndClearsBufferedDataAfterReset', 0, () => {
       const parser = new SseLineParser();
       expect(parser.pushText(': heartbeat\n\nevent: ignored\n\n').length).assertEqual(0);

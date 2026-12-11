@@ -29,6 +29,7 @@ export interface AppPrefsSnapshot {
   recentEmojis: string[];
   syncFeatures: string[];
   authFeatures: string[];
+  workbenchFeatures: string[];
   showCalendarLunar: boolean;
   reviewPrefs: ReviewPrefs;
 }
@@ -65,6 +66,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   recentEmojis: [],
   syncFeatures: [],
   authFeatures: [],
+  workbenchFeatures: [],
   showCalendarLunar: true,
   reviewPrefs: DEFAULT_REVIEW_PREFS
 };
@@ -120,6 +122,7 @@ export class AppPrefs {
         settings.chatFileLimits = normalizeChatFileLimits();
         settings.syncFeatures = [];
         settings.authFeatures = [];
+        settings.workbenchFeatures = [];
         settings.activeUserId = '';
         settings.activeUsername = '';
         settings.activeNickname = '';
@@ -197,7 +200,8 @@ export class AppPrefs {
   }
 
   setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
-    chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[]): Promise<void> {
+    chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[],
+    workbenchFeatures?: string[]): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
     const normalizedAuthFeatures = normalizeSyncFeatures(authFeatures);
     return this.change((settings: AppPrefsSnapshot) => {
@@ -207,8 +211,34 @@ export class AppPrefs {
         settings.chatFileLimits = normalizeChatFileLimits(chatFileLimits);
         settings.syncFeatures = normalized;
         settings.authFeatures = normalizedAuthFeatures;
+        settings.workbenchFeatures = normalizeSyncFeatures(workbenchFeatures);
       }
     });
+  }
+
+  async readWorkbenchJson(scopeKey: string, name: string): Promise<string> {
+    await this.queue;
+    const saved = await this.requireStore().get(this.workbenchKey(scopeKey, name), '');
+    return typeof saved === 'string' ? saved : '';
+  }
+
+  writeWorkbenchJson(scopeKey: string, name: string, rawJson: string): Promise<void> {
+    return this.enqueue(async () => {
+      const store = this.requireStore();
+      await store.put(this.workbenchKey(scopeKey, name), rawJson);
+      await store.flush();
+    });
+  }
+
+  private workbenchKey(scopeKey: string, name: string): string {
+    return 'wb:' + JSON.stringify([scopeKey, name]);
+  }
+
+  private requireStore(): preferences.Preferences {
+    if (this.store === null) {
+      throw new Error('偏好设置尚未初始化');
+    }
+    return this.store;
   }
 
   setRecentEmojis(emojis: string[]): Promise<void> {
@@ -243,6 +273,7 @@ export class AppPrefs {
       recentEmojis: normalizeRecentEmojis(data.recentEmojis),
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
       authFeatures: normalizeSyncFeatures(data.authFeatures),
+      workbenchFeatures: normalizeSyncFeatures(data.workbenchFeatures),
       showCalendarLunar: data.showCalendarLunar !== false,
       reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)
     };
@@ -250,10 +281,7 @@ export class AppPrefs {
 
   private change(mutate: (settings: AppPrefsSnapshot) => void): Promise<void> {
     return this.enqueue(async () => {
-      const store = this.store;
-      if (store === null) {
-        throw new Error('偏好设置尚未初始化');
-      }
+      const store = this.requireStore();
       const settings = this.getSnapshot();
       mutate(settings);
       await store.put('snapshot', JSON.stringify(settings));

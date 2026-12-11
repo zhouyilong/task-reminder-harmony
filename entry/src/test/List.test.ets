@@ -19,10 +19,13 @@ import nlpTest from './Nlp.test';
 import normalizeTest from './Normalize.test';
 import notificationTargetTest from './NotificationTarget.test';
 import recurringTest from './Recurring.test';
+import recurringTodoTest from './RecurringTodo.test';
 import reminderPlanTest from './ReminderPlan.test';
 import sseParserTest from './SseParser.test';
 import syncBatchTest from './SyncBatch.test';
 import timeTest from './Time.test';
+import workbenchAppsTest from './WorkbenchApps.test';
+import workbenchCatalogTest from './WorkbenchCatalog.test';
 
 export default function testsuite(): void {
   localUnitTest();
@@ -41,6 +44,7 @@ export default function testsuite(): void {
   sseParserTest();
   nlpTest();
   recurringTest();
+  recurringTodoTest();
   countdownTest();
   dueTest();
   lunarTest();
@@ -50,4 +54,6 @@ export default function testsuite(): void {
   qrLoginTest();
   focusStatsTest();
   reviewTest();
+  workbenchCatalogTest();
+  workbenchAppsTest();
 }

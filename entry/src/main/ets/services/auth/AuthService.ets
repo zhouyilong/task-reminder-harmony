@@ -49,17 +49,20 @@ export class AuthService {
       (result.syncFeatures !== undefined && (!Array.isArray(result.syncFeatures) ||
         !result.syncFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.authFeatures !== undefined && (!Array.isArray(result.authFeatures) ||
-        !result.authFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
+        !result.authFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
+      (result.workbenchFeatures !== undefined && (!Array.isArray(result.workbenchFeatures) ||
+        !result.workbenchFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
     }
     result.chatEnabled = result.chatEnabled === true;
     result.chatFeatures = normalizeSyncFeatures(result.chatFeatures);
     result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
     result.authFeatures = normalizeSyncFeatures(result.authFeatures);
+    result.workbenchFeatures = normalizeSyncFeatures(result.workbenchFeatures);
     result.chatFileLimits = normalizeChatFileLimits(result.chatFileLimits);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
       await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures,
-        result.chatFeatures, result.chatFileLimits, result.authFeatures);
+        result.chatFeatures, result.chatFileLimits, result.authFeatures, result.workbenchFeatures);
     }
     return result;
   }

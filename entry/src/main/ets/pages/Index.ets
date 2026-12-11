@@ -24,6 +24,7 @@ import { RecurringDetailView } from '../views/tasks/RecurringDetailView';
 import { TaskDetailView } from '../views/tasks/TaskDetailView';
 import { TasksView } from '../views/tasks/TasksView';
 import { TodayView } from '../views/today/TodayView';
+import { WorkbenchView } from '../views/workbench/WorkbenchView';
 
 interface TabDescriptor {
   key: string;
@@ -102,10 +103,10 @@ struct Index {
         logicalIndex: 1
       },
       {
-        key: 'stickies',
-        label: '便签',
-        icon: $r('app.media.ic_tab_stickies'),
-        activeIcon: $r('app.media.ic_tab_stickies_active'),
+        key: 'workbench',
+        label: '工作台',
+        icon: $r('app.media.ic_tab_workbench'),
+        activeIcon: $r('app.media.ic_tab_workbench_active'),
         logicalIndex: 2
       }
     ];
@@ -130,8 +131,7 @@ struct Index {
 
   private showFab(): boolean {
     return this.store.activeTabIndex === 0 ||
-      this.store.activeTabIndex === 1 ||
-      this.store.activeTabIndex === 2;
+      this.store.activeTabIndex === 1;
   }
 
   @Builder
@@ -156,6 +156,8 @@ struct Index {
       TaskDetailView({ taskId: (param as RouteParamId).id });
     } else if (name === 'RecurringDetailPage') {
       RecurringDetailView({ recurringId: (param as RouteParamId).id });
+    } else if (name === 'StickiesPage') {
+      StickiesView();
     } else if (name === 'StickyDetailPage') {
       StickyDetailView({
         taskId: (param as StickyRouteParam).id,
@@ -233,6 +235,9 @@ struct Index {
         .alignItems(HorizontalAlign.Center)
         .onClick(() => {
           this.store.activeTabIndex = tab.logicalIndex;
+          if (tab.key === 'workbench') {
+            this.store.loadWorkbench().catch(() => {});
+          }
         })
       }, (tab: TabDescriptor) => tab.key)
     }
@@ -272,13 +277,19 @@ struct Index {
                   TodayView()
                 } else if (this.store.activeTabIndex === 1) {
                   TasksView()
-                } else if (this.store.activeTabIndex === 2) {
-                  StickiesView()
                 } else if (this.store.activeTabIndex === 3 && this.store.chatEnabled) {
                   ChatListView()
-                } else {
+                } else if (this.store.activeTabIndex !== 2) {
                   MineView()
                 }
+
+                // 工作台保持挂载，切去其他底部 Tab 再回来时已打开子应用的运行状态保留
+                Column() {
+                  WorkbenchView()
+                }
+                .width('100%')
+                .height('100%')
+                .visibility(this.store.activeTabIndex === 2 ? Visibility.Visible : Visibility.None)
               }
               .layoutWeight(1)
               .width('100%')
@@ -306,10 +317,7 @@ struct Index {
                 })
                 .margin({ right: 18, bottom: this.store.bottomAvoidVp + 68 })
                 .onClick(() => {
-                  if (this.store.activeTabIndex === 2) {
-                    const param: RouteParamId = { id: '' };
-                    this.navPathStack.pushPathByName('StickyDetailPage', param);
-                  } else if (this.store.activeTabIndex === 1 && this.store.tasksSegmentIndex === 1) {
+                  if (this.store.activeTabIndex === 1 && this.store.tasksSegmentIndex === 1) {
                     const param: RouteParamId = { id: '' };
                     this.navPathStack.pushPathByName('RecurringDetailPage', param);
                   } else {

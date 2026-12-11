@@ -7,7 +7,8 @@ import {
   formatRecurringAnniversary,
   formatRecurringEnd,
   formatRecurringRule,
-  isRecurringEnded
+  isRecurringEnded,
+  isTodoOnTriggerRecurring
 } from '../../common/recurrence';
 import {
   addDays, compareBusinessDateTime, formatDate, formatRelativeBusinessTime, isSameLocalDay, now, parseBusinessDateTime
@@ -377,6 +378,16 @@ export struct TasksView {
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(999)
 
+                    if (isTodoOnTriggerRecurring(item)) {
+                      Text('待办')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.semantic_warning_text'))
+                        .backgroundColor($r('app.color.semantic_warning_soft'))
+                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .borderRadius(999)
+                    }
+
                     if (recurringCountdown(item).length > 0) {
                       Text(recurringCountdown(item))
                         .fontSize(11)
@@ -435,7 +446,8 @@ export struct TasksView {
                   this.openRecurringEditor(item.id);
                 })
               }
-            }, (item: SyncRecurringTaskRow) => `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}:${item.nextTrigger}`)
+            }, (item: SyncRecurringTaskRow) =>
+              `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}:${item.nextTrigger}:${item.repeatOptions ?? ''}`)
           }
           .width('100%')
           .layoutWeight(1)

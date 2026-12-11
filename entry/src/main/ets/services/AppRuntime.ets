@@ -35,6 +35,7 @@ import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
 import { SyncEngine, SyncHooks, SyncResult } from './sync/SyncEngine';
+import { WorkbenchService } from './workbench/WorkbenchService';
 
 const SYNC_RETRY_MIN_SECONDS = 5;
 const SYNC_RETRY_MAX_SECONDS = 60;
@@ -44,7 +45,8 @@ export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
   onDataChanged?: () => void;
   onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
-    chatFileLimits: ChatFileLimits, authFeatures: string[]) => void;
+    chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[]) => void;
+  onWorkbenchChanged?: () => void;
   onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
   onSseStateChange?: (connected: boolean) => void;
   onChatEvent?: (event: ChatEventPayload) => void;
@@ -103,6 +105,7 @@ export class AppRuntime {
   private readonly api = new ApiClient();
   private readonly auth = new AuthService(this.api, this.prefs, new TokenVault(), () => this.handleAuthRequired());
   private readonly chat = new ChatService(this.api);
+  private readonly workbench = new WorkbenchService(this.api);
   private readonly chatFiles = new ChatFileManager(this.chat);
   private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
@@ -186,7 +189,7 @@ export class AppRuntime {
     const settings = this.prefs.getSnapshot();
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -212,10 +215,10 @@ export class AppRuntime {
       this.setSyncStatus(SyncStatusCode.LOCAL);
       await this.prefs.setServerUrl(normalized);
       await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
-        health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures);
+        health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures, health.workbenchFeatures);
       const settings = this.prefs.getSnapshot();
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -338,6 +341,14 @@ export class AppRuntime {
 
   getPrefs(): AppPrefs {
     return this.prefs;
+  }
+
+  hasActiveAccount(): boolean {
+    return this.account !== null && this.syncStatus !== SyncStatusCode.AUTH_REQUIRED;
+  }
+
+  getWorkbenchService(): WorkbenchService {
+    return this.workbench;
   }
 
   getAuthService(): AuthService {
@@ -622,6 +633,7 @@ export class AppRuntime {
           }
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
+          this.notify(() => this.callbacks.onWorkbenchChanged?.());
         }
       },
       onSyncEvent: (event: SyncEventPayload) => {
@@ -643,6 +655,12 @@ export class AppRuntime {
           }
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
+          this.notify(() => this.callbacks.onWorkbenchChanged?.());
+        }
+      },
+      onWorkbenchEvent: (_catalogVersion: number) => {
+        if (this.account === account) {
+          this.notify(() => this.callbacks.onWorkbenchChanged?.());
         }
       },
       onChatEvent: (data: string) => {

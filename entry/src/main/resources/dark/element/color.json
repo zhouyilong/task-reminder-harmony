@@ -255,6 +255,50 @@
     {
       "name": "media_viewer_bar_bg",
       "value": "#A6050912"
+    },
+    {
+      "name": "wb_app_blue_bg",
+      "value": "#2F5FD6"
+    },
+    {
+      "name": "wb_app_violet_bg",
+      "value": "#6243D6"
+    },
+    {
+      "name": "wb_app_green_bg",
+      "value": "#16804F"
+    },
+    {
+      "name": "wb_app_amber_bg",
+      "value": "#A8690A"
+    },
+    {
+      "name": "wb_app_rose_bg",
+      "value": "#B8336A"
+    },
+    {
+      "name": "wb_app_cyan_bg",
+      "value": "#0E7590"
+    },
+    {
+      "name": "wb_app_orange_bg",
+      "value": "#B8521B"
+    },
+    {
+      "name": "wb_app_slate_bg",
+      "value": "#4A5873"
+    },
+    {
+      "name": "wb_app_icon_fg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "qr_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "qr_fg",
+      "value": "#000000"
     }
   ]
 }

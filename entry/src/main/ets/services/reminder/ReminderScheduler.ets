@@ -6,7 +6,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
 import { isChinaWorkday } from '../../common/holidays';
 import { parseReviewState, REVIEW_STATE_KEY, ReviewScope, ReviewState } from '../../common/review';
-import { isQuietTime } from '../../common/recurrence';
+import { recurringTodoDueString, recurringTodoId } from '../../common/recurringTodo';
+import { isQuietTime, isTodoOnTriggerRecurring } from '../../common/recurrence';
 import { formatDate, formatTimeHM, now } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
@@ -347,15 +348,33 @@ export class ReminderScheduler {
       this.reportError(error as BusinessError);
     }
     if (generation === this.cancelGeneration) {
+      const target = parseReminderPlanTarget(plan.key);
+      let todoCreated = false;
+      if (target !== null && target.recurring && !target.advance) {
+        try {
+          const recurring = await this.recurring.getById(target.id);
+          if (recurring !== null && isTodoOnTriggerRecurring(recurring) &&
+            findReminderOccurrence(recurringReminderPlans(recurring), plan) !== null &&
+            this.foreground && generation === this.cancelGeneration) {
+            const id = recurringTodoId(recurring.id, formatDate(plan.date));
+            todoCreated = await this.tasks.createRecurringTodo(id, recurring.description, recurring.tags,
+              recurringTodoDueString(plan.date)) !== null;
+          }
+        } catch (error) {
+          this.reportNotificationError(error as BusinessError, '生成循环提醒待办失败');
+        }
+      }
+      if (generation !== this.cancelGeneration) {
+        return;
+      }
       try {
         await this.publishForeground(plan);
       } catch (error) {
         this.reportNotificationError(error as BusinessError, '发布前台通知失败');
       }
       if (this.foreground && generation === this.cancelGeneration) {
-        this.onReminderFired?.(plan.title, plan.content);
+        this.onReminderFired?.(plan.title, todoCreated ? plan.content + ' · 已生成便签待办' : plan.content);
       }
-      const target = parseReminderPlanTarget(plan.key);
       if (target !== null && !target.recurring && target.offset !== null) {
         try {
           const task = await this.tasks.getById(target.id);

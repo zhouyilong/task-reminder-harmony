@@ -4,7 +4,8 @@ import { nextReminderCursor, reminderOffsetsFromDb } from '../../common/due';
 import { isJsonField } from '../../common/jsonFields';
 import { normalizePriority, normalizeProject, normalizeStickyColor, tagsToDb } from '../../common/normalize';
 import { TaskStatus, TaskStatusValue, TaskTypeValue } from '../../models/kinds';
-import { SyncTaskRow } from '../../models/syncModels';
+import { nowString } from '../../common/time';
+import { createDefaultTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { inheritAbsentTask, taskContentEqual } from '../../services/sync/lww';
 import { RdbManager } from './RdbManager';
 import { SyncMetaDao, SyncTable } from './SyncMetaDao';
@@ -31,6 +32,32 @@ export interface TaskUpdatePatch {
 export class TaskDao extends SyncRowDao<SyncTaskRow> {
   constructor(db: RdbManager, meta: SyncMetaDao = new SyncMetaDao(db), onLocalChange: () => void = () => {}) {
     super(db, SyncTable.TASKS, meta, onLocalChange);
+  }
+
+  async createRecurringTodo(id: string, description: string, tags: string, dueAt: string,
+    timestamp: string = nowString()): Promise<SyncTaskRow | null> {
+    if (id.trim() === '') {
+      throw new Error('同步行标识无效');
+    }
+    const created = await this.db.transaction(async (tx: relationalStore.Transaction): Promise<SyncTaskRow | null> => {
+      // 已完成的行和墓碑也占用当天的确定性 ID。
+      if (await this.getById(id, tx) !== null) {
+        return null;
+      }
+      const row = createDefaultTaskRow(id, timestamp);
+      row.description = description;
+      row.tags = tagsToDb(tags.split(','));
+      row.dueAt = dueAt;
+      const values = this.columns(row);
+      values['id'] = id;
+      await tx.insert(SyncTable.TASKS, values);
+      await this.queueChange(id, timestamp, tx);
+      return row;
+    });
+    if (created !== null) {
+      this.notifyLocalChange();
+    }
+    return created;
   }
 
   async setQuadrant(id: string, priority: number, urgent: boolean): Promise<SyncTaskRow | null> {

@@ -26,7 +26,9 @@ import {
   recurringDraftFromRow,
   REPEAT_MODE_OPTIONS,
   RepeatModeOption,
+  supportsTodoOnTrigger,
   supportsWorkdayOnly,
+  TODO_ON_TRIGGER_HINT,
   upcomingRecurringTriggers,
   WEEKDAY_MASK_ALL,
   WEEKDAY_MASK_WORKDAYS,
@@ -128,6 +130,7 @@ export struct RecurringDetailView {
   @Local advanceDays: number = 0;
   @Local sinceYearText: string = '';
   @Local workdayOnly: boolean = false;
+  @Local todoOnTrigger: boolean = false;
 
   @Local readOnlyUnknownMode: boolean = false;
   @Local unknownModeRaw: string = '';
@@ -176,6 +179,7 @@ export struct RecurringDetailView {
     this.advanceDays = draft.advanceDays ?? 0;
     this.sinceYearText = draft.sinceYear !== null && draft.sinceYear !== undefined ? `${draft.sinceYear}` : '';
     this.workdayOnly = draft.workdayOnly === true;
+    this.todoOnTrigger = draft.todoOnTrigger === true;
   }
 
   private getHolidayYearRangeText(): string {
@@ -325,7 +329,8 @@ export struct RecurringDetailView {
       anchorMonth: this.anchorMonth,
       advanceDays: safeAdvance,
       sinceYear: isAnnual ? this.parseSinceYear() : null,
-      workdayOnly: this.workdayOnly
+      workdayOnly: this.workdayOnly,
+      todoOnTrigger: this.todoOnTrigger
     };
   }
 
@@ -352,7 +357,8 @@ export struct RecurringDetailView {
       anchorMonth: draft.anchorMonth,
       advanceDays: draft.advanceDays,
       sinceYear: draft.sinceYear,
-      workdayOnly: draft.workdayOnly
+      workdayOnly: draft.workdayOnly,
+      todoOnTrigger: draft.todoOnTrigger
     };
     const existing = this.getExistingRow();
     if (existing !== null) {
@@ -1727,6 +1733,61 @@ export struct RecurringDetailView {
     .width('100%')
   }
 
+  @Builder
+  private buildTodoOnTriggerSection() {
+    Column({ space: 6 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text('到点生成便签待办')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(supportsTodoOnTrigger(this.repeatMode)
+                ? $r('app.color.text_title')
+                : $r('app.color.text_faint'))
+            if (!this.supportsRepeatOptions()) {
+              Text('需服务端 v3.2.0')
+                .fontSize(10)
+                .fontColor($r('app.color.semantic_warning_text'))
+                .backgroundColor($r('app.color.semantic_warning_soft'))
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(999)
+            }
+          }
+          Text(!supportsTodoOnTrigger(this.repeatMode)
+            ? '区间间隔模式一天提醒多次，不支持生成待办'
+            : (!this.supportsRepeatOptions() ? '当前云端服务版本过低，不支持生成待办' : TODO_ON_TRIGGER_HINT))
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Toggle({
+          type: ToggleType.Switch,
+          isOn: supportsTodoOnTrigger(this.repeatMode) && this.todoOnTrigger
+        })
+          .selectedColor($r('app.color.brand_primary'))
+          .enabled(supportsTodoOnTrigger(this.repeatMode) && (this.supportsRepeatOptions() || this.todoOnTrigger))
+          .onChange((isOn: boolean) => {
+            if (!supportsTodoOnTrigger(this.repeatMode)) {
+              return;
+            }
+            if (isOn && !this.supportsRepeatOptions()) {
+              this.todoOnTrigger = false;
+              this.store.showToast('请先把服务端升级到 v3.2.0');
+              return;
+            }
+            this.todoOnTrigger = isOn;
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -1921,6 +1982,9 @@ export struct RecurringDetailView {
                   Divider().color($r('app.color.border_subtle'))
                   this.buildWorkdayOnlySection();
                 }
+
+                Divider().color($r('app.color.border_subtle'))
+                this.buildTodoOnTriggerSection();
 
                 this.buildPreviewBanner(this.getPreviewResult());
               }

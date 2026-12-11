@@ -1,11 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   computeNextTrigger, computeRecurringAdvanceTrigger, createDefaultRecurringDraft, formatRecurringAnniversary,
-  firstRecurringTriggerInRange, formatRecurringEnd, formatRecurringRule, isRecurringEnded, isWorkdayOnlyRecurring,
+  firstRecurringTriggerInRange, formatRecurringEnd, formatRecurringRule, isRecurringEnded, isTodoOnTriggerRecurring, isWorkdayOnlyRecurring,
   maxAdvanceDays, monthKeyOf, parseRepeatOptions,
   MAX_REPEAT_COUNT, PreparedRecurringResult, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring,
   REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, recurringDraftNeedsRepeatOptions,
-  serializeRepeatOptions, supportsWorkdayOnly, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
+  serializeRepeatOptions, supportsTodoOnTrigger, supportsWorkdayOnly, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
   WEEKDAY_MASK_WORKDAYS, weekdaysToMask
 } from '../main/ets/common/recurrence';
 import { RepeatMode, RepeatModeValue, TaskStatus, TaskType } from '../main/ets/models/kinds';
@@ -588,6 +588,51 @@ export default function recurringTest(): void {
       row.tempReplaces = '2026-03-10T09:00';
       row.tempTrigger = '2026-03-09T09:00:00';
       expect(computeRecurringAdvanceTrigger(row, ref)).assertNull();
+    });
+  });
+
+  describe('RecurringTodoOnTrigger', (): void => {
+    it('readsBooleanOnlyAndDoesNotSerializeFalse', 0, (): void => {
+      expect(createDefaultRecurringDraft().todoOnTrigger).assertFalse();
+      expect(parseRepeatOptions('{"todoOnTrigger":true}').todoOnTrigger).assertTrue();
+      expect(parseRepeatOptions('{"todoOnTrigger":false}').todoOnTrigger).assertFalse();
+      expect(parseRepeatOptions('{"todoOnTrigger":"true"}').todoOnTrigger === undefined).assertTrue();
+      expect(serializeRepeatOptions(RepeatMode.DAILY, { todoOnTrigger: true }, '{"future":{"keep":true}}'))
+        .assertEqual('{"todoOnTrigger":true,"future":{"keep":true}}');
+      expect(serializeRepeatOptions(RepeatMode.DAILY, { todoOnTrigger: false }, '{"todoOnTrigger":true}')).assertNull();
+    });
+
+    it('appendsTheRuleLabelAndPreservesTheFlagForLegacyEdits', 0, (): void => {
+      const base = new Date(2027, 1, 1);
+      const draft = dailyRecurringDraft();
+      draft.workdayOnly = true;
+      draft.todoOnTrigger = true;
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertTrue();
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(isTodoOnTriggerRecurring(row)).assertTrue();
+      expect(recurringDraftFromRow(row, base).todoOnTrigger).assertTrue();
+      expect(formatRecurringRule(row)).assertEqual('每天 09:00 · 仅工作日 · 生成待办');
+      draft.todoOnTrigger = undefined;
+      expect(isTodoOnTriggerRecurring(requireRecurringRow(prepareUpdateRecurring(row, draft, base)))).assertTrue();
+      draft.todoOnTrigger = false;
+      expect(isTodoOnTriggerRecurring(requireRecurringRow(prepareUpdateRecurring(row, draft, base)))).assertFalse();
+    });
+
+    it('dropsTheKeyOnIntervalModeButPreservesFutureOptions', 0, (): void => {
+      const base = new Date(2027, 1, 1);
+      const row = createDefaultRecurringRow(RECURRING_ID, RECURRING_TIMESTAMP);
+      row.repeatOptions = '{"todoOnTrigger":true,"future":1}';
+      expect(isTodoOnTriggerRecurring(row)).assertFalse();
+      expect(recurringDraftFromRow(row, base).todoOnTrigger).assertFalse();
+      expect(formatRecurringRule(row).includes('生成待办')).assertFalse();
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '区间提醒';
+      draft.todoOnTrigger = true;
+      expect(recurringDraftNeedsRepeatOptions(draft)).assertFalse();
+      const updated = requireRecurringRow(prepareUpdateRecurring(row, draft, base));
+      expect(updated.repeatOptions).assertEqual('{"future":1}');
+      expect(supportsTodoOnTrigger(RepeatMode.CRON)).assertTrue();
+      expect(supportsTodoOnTrigger('FUTURE')).assertFalse();
     });
   });
 

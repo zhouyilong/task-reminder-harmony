@@ -8,7 +8,8 @@ import {
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
   MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
-  SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS
+  SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
+  WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT, WORKBENCH_PROTOCOL_VERSION
 } from '../common/constants';
 import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
 import { focusSecondsByTask, FocusSummary, summarizeFocus } from '../common/focusStats';
@@ -27,6 +28,11 @@ import {
   isQuietTime, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft, recurringDraftNeedsRepeatOptions, weekMondayOf
 } from '../common/recurrence';
 import { addDays, formatDate, formatTimeHM, generateUuidV4, now, nowString, parseBusinessDateTime, parseUtcIso } from '../common/time';
+import {
+  createBuiltinWorkbenchCatalog, nextActiveAfterCloseWorkbenchTab, normalizeWorkbenchFavorites, openWorkbenchTab,
+  pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS, resolveWorkbenchFavorites, toggleWorkbenchFavorite,
+  visibleWorkbenchApps, workbenchCategoryTabs
+} from '../common/workbenchCatalog';
 import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
 import { TaskDao, TaskUpdatePatch } from '../data/rdb/TaskDao';
@@ -41,15 +47,55 @@ import {
   createDefaultTaskRow, HealthResponse, QrLoginScanInfo, SessionInfo, SyncRecurringTaskRow, SyncReminderRecordRow,
   SyncTaskRow, SyncTimeSessionRow, UserInfo
 } from '../models/syncModels';
+import { WorkbenchAppInfo, WorkbenchCatalog, WorkbenchCatalogSource, WorkbenchCategory, WorkbenchCategoryTab }
+  from '../models/workbenchModels';
 import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
+import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
 
 const STORE_KEY: string = 'TaskReminderAppStore';
 const CHAT_PAGE_SIZE = 50;
 const ACTIVE_CHAT_LIMIT = 200;
 const CHAT_POLL_INTERVAL_MS = 30000;
 const CHAT_LIST_REFRESH_DELAY_MS = 250;
+
+interface StoredWorkbenchCatalog {
+  catalog: WorkbenchCatalog;
+  prefsSupported: boolean;
+}
+
+interface StoredWorkbenchFavorites {
+  favorites: string[];
+  isSet: boolean;
+  dirty: boolean;
+}
+
+interface StoredWorkbenchAppState {
+  appKey: string;
+  fieldKey: string;
+  value: string;
+}
+
+class WorkbenchSession {
+  readonly scope: string;
+  readonly cloud: boolean;
+  readonly appStateCache = new Map<string, StoredWorkbenchAppState>();
+  recent: string[] = [];
+  cache: StoredWorkbenchCatalog | null = null;
+  loaded: boolean = false;
+  restoreFlight: Promise<void> = Promise.resolve();
+  loadFlight: Promise<void> | null = null;
+  reloadRequested: boolean = false;
+  prefsQueue: Promise<void> = Promise.resolve();
+  favoritesRevision: number = 0;
+  favoritesDirty: boolean = false;
+
+  constructor(scope: string, cloud: boolean) {
+    this.scope = scope;
+    this.cloud = cloud;
+  }
+}
 
 interface ChatTyper {
   name: string;
@@ -95,6 +141,20 @@ export class AppStore {
   @Trace authFeatures: string[] = [];
   @Trace authSessions: SessionInfo[] = [];
   @Trace loadingAuthSessions: boolean = false;
+
+  @Trace workbenchFeatures: string[] = [];
+  @Trace workbenchCatalog: WorkbenchCatalog = createBuiltinWorkbenchCatalog();
+  @Trace workbenchSource: WorkbenchCatalogSource = 'builtin';
+  @Trace workbenchPrefsSupported: boolean = false;
+  @Trace workbenchFavorites: string[] = [];
+  @Trace workbenchFavoritesSet: boolean = false;
+  @Trace workbenchRecent: string[] = [];
+  @Trace workbenchOpenTabs: string[] = [];
+  @Trace workbenchActiveApp: string = '';
+  @Trace workbenchLoading: boolean = false;
+  @Trace workbenchLoadError: string = '';
+  @Trace workbenchPrefsError: string = '';
+  @Trace workbenchAppStateVersion: number = 0;
   @Trace showCalendarLunar: boolean = true;
   @Trace quietEnabled: boolean = false;
   @Trace quietStart: string = '22:00';
@@ -154,6 +214,8 @@ export class AppStore {
   private localDataRevision = 0;
   private authAccountRevision = 0;
   private revokedDuringAuthSessionRefresh: Set<string> | null = null;
+  private workbenchOpened = false;
+  private workbenchSession: WorkbenchSession | null = null;
   private needsReviewCheck = true;
   private pendingOffworkReview: ReviewRequest | null = null;
   private readonly chatVisibility = new Map<string, ChatVisibility>();
@@ -200,18 +262,24 @@ export class AppStore {
         }
       },
       onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
-        chatFileLimits: ChatFileLimits, authFeatures: string[]): void => {
+        chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
         this.chatFeatures = chatFeatures;
         this.chatFileLimits = chatFileLimits;
         this.authFeatures = authFeatures;
+        this.workbenchFeatures = workbenchFeatures;
         if (!this.canChatTyping) {
           this.clearChatTyping();
         }
         if (becameAvailable && this.loggedIn) {
           this.refreshConversations().catch(() => {});
+        }
+      },
+      onWorkbenchChanged: (): void => {
+        if (this.workbenchOpened) {
+          this.loadWorkbench(true).catch(() => {});
         }
       },
       onRecoveryStatusChange: (reason: string, retryInSeconds: number): void => {
@@ -236,12 +304,14 @@ export class AppStore {
         this.retryFailedPendingChatMessages();
       },
       onChatAccountClosed: (): void => {
+        this.clearWorkbenchSession();
         this.clearChatSession();
         this.clearAuthSessions();
       },
       onAuthRequired: (): void => {
         this.syncStatus = SyncStatusCode.AUTH_REQUIRED;
         this.loggedIn = false;
+        this.clearWorkbenchSession();
         this.clearLocalData();
         this.showToast('登录会话已失效，请重新登录');
       },
@@ -322,6 +392,7 @@ export class AppStore {
     }
     this.syncFeatures = snap.syncFeatures;
     this.authFeatures = snap.authFeatures;
+    this.workbenchFeatures = snap.workbenchFeatures;
     this.showCalendarLunar = snap.showCalendarLunar;
     this.quietEnabled = snap.quietEnabled;
     this.quietStart = snap.quietStart;
@@ -330,6 +401,348 @@ export class AppStore {
     this.chatSoundEnabled = snap.chatSoundEnabled;
     this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
+    if (this.workbenchOpened) {
+      this.loadWorkbench().catch(() => {});
+    }
+  }
+
+  supportsWorkbenchFeature(feature: string): boolean {
+    return this.workbenchFeatures.includes(feature);
+  }
+
+  loadWorkbench(force: boolean = false): Promise<void> {
+    this.workbenchOpened = true;
+    const session = this.ensureWorkbenchSession();
+    if (session.loadFlight !== null) {
+      session.reloadRequested = session.reloadRequested || force;
+      return session.loadFlight;
+    }
+    if (session.loaded && !force) {
+      return Promise.resolve();
+    }
+    const flight = this.runWorkbenchLoad(session).finally(() => {
+      session.loadFlight = null;
+      if (this.workbenchSession === session) {
+        this.workbenchLoading = false;
+      }
+    });
+    session.loadFlight = flight;
+    return flight;
+  }
+
+  getVisibleWorkbenchApps(): WorkbenchAppInfo[] {
+    return visibleWorkbenchApps(this.workbenchCatalog.apps, REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION);
+  }
+
+  getWorkbenchAppByKey(key: string): WorkbenchAppInfo | null {
+    return this.getVisibleWorkbenchApps().find((app: WorkbenchAppInfo): boolean => app.key === key) ?? null;
+  }
+
+  getWorkbenchCategoryName(categoryKey: string): string {
+    return this.workbenchCatalog.categories.find((category: WorkbenchCategory): boolean =>
+      category.key === categoryKey)?.name ?? '其他';
+  }
+
+  getWorkbenchCategoryTabs(): WorkbenchCategoryTab[] {
+    return workbenchCategoryTabs(this.workbenchCatalog.categories, this.getVisibleWorkbenchApps());
+  }
+
+  getEffectiveWorkbenchFavorites(): string[] {
+    return this.workbenchFavoritesSet ? this.workbenchFavorites.slice() :
+      this.getVisibleWorkbenchApps().filter((app: WorkbenchAppInfo): boolean => app.featured)
+        .map<string>((app: WorkbenchAppInfo): string => app.key);
+  }
+
+  getFavoriteWorkbenchApps(): WorkbenchAppInfo[] {
+    return resolveWorkbenchFavorites(this.getEffectiveWorkbenchFavorites(), this.getVisibleWorkbenchApps());
+  }
+
+  getRecentWorkbenchApps(): WorkbenchAppInfo[] {
+    return resolveWorkbenchFavorites(this.workbenchRecent, this.getVisibleWorkbenchApps());
+  }
+
+  isWorkbenchFavorite(key: string): boolean {
+    return this.getEffectiveWorkbenchFavorites().includes(key);
+  }
+
+  async setWorkbenchFavorites(keys: string[]): Promise<void> {
+    const favorites = normalizeWorkbenchFavorites(keys);
+    const session = this.ensureWorkbenchSession();
+    await session.restoreFlight;
+    await this.applyWorkbenchFavorites(session, favorites);
+  }
+
+  async toggleWorkbenchFavoriteApp(key: string): Promise<void> {
+    const session = this.ensureWorkbenchSession();
+    await session.restoreFlight;
+    if (this.workbenchSession === session) {
+      await this.applyWorkbenchFavorites(session, toggleWorkbenchFavorite(this.getEffectiveWorkbenchFavorites(), key));
+    }
+  }
+
+  openWorkbenchApp(key: string): void {
+    const session = this.ensureWorkbenchSession();
+    if (this.getWorkbenchAppByKey(key) === null) {
+      return;
+    }
+    this.workbenchOpenTabs = openWorkbenchTab(this.workbenchOpenTabs, key);
+    this.workbenchActiveApp = key;
+    session.recent = pushWorkbenchRecent(session.recent, key);
+    this.workbenchRecent = session.recent;
+    session.restoreFlight.then(() => this.writeWorkbenchJson(session, 'recent', JSON.stringify(session.recent)))
+      .catch(() => Logger.warn('AppStore', '保存工作台最近使用失败'));
+  }
+
+  closeWorkbenchApp(key: string): void {
+    this.workbenchActiveApp = nextActiveAfterCloseWorkbenchTab(this.workbenchOpenTabs, key,
+      this.workbenchActiveApp || null) ?? '';
+    this.workbenchOpenTabs = this.workbenchOpenTabs.filter((item: string): boolean => item !== key);
+  }
+
+  goWorkbenchHome(): void {
+    this.workbenchActiveApp = '';
+  }
+
+  getWorkbenchAppState(appKey: string, fieldKey: string, fallback: string = ''): string {
+    // 读入恢复后的状态或本机更新时，让调用方重新取值。
+    return this.workbenchAppStateVersion > 0 ?
+      this.workbenchSession?.appStateCache.get(this.workbenchAppStateKey(appKey, fieldKey))?.value ?? fallback : fallback;
+  }
+
+  setWorkbenchAppState(appKey: string, fieldKey: string, value: string): void {
+    const session = this.ensureWorkbenchSession();
+    const key = this.workbenchAppStateKey(appKey, fieldKey);
+    const entry: StoredWorkbenchAppState = { appKey: appKey, fieldKey: fieldKey, value: value };
+    session.appStateCache.set(key, entry);
+    this.workbenchAppStateVersion++;
+    session.restoreFlight.then(() => this.writeWorkbenchJson(session, 'appState',
+      JSON.stringify(Array.from(session.appStateCache.values()))))
+      .catch(() => Logger.warn('AppStore', '保存工作台应用状态失败'));
+  }
+
+  private workbenchAppStateKey(appKey: string, fieldKey: string): string {
+    return JSON.stringify([appKey, fieldKey]);
+  }
+
+  private ensureWorkbenchSession(): WorkbenchSession {
+    const runtime = AppRuntime.getInstance();
+    const settings = runtime.getPrefs().getSnapshot();
+    const cloud = runtime.hasActiveAccount() && settings.activeUserId !== '';
+    const scope = cloud ? JSON.stringify([settings.serverUrl, settings.activeUserId]) : 'local';
+    const current = this.workbenchSession;
+    if (current !== null && current.scope === scope) {
+      return current;
+    }
+    this.clearWorkbenchSession();
+    const session = new WorkbenchSession(scope, cloud);
+    this.workbenchSession = session;
+    this.workbenchPrefsSupported = cloud && settings.workbenchFeatures.includes(WORKBENCH_FEATURE_PREFS);
+    session.restoreFlight = this.restoreWorkbenchSession(session);
+    return session;
+  }
+
+  private clearWorkbenchSession(): void {
+    if (this.workbenchSession === null) {
+      return;
+    }
+    this.workbenchSession = null;
+    this.workbenchCatalog = createBuiltinWorkbenchCatalog();
+    this.workbenchSource = 'builtin';
+    this.workbenchPrefsSupported = false;
+    this.workbenchFavorites = [];
+    this.workbenchFavoritesSet = false;
+    this.workbenchRecent = [];
+    this.workbenchOpenTabs = [];
+    this.workbenchActiveApp = '';
+    this.workbenchLoading = false;
+    this.workbenchLoadError = '';
+    this.workbenchPrefsError = '';
+    this.workbenchAppStateVersion++;
+  }
+
+  private async readWorkbenchJson<T>(session: WorkbenchSession, name: string): Promise<T | null> {
+    try {
+      const raw = await AppRuntime.getInstance().getPrefs().readWorkbenchJson(session.scope, name);
+      return raw === '' ? null : JSON.parse(raw) as T | null;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeWorkbenchJson(session: WorkbenchSession, name: string, raw: string): Promise<void> {
+    return AppRuntime.getInstance().getPrefs().writeWorkbenchJson(session.scope, name, raw);
+  }
+
+  private async restoreWorkbenchSession(session: WorkbenchSession): Promise<void> {
+    const stored = await this.readWorkbenchJson<StoredWorkbenchFavorites>(session, 'favorites');
+    const cache = await this.readWorkbenchJson<StoredWorkbenchCatalog>(session, 'catalog');
+    const recent = normalizeWorkbenchFavorites(await this.readWorkbenchJson<string[]>(session, 'recent'));
+    const appState = await this.readWorkbenchJson<StoredWorkbenchAppState[]>(session, 'appState');
+    for (let index = session.recent.length - 1; index >= 0; index--) {
+      const key = session.recent[index];
+      const prior = recent.indexOf(key);
+      if (prior >= 0) {
+        recent.splice(prior, 1);
+      }
+      recent.unshift(key);
+    }
+    session.recent = recent.slice(0, WORKBENCH_MAX_RECENT);
+    if (Array.isArray(appState)) {
+      for (const entry of appState) {
+        if (entry && typeof entry.appKey === 'string' && typeof entry.fieldKey === 'string' &&
+          typeof entry.value === 'string') {
+          const key = this.workbenchAppStateKey(entry.appKey, entry.fieldKey);
+          if (!session.appStateCache.has(key)) {
+            session.appStateCache.set(key, entry);
+          }
+        }
+      }
+    }
+    const catalog = checkedWorkbenchCatalog(cache?.catalog);
+    if (catalog !== null) {
+      session.cache = { catalog: catalog, prefsSupported: cache?.prefsSupported === true };
+    }
+    if (this.workbenchSession === session) {
+      session.favoritesDirty = stored?.dirty === true && Array.isArray(stored.favorites);
+      this.workbenchFavoritesSet = stored?.isSet === true && Array.isArray(stored.favorites);
+      this.workbenchFavorites = normalizeWorkbenchFavorites(stored?.favorites);
+      this.workbenchRecent = session.recent;
+      this.workbenchAppStateVersion++;
+      if (session.cache !== null && !session.loaded) {
+        this.workbenchCatalog = session.cache.catalog;
+        this.workbenchSource = 'cache';
+        this.workbenchPrefsSupported = session.cache.prefsSupported;
+      }
+    }
+  }
+
+  private async runWorkbenchLoad(session: WorkbenchSession): Promise<void> {
+    this.workbenchLoading = true;
+    await session.restoreFlight;
+    while (this.workbenchSession === session) {
+      session.reloadRequested = false;
+      await this.refreshWorkbenchCatalog(session);
+      if (!session.reloadRequested) {
+        break;
+      }
+    }
+  }
+
+  private async refreshWorkbenchCatalog(session: WorkbenchSession): Promise<void> {
+    const runtime = AppRuntime.getInstance();
+    try {
+      let catalog = createBuiltinWorkbenchCatalog();
+      let source: WorkbenchCatalogSource = 'builtin';
+      let prefsSupported = false;
+      if (session.cloud) {
+        const settings = runtime.getPrefs().getSnapshot();
+        const health = await runtime.checkHealth(settings.serverUrl);
+        if (this.workbenchSession !== session) {
+          return;
+        }
+        const features = health.workbenchFeatures ?? [];
+        prefsSupported = features.includes(WORKBENCH_FEATURE_PREFS);
+        if (features.includes(WORKBENCH_FEATURE_CATALOG)) {
+          catalog = await runtime.getWorkbenchService().getCatalog();
+          source = 'server';
+        }
+      }
+      if (this.workbenchSession !== session) {
+        return;
+      }
+      this.workbenchCatalog = catalog;
+      this.workbenchSource = source;
+      this.workbenchPrefsSupported = prefsSupported;
+      this.workbenchLoadError = '';
+      const cache: StoredWorkbenchCatalog = { catalog: catalog, prefsSupported: prefsSupported };
+      session.cache = cache;
+      if (session.cloud) {
+        this.writeWorkbenchJson(session, 'catalog', JSON.stringify(cache))
+          .catch(() => Logger.warn('AppStore', '保存工作台目录缓存失败'));
+      }
+    } catch (error) {
+      if (this.workbenchSession !== session) {
+        return;
+      }
+      const cache = session.cache;
+      this.workbenchCatalog = cache?.catalog ?? createBuiltinWorkbenchCatalog();
+      this.workbenchSource = cache !== null ? 'cache' : 'builtin';
+      this.workbenchPrefsSupported = cache?.prefsSupported ?? this.supportsWorkbenchFeature(WORKBENCH_FEATURE_PREFS);
+      this.workbenchLoadError = cache !== null ? '暂时连不上云端服务，显示的是上次的应用目录' :
+        '加载工作台目录失败，已显示内置应用：' + (error as Error).message;
+    }
+    session.loaded = true;
+    const visible = this.getVisibleWorkbenchApps().map<string>((app: WorkbenchAppInfo): string => app.key);
+    this.workbenchOpenTabs = this.workbenchOpenTabs.filter((key: string): boolean => visible.includes(key));
+    if (!visible.includes(this.workbenchActiveApp)) {
+      this.goWorkbenchHome();
+    }
+    if (this.workbenchLoadError === '') {
+      await this.syncWorkbenchFavorites(session);
+    }
+  }
+
+  private persistWorkbenchFavorites(session: WorkbenchSession): Promise<void> {
+    const stored: StoredWorkbenchFavorites = {
+      favorites: this.workbenchFavorites,
+      isSet: this.workbenchFavoritesSet,
+      dirty: session.favoritesDirty
+    };
+    return this.writeWorkbenchJson(session, 'favorites', JSON.stringify(stored));
+  }
+
+  private async applyWorkbenchFavorites(session: WorkbenchSession, favorites: string[]): Promise<void> {
+    if (this.workbenchSession !== session) {
+      return;
+    }
+    this.workbenchFavorites = favorites;
+    this.workbenchFavoritesSet = true;
+    session.favoritesDirty = session.cloud;
+    session.favoritesRevision++;
+    try {
+      await this.persistWorkbenchFavorites(session);
+      if (this.workbenchSession === session) {
+        this.workbenchPrefsError = this.workbenchPrefsSupported && this.workbenchLoadError !== '' ?
+          '常用应用已保存在本机，连上云端后再同步' : '';
+        await this.syncWorkbenchFavorites(session);
+      }
+    } catch {
+      if (this.workbenchSession === session) {
+        this.workbenchPrefsError = '保存工作台常用应用失败';
+      }
+    }
+  }
+
+  private syncWorkbenchFavorites(session: WorkbenchSession): Promise<void> {
+    const sync = session.prefsQueue.then(async () => {
+      if (this.workbenchSession !== session || !this.workbenchPrefsSupported || this.workbenchSource === 'cache' ||
+        this.workbenchLoadError !== '') {
+        return;
+      }
+      const revision = session.favoritesRevision;
+      const dirty = session.favoritesDirty;
+      const service = AppRuntime.getInstance().getWorkbenchService();
+      try {
+        const saved = dirty ? await service.savePrefs(this.workbenchFavorites) : await service.getPrefs();
+        if (this.workbenchSession !== session || revision !== session.favoritesRevision) {
+          return;
+        }
+        this.workbenchFavorites = normalizeWorkbenchFavorites(saved.favorites);
+        this.workbenchFavoritesSet = dirty || Boolean(saved.updatedAt);
+        session.favoritesDirty = false;
+        await this.persistWorkbenchFavorites(session);
+        if (this.workbenchSession === session && revision === session.favoritesRevision) {
+          this.workbenchPrefsError = '';
+        }
+      } catch (error) {
+        if (this.workbenchSession === session && revision === session.favoritesRevision) {
+          this.workbenchPrefsError = (dirty ? '常用应用已保存在本机，连上云端后再同步：' : '常用应用同步失败：') +
+            (error as Error).message;
+        }
+      }
+    });
+    session.prefsQueue = sync;
+    return sync;
   }
 
   async checkHealth(serverUrl: string): Promise<HealthResponse> {
