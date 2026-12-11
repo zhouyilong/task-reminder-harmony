@@ -60,6 +60,9 @@ export struct SyncStatusBadge {
         .fontColor(this.status === SyncStatusCode.AUTH_REQUIRED
           ? $r('app.color.semantic_danger_text')
           : $r('app.color.text_muted'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: 116 })
     }
     .height(30)
     .padding({ left: 10, right: 12 })

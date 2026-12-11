@@ -9,11 +9,13 @@ export struct StickyNoteCard {
   @Require @Param task: SyncTaskRow;
   @Event onOpenSticky: (task: SyncTaskRow) => void = () => {};
 
-  private getTheme(): StickyColorTheme {
+  @Computed
+  get theme(): StickyColorTheme {
     return getStickyColorTheme(this.task.stickyColor);
   }
 
-  private getChecklist(): ChecklistProgress {
+  @Computed
+  get checklist(): ChecklistProgress {
     const progress: ChecklistProgress | null = extractChecklistProgress(this.task.stickyContent);
     if (progress === null) {
       return { completed: 0, total: 0 };
@@ -21,13 +23,44 @@ export struct StickyNoteCard {
     return progress;
   }
 
-  private getChecklistPercent(): string {
-    const progress = this.getChecklist();
+  @Computed
+  get checklistPercent(): string {
+    const progress = this.checklist;
     if (progress.total <= 0) {
       return '0%';
     }
     const pct = Math.round((progress.completed / progress.total) * 100);
     return `${pct}%`;
+  }
+
+  @Computed
+  get dueLabel(): string {
+    if (this.task.dueAt !== null && this.task.dueAt.length > 0) {
+      return `截止 ${formatRelativeBusinessTime(this.task.dueAt)}`;
+    }
+    return '';
+  }
+
+  @Computed
+  get dueOverdue(): boolean {
+    return this.task.dueAt !== null && this.task.dueAt.length > 0 && isOverdue(this.task.dueAt);
+  }
+
+  @Computed
+  get reminderOrUpdatedFooter(): string {
+    if (this.task.reminderTime !== null && this.task.reminderTime.length > 0 &&
+      this.task.reminderTime !== this.task.dueAt) {
+      return `提醒 ${formatRelativeBusinessTime(this.task.reminderTime)}`;
+    }
+    if (this.task.dueAt === null && this.task.updatedAt !== null && this.task.updatedAt.length > 0) {
+      return formatRelativeBusinessTime(this.task.updatedAt);
+    }
+    return '';
+  }
+
+  @Computed
+  get displayTags(): string[] {
+    return tagsFromDb(this.task.tags).slice(0, 3);
   }
 
   private getPriorityLabel(): string {
@@ -63,35 +96,13 @@ export struct StickyNoteCard {
     return $r('app.color.brand_soft');
   }
 
-  private getDueLabel(): string {
-    if (this.task.dueAt !== null && this.task.dueAt.length > 0) {
-      return `截止 ${formatRelativeBusinessTime(this.task.dueAt)}`;
-    }
-    return '';
-  }
-
-  private isDueOverdue(): boolean {
-    return this.task.dueAt !== null && this.task.dueAt.length > 0 && isOverdue(this.task.dueAt);
-  }
-
-  private getReminderOrUpdatedFooter(): string {
-    if (this.task.reminderTime !== null && this.task.reminderTime.length > 0 &&
-      this.task.reminderTime !== this.task.dueAt) {
-      return `提醒 ${formatRelativeBusinessTime(this.task.reminderTime)}`;
-    }
-    if (this.task.dueAt === null && this.task.updatedAt !== null && this.task.updatedAt.length > 0) {
-      return formatRelativeBusinessTime(this.task.updatedAt);
-    }
-    return '';
-  }
-
   build() {
     Column() {
       // 顶部 3vp 语义色强调条
       Row()
         .width('100%')
         .height(3)
-        .backgroundColor(this.getTheme().accent)
+        .backgroundColor(this.theme.accent)
 
       Column({ space: 8 }) {
         Row({ space: 5 }) {
@@ -142,18 +153,18 @@ export struct StickyNoteCard {
           compact: true,
           maxPreviewBlocks: 5,
           interactiveChecklist: false,
-          accentColor: this.getTheme().accent,
+          accentColor: this.theme.accent,
           emptyPlaceholder: '点击记录便签内容…'
         })
 
-        if (this.getChecklist().total > 0) {
+        if (this.checklist.total > 0) {
           Column({ space: 4 }) {
             Row() {
               Row()
-                .width(this.getChecklistPercent())
+                .width(this.checklistPercent)
                 .height(3)
                 .borderRadius(2)
-                .backgroundColor(this.getTheme().accent)
+                .backgroundColor(this.theme.accent)
             }
             .width('100%')
             .height(3)
@@ -163,51 +174,53 @@ export struct StickyNoteCard {
           .width('100%')
         }
 
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          if (this.getChecklist().total > 0) {
-            Text(`清单 ${this.getChecklist().completed}/${this.getChecklist().total}`)
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_muted'))
-              .margin({ right: 6, bottom: 2 })
-          }
+        if (this.checklist.total > 0 || this.dueLabel.length > 0 || this.reminderOrUpdatedFooter.length > 0) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            if (this.checklist.total > 0) {
+              Text(`清单 ${this.checklist.completed}/${this.checklist.total}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_muted'))
+                .margin({ right: 6, bottom: 2 })
+            }
 
-          if (this.getDueLabel().length > 0) {
-            Text(this.getDueLabel())
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.isDueOverdue()
-                ? $r('app.color.semantic_danger_text')
-                : $r('app.color.brand_text'))
-              .backgroundColor(this.isDueOverdue()
-                ? $r('app.color.semantic_danger_soft')
-                : $r('app.color.brand_soft'))
-              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .borderRadius(999)
-              .margin({ right: 6, bottom: 2 })
-          }
+            if (this.dueLabel.length > 0) {
+              Text(this.dueLabel)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.dueOverdue
+                  ? $r('app.color.semantic_danger_text')
+                  : $r('app.color.brand_text'))
+                .backgroundColor(this.dueOverdue
+                  ? $r('app.color.semantic_danger_soft')
+                  : $r('app.color.brand_soft'))
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(999)
+                .margin({ right: 6, bottom: 2 })
+            }
 
-          if (this.getReminderOrUpdatedFooter().length > 0) {
-            Text(this.getReminderOrUpdatedFooter())
-              .fontSize(11)
-              .fontColor(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
-                ? $r('app.color.brand_text')
-                : $r('app.color.text_faint'))
-              .backgroundColor(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
-                ? $r('app.color.brand_soft')
-                : Color.Transparent)
-              .padding(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
-                ? { left: 7, right: 7, top: 2, bottom: 2 }
-                : { left: 0, right: 0, top: 0, bottom: 0 })
-              .borderRadius(999)
-              .margin({ bottom: 2 })
+            if (this.reminderOrUpdatedFooter.length > 0) {
+              Text(this.reminderOrUpdatedFooter)
+                .fontSize(11)
+                .fontColor(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
+                  ? $r('app.color.brand_text')
+                  : $r('app.color.text_faint'))
+                .backgroundColor(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
+                  ? $r('app.color.brand_soft')
+                  : Color.Transparent)
+                .padding(this.task.reminderTime !== null && this.task.reminderTime !== this.task.dueAt
+                  ? { left: 7, right: 7, top: 2, bottom: 2 }
+                  : { left: 0, right: 0, top: 0, bottom: 0 })
+                .borderRadius(999)
+                .margin({ bottom: 2 })
+            }
           }
+          .width('100%')
         }
-        .width('100%')
 
-        if (tagsFromDb(this.task.tags).length > 0) {
+        if (this.displayTags.length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(tagsFromDb(this.task.tags).slice(0, 3), (tag: string) => {
+            ForEach(this.displayTags, (tag: string) => {
               Text(`#${tag}`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_muted'))
@@ -225,18 +238,12 @@ export struct StickyNoteCard {
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .backgroundColor(this.getTheme().bg)
+    .backgroundColor(this.theme.bg)
     .borderRadius(16)
     .clip(true)
     .border({
       width: 1,
-      color: this.getTheme().border
-    })
-    .shadow({
-      radius: 6,
-      color: $r('app.color.shadow_card'),
-      offsetX: 0,
-      offsetY: 2
+      color: this.theme.border
     })
     .onClick(() => {
       this.onOpenSticky(this.task);

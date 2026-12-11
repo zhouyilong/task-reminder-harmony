@@ -2,6 +2,7 @@ import { util } from '@kit.ArkTS';
 import { http } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { API_PREFIX } from '../../common/constants';
+import { parseLargeJson } from '../../common/largeJson';
 import { normalizeServerUrl } from '../../common/normalize';
 import { ApiErrorBody } from '../../models/syncModels';
 
@@ -24,6 +25,7 @@ export interface ApiRequestOptions {
   authenticated?: boolean;
   timeoutMs?: number;
   retryUnauthorized?: boolean;
+  offloadLargeJson?: boolean;
 }
 
 export class ApiError extends Error {
@@ -105,6 +107,10 @@ export class ApiClient {
 
   deleteJson<T>(path: string, options?: ApiRequestOptions): Promise<T> {
     return this.request<T>(http.RequestMethod.DELETE, path, undefined, options);
+  }
+
+  deleteJsonWithBody<T>(path: string, body: Object, options?: ApiRequestOptions): Promise<T> {
+    return this.request<T>(http.RequestMethod.DELETE, path, body, options);
   }
 
   postMultipartJson<T>(path: string, formDataList: http.MultiFormData[], options?: ApiRequestOptions): Promise<T> {
@@ -214,7 +220,15 @@ export class ApiClient {
       const timeout = options?.timeoutMs ?? (path.startsWith('/sync/') ? SYNC_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
       const requestOptions = this.requestOptions(method, token, 'application/json', timeout);
       requestOptions.extraData = body === undefined ? undefined : JSON.stringify(body);
-      return this.parseJson<T>(await this.send(path, requestOptions));
+      const response = await this.send(path, requestOptions);
+      if (options?.offloadLargeJson === true && typeof response.result === 'string' && response.result !== '') {
+        try {
+          return await parseLargeJson<T>(response.result);
+        } catch (error) {
+          throw new ApiError(response.responseCode, 'invalid_response', '服务器响应不是有效 JSON');
+        }
+      }
+      return this.parseJson<T>(response);
     }, options);
   }
 

@@ -7,7 +7,7 @@ import {
 } from '../common/chatHistory';
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
-  MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
+  INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
   WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT, WORKBENCH_PROTOCOL_VERSION
 } from '../common/constants';
@@ -40,6 +40,7 @@ import {
   ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage,
   ChatMessagePage, ChatReplyPreview, ChatSearchPage, PendingChatAttachment, PendingChatMessage, SendChatMessageRequest
 } from '../models/chatModels';
+import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import {
   ChatConversationKind, ChatMessageType, SyncStatusCode, SyncStatusCodeValue, TaskStatus, ThemeMode, ThemeModeValue
 } from '../models/kinds';
@@ -53,6 +54,7 @@ import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
+import { InventoryStore } from './InventoryStore';
 
 const STORE_KEY: string = 'TaskReminderAppStore';
 const CHAT_PAGE_SIZE = 50;
@@ -143,6 +145,10 @@ export class AppStore {
   @Trace loadingAuthSessions: boolean = false;
 
   @Trace workbenchFeatures: string[] = [];
+  @Trace inventoryFeatures: string[] = [];
+  @Trace inventoryPhotoMaxBytes: number | null = null;
+  @Trace workbenchAppBadges: Record<string, number> = {};
+  @Trace workbenchBadgeVersion: number = 0;
   @Trace workbenchCatalog: WorkbenchCatalog = createBuiltinWorkbenchCatalog();
   @Trace workbenchSource: WorkbenchCatalogSource = 'builtin';
   @Trace workbenchPrefsSupported: boolean = false;
@@ -262,7 +268,8 @@ export class AppStore {
         }
       },
       onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
-        chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[]): void => {
+        chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
+        inventoryPhotoMaxBytes: number | null): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
@@ -270,12 +277,23 @@ export class AppStore {
         this.chatFileLimits = chatFileLimits;
         this.authFeatures = authFeatures;
         this.workbenchFeatures = workbenchFeatures;
+        const hadInventory = this.supportsInventoryFeature(INVENTORY_FEATURE_CORE);
+        this.inventoryFeatures = inventoryFeatures;
+        this.inventoryPhotoMaxBytes = inventoryPhotoMaxBytes;
+        if (hadInventory && !this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
+          this.clearInventorySession();
+        } else if (!hadInventory && this.loggedIn && this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
+          InventoryStore.obtain().init().catch(() => {});
+        }
         if (!this.canChatTyping) {
           this.clearChatTyping();
         }
         if (becameAvailable && this.loggedIn) {
           this.refreshConversations().catch(() => {});
         }
+      },
+      onInventoryEvent: (event: InventoryEventPayload | null): void => {
+        InventoryStore.obtain().handleEvent(event).catch(() => {});
       },
       onWorkbenchChanged: (): void => {
         if (this.workbenchOpened) {
@@ -304,6 +322,7 @@ export class AppStore {
         this.retryFailedPendingChatMessages();
       },
       onChatAccountClosed: (): void => {
+        this.clearInventorySession();
         this.clearWorkbenchSession();
         this.clearChatSession();
         this.clearAuthSessions();
@@ -376,6 +395,7 @@ export class AppStore {
     const snap = AppRuntime.getInstance().getPrefs().getSnapshot();
     if (this.serverUrl !== snap.serverUrl || this.userId !== snap.activeUserId) {
       this.clearAuthSessions();
+      this.clearInventorySession();
     }
     this.serverUrl = snap.serverUrl;
     this.deviceId = snap.deviceId;
@@ -393,6 +413,8 @@ export class AppStore {
     this.syncFeatures = snap.syncFeatures;
     this.authFeatures = snap.authFeatures;
     this.workbenchFeatures = snap.workbenchFeatures;
+    this.inventoryFeatures = snap.inventoryFeatures;
+    this.inventoryPhotoMaxBytes = snap.inventoryPhotoMaxBytes;
     this.showCalendarLunar = snap.showCalendarLunar;
     this.quietEnabled = snap.quietEnabled;
     this.quietStart = snap.quietStart;
@@ -401,6 +423,9 @@ export class AppStore {
     this.chatSoundEnabled = snap.chatSoundEnabled;
     this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
+    if (this.loggedIn && this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
+      InventoryStore.obtain().init().catch(() => {});
+    }
     if (this.workbenchOpened) {
       this.loadWorkbench().catch(() => {});
     }
@@ -408,6 +433,50 @@ export class AppStore {
 
   supportsWorkbenchFeature(feature: string): boolean {
     return this.workbenchFeatures.includes(feature);
+  }
+
+  supportsInventoryFeature(feature: string): boolean {
+    return this.inventoryFeatures.includes(feature);
+  }
+
+  getWorkbenchAppBadge(key: string): number {
+    const count = this.workbenchAppBadges[key];
+    return typeof count === 'number' ? count : 0;
+  }
+
+  setWorkbenchAppBadge(key: string, count: number): void {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(key)) {
+      return;
+    }
+    const next = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    if (this.getWorkbenchAppBadge(key) === next) {
+      return;
+    }
+    const badges: Record<string, number> = {};
+    for (const appKey of Object.keys(this.workbenchAppBadges)) {
+      if (appKey !== key) {
+        badges[appKey] = this.workbenchAppBadges[appKey];
+      }
+    }
+    if (next > 0) {
+      badges[key] = next;
+    }
+    this.workbenchAppBadges = badges;
+    this.workbenchBadgeVersion++;
+  }
+
+  async createInventoryTodo(request: InventoryTodoRequest): Promise<InventoryTodoResult> {
+    const result = await AppRuntime.getInstance().createInventoryTodo(request);
+    await this.reloadLocalData();
+    return result;
+  }
+
+  private clearInventorySession(): void {
+    InventoryStore.obtain().reset();
+    if (Object.keys(this.workbenchAppBadges).length > 0) {
+      this.workbenchAppBadges = {};
+      this.workbenchBadgeVersion++;
+    }
   }
 
   loadWorkbench(force: boolean = false): Promise<void> {
@@ -976,6 +1045,7 @@ export class AppStore {
   }
 
   private clearLocalData(): void {
+    this.clearInventorySession();
     this.clearChatSession();
     this.clearAuthSessions();
     this.updateReminderQuota({

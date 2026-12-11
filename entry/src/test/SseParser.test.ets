@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@ohos/hypium';
+import { InventoryEventPayload } from '../main/ets/models/inventoryModels';
 import { SseLineParser } from '../main/ets/services/sync/sseParser';
 
 export default function sseParserTest(): void {
@@ -38,6 +39,23 @@ export default function sseParserTest(): void {
       expect(frames[0].event).assertEqual('workbench');
       expect(frames[0].data).assertEqual('{"catalogVersion":42}');
       expect(frames[1].event).assertEqual('resync');
+    });
+
+    it('parses split inventory frames and preserves null spaceId for invitations', 0, (): void => {
+      const parser = new SseLineParser();
+      expect(parser.pushText('event: inventory\ndata: {"spaceId":"family-').length).assertEqual(0);
+      const frames = parser.pushText('1","seq":7,"kind":"data"}\n\nevent: inventory\n' +
+        'data: {"spaceId":null,"seq":0,"kind":"invite"}\n\n');
+      expect(frames.length).assertEqual(2);
+      expect(frames[0].event).assertEqual('inventory');
+      const changed = JSON.parse(frames[0].data) as InventoryEventPayload;
+      expect(changed.spaceId).assertEqual('family-1');
+      expect(changed.seq).assertEqual(7);
+      expect(changed.kind).assertEqual('data');
+      expect(frames[1].event).assertEqual('inventory');
+      const invited = JSON.parse(frames[1].data) as InventoryEventPayload;
+      expect(invited.spaceId).assertNull();
+      expect(invited.kind).assertEqual('invite');
     });
 
     it('ignoresHeartbeatsAndClearsBufferedDataAfterReset', 0, () => {

@@ -13,14 +13,35 @@ import { WorkbenchAppInfo, WorkbenchCategory, WorkbenchCategoryTab } from '../ma
 
 export default function workbenchCatalogTest(): void {
   describe('WorkbenchCatalog', (): void => {
+    it('shows inventory starting with protocol 3.2.9', 0, (): void => {
+      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.9');
+      const catalog = createBuiltinWorkbenchCatalog();
+      const inventory = catalog.apps[0];
+      expect(inventory.key).assertEqual('inventory');
+      expect(inventory.kind).assertEqual('builtin');
+      expect(inventory.name).assertEqual('物品收纳');
+      expect(inventory.description).assertEqual('记录东西放在哪，家人一起查找');
+      expect(inventory.keywords.join(',')).assertEqual('收纳,物品,找东西,家庭,到期,wpsn');
+      expect(inventory.category).assertEqual('life');
+      expect(inventory.icon).assertEqual('box');
+      expect(inventory.color).assertEqual('amber');
+      expect(inventory.sortOrder).assertEqual(5);
+      expect(inventory.featured).assertTrue();
+      expect(inventory.minClientVersion).assertEqual('3.2.9');
+      expect(visibleWorkbenchApps(catalog.apps, REGISTERED_WORKBENCH_APP_KEYS, '3.2.8').length).assertEqual(6);
+      expect(visibleWorkbenchApps(catalog.apps, REGISTERED_WORKBENCH_APP_KEYS, '3.2.9')[0].key).assertEqual('inventory');
+      expect(searchWorkbenchApps(catalog.apps, '家庭 wpsn')[0].key).assertEqual('inventory');
+      expect(resolveWorkbenchIconPath('box')).assertEqual('M21 8l-9-5-9 5v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8');
+    });
+
     it('matchesTheBuiltinCatalogAndReturnsIndependentCopies', 0, (): void => {
       const catalog = createBuiltinWorkbenchCatalog();
       expect(catalog.catalogVersion).assertEqual(0);
       expect(REGISTERED_WORKBENCH_APP_KEYS.join(','))
-        .assertEqual('workday-calc,timestamp,json-format,qr-generate,random-pick,password-gen');
+        .assertEqual('inventory,workday-calc,timestamp,json-format,qr-generate,random-pick,password-gen');
       expect(catalog.categories.map<string>((category: WorkbenchCategory): string => category.key + ':' + category.name).join(','))
         .assertEqual('time:时间日期,dev:开发工具,efficiency:效率,life:生活');
-      expect(catalog.apps.length).assertEqual(6);
+      expect(catalog.apps.length).assertEqual(7);
       expect(catalog.categories.length).assertEqual(4);
       const names = ['工作日计算', '时间戳转换', 'JSON 格式化', '二维码生成', '随机抽签', '密码生成'];
       const categories = ['time', 'dev', 'dev', 'efficiency', 'life', 'dev'];
@@ -37,9 +58,9 @@ export default function workbenchCatalogTest(): void {
         '两个日期间的工作日数，加减 N 个工作日', '秒 / 毫秒时间戳与本地时间互转', '格式化、压缩、校验并定位错误行列',
         '文本或链接生成二维码，一键复制为图片', '从名单抽取若干人，或随机分组', '按长度和字符集生成强密码，不保存'
       ];
-      for (let index = 0; index < catalog.apps.length; index++) {
-        const app = catalog.apps[index];
-        expect(app.key).assertEqual(REGISTERED_WORKBENCH_APP_KEYS[index]);
+      for (let index = 0; index < catalog.apps.length - 1; index++) {
+        const app = catalog.apps[index + 1];
+        expect(app.key).assertEqual(REGISTERED_WORKBENCH_APP_KEYS[index + 1]);
         expect(app.name).assertEqual(names[index]);
         expect(app.description).assertEqual(descriptions[index]);
         expect(app.keywords.join(',')).assertEqual(keywords[index]);
@@ -53,15 +74,15 @@ export default function workbenchCatalogTest(): void {
         expect(WORKBENCH_ICON_KEYS.includes(app.icon)).assertTrue();
         expect(WORKBENCH_COLORS.includes(app.color)).assertTrue();
       }
-      catalog.apps[0].keywords.pop();
+      catalog.apps[1].keywords.pop();
       catalog.categories[0].name = '修改';
-      expect(BUILTIN_WORKBENCH_APPS[0].keywords.join(',')).assertEqual('工作日,节假日,日期,gzr');
+      expect(BUILTIN_WORKBENCH_APPS[1].keywords.join(',')).assertEqual('工作日,节假日,日期,gzr');
       expect(BUILTIN_WORKBENCH_CATEGORIES[0].name).assertEqual('时间日期');
     });
 
     it('matchesTheIconKeysAndColorPaletteAndUsesFallbacks', 0, (): void => {
       expect(WORKBENCH_COLORS.join(',')).assertEqual('blue,violet,green,amber,rose,cyan,orange,slate');
-      expect(WORKBENCH_ICON_KEYS.join(',')).assertEqual('calendar-check,clock,braces,qr,shuffle,key,calculator,' +
+      expect(WORKBENCH_ICON_KEYS.join(',')).assertEqual('calendar-check,box,clock,braces,qr,shuffle,key,calculator,' +
         'globe,file-text,image,link,ruler,hash,lock,book,chart,note,timer,list,palette,compass,terminal,gift,star');
       for (const key of WORKBENCH_ICON_KEYS) {
         expect(resolveWorkbenchIconPath(key).startsWith('M')).assertTrue();
@@ -78,26 +99,26 @@ export default function workbenchCatalogTest(): void {
       expect(clientSupportsVersion('next', '3.2.8')).assertTrue();
       expect(clientSupportsVersion(undefined, '')).assertTrue();
       const catalog = createBuiltinWorkbenchCatalog();
-      catalog.apps[0].kind = 'link';
-      catalog.apps[1].minClientVersion = '3.2.9';
-      catalog.apps[2].key = 'future-tool';
+      catalog.apps[1].kind = 'link';
+      catalog.apps[2].minClientVersion = '3.2.10';
+      catalog.apps[3].key = 'future-tool';
       expect(visibleWorkbenchApps(catalog.apps.reverse(), REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION)
         .map<string>((app: WorkbenchAppInfo): string => app.key).join(','))
-        .assertEqual('qr-generate,random-pick,password-gen');
+        .assertEqual('inventory,qr-generate,random-pick,password-gen');
     });
 
     it('organizesCategoriesAndRequiresAllSearchTerms', 0, (): void => {
       const catalog = createBuiltinWorkbenchCatalog();
-      catalog.apps[4].category = 'new-category';
+      catalog.apps[5].category = 'new-category';
       const tabs = workbenchCategoryTabs(catalog.categories.slice().reverse(), catalog.apps);
       expect(tabs.map<string>((tab: WorkbenchCategoryTab): string => tab.key + ':' + tab.count).join(','))
-        .assertEqual('all:6,time:1,dev:3,efficiency:1,other:1');
+        .assertEqual('all:7,time:1,dev:3,efficiency:1,life:1,other:1');
       expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'other')[0].key).assertEqual('random-pick');
-      expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'all').length).assertEqual(6);
+      expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'all').length).assertEqual(7);
       expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'dev').length).assertEqual(3);
       expect(searchWorkbenchApps(catalog.apps, '  JSON   校验 ')[0].key).assertEqual('json-format');
       expect(searchWorkbenchApps(catalog.apps, 'json 时间戳').length).assertEqual(0);
-      expect(searchWorkbenchApps(catalog.apps, '   ').length).assertEqual(6);
+      expect(searchWorkbenchApps(catalog.apps, '   ').length).assertEqual(7);
     });
 
     it('normalizesAndOrdersFavoritesAndRecentItems', 0, (): void => {

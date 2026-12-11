@@ -30,6 +30,8 @@ export interface AppPrefsSnapshot {
   syncFeatures: string[];
   authFeatures: string[];
   workbenchFeatures: string[];
+  inventoryFeatures: string[];
+  inventoryPhotoMaxBytes: number | null;
   showCalendarLunar: boolean;
   reviewPrefs: ReviewPrefs;
 }
@@ -45,6 +47,10 @@ export function normalizeSyncFeatures(value: string[] | undefined): string[] {
     }
   }
   return Array.from(features);
+}
+
+export function normalizeInventoryPhotoMaxBytes(value?: number | null): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 const DEFAULTS: AppPrefsSnapshot = {
@@ -67,6 +73,8 @@ const DEFAULTS: AppPrefsSnapshot = {
   syncFeatures: [],
   authFeatures: [],
   workbenchFeatures: [],
+  inventoryFeatures: [],
+  inventoryPhotoMaxBytes: null,
   showCalendarLunar: true,
   reviewPrefs: DEFAULT_REVIEW_PREFS
 };
@@ -123,6 +131,8 @@ export class AppPrefs {
         settings.syncFeatures = [];
         settings.authFeatures = [];
         settings.workbenchFeatures = [];
+        settings.inventoryFeatures = [];
+        settings.inventoryPhotoMaxBytes = null;
         settings.activeUserId = '';
         settings.activeUsername = '';
         settings.activeNickname = '';
@@ -201,7 +211,7 @@ export class AppPrefs {
 
   setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
     chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[],
-    workbenchFeatures?: string[]): Promise<void> {
+    workbenchFeatures?: string[], inventoryFeatures?: string[], inventoryPhotoMaxBytes?: number | null): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
     const normalizedAuthFeatures = normalizeSyncFeatures(authFeatures);
     return this.change((settings: AppPrefsSnapshot) => {
@@ -212,6 +222,8 @@ export class AppPrefs {
         settings.syncFeatures = normalized;
         settings.authFeatures = normalizedAuthFeatures;
         settings.workbenchFeatures = normalizeSyncFeatures(workbenchFeatures);
+        settings.inventoryFeatures = normalizeSyncFeatures(inventoryFeatures);
+        settings.inventoryPhotoMaxBytes = normalizeInventoryPhotoMaxBytes(inventoryPhotoMaxBytes);
       }
     });
   }
@@ -274,6 +286,8 @@ export class AppPrefs {
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
       authFeatures: normalizeSyncFeatures(data.authFeatures),
       workbenchFeatures: normalizeSyncFeatures(data.workbenchFeatures),
+      inventoryFeatures: normalizeSyncFeatures(data.inventoryFeatures),
+      inventoryPhotoMaxBytes: normalizeInventoryPhotoMaxBytes(data.inventoryPhotoMaxBytes),
       showCalendarLunar: data.showCalendarLunar !== false,
       reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)
     };

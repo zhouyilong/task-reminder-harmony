@@ -47,11 +47,11 @@ export struct WorkbenchAppIcon {
           .commands(normalizeSvgPathForArkUI(resolveWorkbenchIconPath(this.icon)))
           .fill(Color.Transparent)
           .stroke($r('app.color.wb_app_icon_fg'))
-          .strokeWidth(1.9)
+          .strokeWidth('1.9px')
           .strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
       }
-      .viewPort({ x: 0, y: 0, width: 24, height: 24 })
+      .viewPort({ x: '0px', y: '0px', width: '24px', height: '24px' })
       .width(this.getGlyphSize())
       .height(this.getGlyphSize())
     }

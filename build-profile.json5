@@ -7,11 +7,24 @@
         "material": {
           "certpath": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001B47FFAD6F681D7D8F575ED36CDFA5DBCBC94E58F34398FF4B8CA99B7E63B418F47CB1A8FD6BDD2A",
+          "keyPassword": "0000001B6795828D54DC581D3FC1420108738F02C3DCAE5FACC9B3414277A8B3D024BBBCC7FC2BBEF05DC4",
           "profile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p12",
-          "storePassword": "0000001BDA3F23E7896A480F4E48341C4D8D75824618569E7480F8F279175582A3F715334485CCADC87207"
+          "storePassword": "0000001B16FD15D9FA4B44687871D528F1C83A2C93D2E6F77EB20DCC4B3242508D226ACB6990009CFB4DD5"
+        }
+      },
+      {
+        "name": "release",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminder.cer",
+          "keyAlias": "taskreminderharmony",
+          "keyPassword": "00000019224264C7D78EC914DE88E9EE0B063183B12127FE7DD5EF2D6B14AD2B96F4E35EDB1DB6B83C",
+          "profile": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminderRelease.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminder.p12",
+          "storePassword": "0000001905F90089EFF987BFAC1E835A2B76EAA8B6E7A8B7DEE5154FEF30E660C6299A4F388C983911"
         }
       }
     ],
@@ -19,6 +32,19 @@
       {
         "name": "default",
         "signingConfig": "default",
+        "targetSdkVersion": "26.0.1",
+        "compatibleSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      },
+      {
+        "name": "release",
+        "signingConfig": "release",
         "targetSdkVersion": "26.0.1",
         "compatibleSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS",
@@ -47,7 +73,8 @@
         {
           "name": "default",
           "applyToProducts": [
-            "default"
+            "default",
+            "release"
           ]
         }
       ]

@@ -1,6 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { API_PREFIX } from '../../common/constants';
 import { Logger } from '../../common/logger';
+import { InventoryEventPayload } from '../../models/inventoryModels';
 import { SyncEventPayload } from '../../models/syncModels';
 import { WorkbenchEventPayload } from '../../models/workbenchModels';
 import { ApiClient } from '../http/ApiClient';
@@ -19,6 +20,7 @@ interface StreamHeaders {
 export interface SseListeners {
   onSyncEvent?: (event: SyncEventPayload) => void;
   onChatEvent?: (data: string) => void;
+  onInventoryEvent?: (event: InventoryEventPayload) => void;
   onWorkbenchEvent?: (catalogVersion: number) => void;
   onStateChange?: (connected: boolean, reason?: string) => void;
   onResync?: () => void;
@@ -135,6 +137,15 @@ export class SseClient {
           if (event !== null && Number.isSafeInteger(event.catalogVersion) && event.catalogVersion >= 0) {
             this.setConnected(true);
             this.listeners.onWorkbenchEvent?.(event.catalogVersion);
+          }
+          break;
+        }
+        case 'inventory': {
+          const event = JSON.parse(frame.data) as InventoryEventPayload | null;
+          if (event !== null && (event.spaceId === null || typeof event.spaceId === 'string') &&
+            Number.isSafeInteger(event.seq) && event.seq >= 0 && typeof event.kind === 'string' && event.kind !== '') {
+            this.setConnected(true);
+            this.listeners.onInventoryEvent?.(event);
           }
           break;
         }

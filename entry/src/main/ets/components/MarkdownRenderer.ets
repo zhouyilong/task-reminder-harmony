@@ -20,7 +20,8 @@ export struct MarkdownRenderer {
   @Event onToggleChecklist: (checklistIndex: number) => void = () => {};
   @Event onOpenLink: (url: string) => void = () => {};
 
-  private getBlocks(): MarkdownBlock[] {
+  @Computed
+  get blocks(): MarkdownBlock[] {
     if (this.compact) {
       return buildMarkdownPreviewBlocks(this.content, this.maxPreviewBlocks);
     }
@@ -492,7 +493,7 @@ export struct MarkdownRenderer {
 
   build() {
     Column({ space: this.compact ? 5 : 10 }) {
-      if (this.getBlocks().length === 0) {
+      if (this.blocks.length === 0) {
         if (this.emptyPlaceholder.length > 0) {
           Text(this.emptyPlaceholder)
             .fontSize(this.compact ? 13 : 15)
@@ -501,7 +502,7 @@ export struct MarkdownRenderer {
             .width('100%')
         }
       } else {
-        ForEach(this.getBlocks(), (block: MarkdownBlock) => {
+        ForEach(this.blocks, (block: MarkdownBlock) => {
           this.buildBlock(block)
         }, (block: MarkdownBlock, index: number) => this.getBlockKey(block, index))
       }

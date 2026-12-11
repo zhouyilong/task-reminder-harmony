@@ -99,8 +99,12 @@ function sha256(input: number[]): Uint8Array {
   return digest;
 }
 
+export function sha256Utf8Bytes(text: string): Uint8Array {
+  return sha256(utf8Bytes(text));
+}
+
 export function recurringTodoId(recurringId: string, dateYmd: string): string {
-  const bytes = sha256(utf8Bytes(ID_NAMESPACE + '\n' + recurringId + '\n' + dateYmd));
+  const bytes = sha256Utf8Bytes(ID_NAMESPACE + '\n' + recurringId + '\n' + dateYmd);
   bytes[6] = (bytes[6] & 0x0f) | 0x80;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   let hex = '';

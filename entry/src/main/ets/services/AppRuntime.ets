@@ -7,12 +7,14 @@ import {
   ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationKey, chatNotificationLabel,
   ChatNotificationTracker, dedupeNotificationKeys, matchAllChatNotifications, matchChatNotificationsForConversation
 } from '../common/chatNotification';
-import { SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
+import { INVENTORY_TODO_TAG, SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
+import { inventoryTodoDue, inventoryTodoId, todayYmd, unicodePrefix } from '../common/inventoryLogic';
 import { Logger } from '../common/logger';
 import { normalizeServerUrl } from '../common/normalize';
 import { buildTargetUri } from '../common/notificationTarget';
 import { isQuietTime } from '../common/recurrence';
 import { advanceReviewState, parseReviewState, REVIEW_STATE_KEY, ReviewPrefs, ReviewScope, ReviewState } from '../common/review';
+import { formatDateTime, now } from '../common/time';
 import { AppPrefs } from '../data/prefs/AppPrefs';
 import { RdbManager } from '../data/rdb/RdbManager';
 import { RecordDao } from '../data/rdb/RecordDao';
@@ -22,6 +24,7 @@ import { TaskDao } from '../data/rdb/TaskDao';
 import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
 import { ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage } from '../models/chatModels';
+import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import { ChatMessageType, isAttachmentMessageType, SyncStatusCode } from '../models/kinds';
 import {
   HealthResponse, QrLoginActionResponse, QrLoginScanInfo, SessionInfo, SyncEventPayload, SyncTaskRow,
@@ -31,6 +34,9 @@ import { AuthService } from './auth/AuthService';
 import { ChatFileManager } from './chat/ChatFileManager';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
+import { InventoryCacheManager } from './inventory/InventoryCacheManager';
+import { InventoryPhotoManager } from './inventory/InventoryPhotoManager';
+import { InventoryService } from './inventory/InventoryService';
 import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
@@ -45,7 +51,9 @@ export interface RuntimeCallbacks {
   onSyncStatusChange?: (status: SyncStatusCode, serverSeq: number, error?: Error) => void;
   onDataChanged?: () => void;
   onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
-    chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[]) => void;
+    chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
+    inventoryPhotoMaxBytes: number | null) => void;
+  onInventoryEvent?: (event: InventoryEventPayload | null) => void;
   onWorkbenchChanged?: () => void;
   onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
   onSseStateChange?: (connected: boolean) => void;
@@ -106,6 +114,9 @@ export class AppRuntime {
   private readonly auth = new AuthService(this.api, this.prefs, new TokenVault(), () => this.handleAuthRequired());
   private readonly chat = new ChatService(this.api);
   private readonly workbench = new WorkbenchService(this.api);
+  private readonly inventory = new InventoryService(this.api);
+  private readonly inventoryPhotos = new InventoryPhotoManager(this.inventory);
+  private readonly inventoryCache = new InventoryCacheManager();
   private readonly chatFiles = new ChatFileManager(this.chat);
   private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
@@ -134,6 +145,8 @@ export class AppRuntime {
       }
       this.context = context;
       this.chatFiles.init(context.cacheDir);
+      this.inventoryPhotos.init(context.cacheDir);
+      this.inventoryCache.init(context.cacheDir);
       await this.prefs.init(context);
       const settings = this.prefs.getSnapshot();
       this.api.setBaseUrl(settings.serverUrl);
@@ -189,7 +202,8 @@ export class AppRuntime {
     const settings = this.prefs.getSnapshot();
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -215,10 +229,12 @@ export class AppRuntime {
       this.setSyncStatus(SyncStatusCode.LOCAL);
       await this.prefs.setServerUrl(normalized);
       await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
-        health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures, health.workbenchFeatures);
+        health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures, health.workbenchFeatures,
+        health.inventoryFeatures, health.inventoryPhotoMaxBytes);
       const settings = this.prefs.getSnapshot();
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
-        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures));
+        settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -349,6 +365,42 @@ export class AppRuntime {
 
   getWorkbenchService(): WorkbenchService {
     return this.workbench;
+  }
+
+  getInventoryService(): InventoryService {
+    return this.inventory;
+  }
+
+  getInventoryPhotoManager(): InventoryPhotoManager {
+    return this.inventoryPhotos;
+  }
+
+  getInventoryCacheManager(): InventoryCacheManager {
+    return this.inventoryCache;
+  }
+
+  async createInventoryTodo(request: InventoryTodoRequest): Promise<InventoryTodoResult> {
+    const account = this.requireAccount();
+    if (!['expire', 'warranty', 'lent', 'lowstock', 'shopping'].includes(request.kind)) {
+      throw new Error('待办类型无效');
+    }
+    const title = unicodePrefix(request.title.trim(), 200);
+    if (title === '') {
+      throw new Error('待办标题不能为空');
+    }
+    const ref = now();
+    const taskId = inventoryTodoId(request.itemId, request.kind, request.date ?? todayYmd(ref));
+    const dueAt = inventoryTodoDue(request.kind === 'shopping' ? null : request.date ?? null, ref);
+    const created = await account.tasks.createGeneratedTodo(taskId, title, (request.content ?? '').trim(),
+      [INVENTORY_TODO_TAG], dueAt, formatDateTime(ref));
+    if (this.account !== account) {
+      throw new ApiError(0, 'session_changed', '会话已切换');
+    }
+    const existing = created ?? await account.tasks.getById(taskId);
+    if (this.account !== account) {
+      throw new ApiError(0, 'session_changed', '会话已切换');
+    }
+    return { taskId: taskId, created: created !== null, dueAt: existing?.dueAt ?? dueAt };
   }
 
   getAuthService(): AuthService {
@@ -577,6 +629,7 @@ export class AppRuntime {
     const account = this.account;
     this.account = null;
     this.chatFiles.resetSession();
+    this.inventoryPhotos.resetSession();
     this.syncOfflineReason = '';
     this.sseOfflineReason = '';
     this.sse.disconnect();
@@ -634,6 +687,7 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onInventoryEvent?.(null));
         }
       },
       onSyncEvent: (event: SyncEventPayload) => {
@@ -656,6 +710,12 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onInventoryEvent?.(null));
+        }
+      },
+      onInventoryEvent: (event: InventoryEventPayload) => {
+        if (this.account === account) {
+          this.notify(() => this.callbacks.onInventoryEvent?.(event));
         }
       },
       onWorkbenchEvent: (_catalogVersion: number) => {

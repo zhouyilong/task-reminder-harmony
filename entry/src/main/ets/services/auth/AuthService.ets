@@ -2,7 +2,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { normalizeChatFileLimits } from '../../common/chatFiles';
 import { Logger } from '../../common/logger';
 import { normalizeServerUrl } from '../../common/normalize';
-import { AppPrefs, normalizeSyncFeatures } from '../../data/prefs/AppPrefs';
+import { AppPrefs, normalizeInventoryPhotoMaxBytes, normalizeSyncFeatures } from '../../data/prefs/AppPrefs';
 import { TokenVault } from '../../data/secret/TokenVault';
 import {
   AuthTokenResponse, ChangePasswordRequest, HealthResponse, LoginRequest, LogoutRequest, QrLoginActionResponse,
@@ -51,7 +51,9 @@ export class AuthService {
       (result.authFeatures !== undefined && (!Array.isArray(result.authFeatures) ||
         !result.authFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.workbenchFeatures !== undefined && (!Array.isArray(result.workbenchFeatures) ||
-        !result.workbenchFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
+        !result.workbenchFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
+      (result.inventoryFeatures !== undefined && (!Array.isArray(result.inventoryFeatures) ||
+        !result.inventoryFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
     }
     result.chatEnabled = result.chatEnabled === true;
@@ -59,10 +61,13 @@ export class AuthService {
     result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
     result.authFeatures = normalizeSyncFeatures(result.authFeatures);
     result.workbenchFeatures = normalizeSyncFeatures(result.workbenchFeatures);
+    result.inventoryFeatures = normalizeSyncFeatures(result.inventoryFeatures);
+    result.inventoryPhotoMaxBytes = normalizeInventoryPhotoMaxBytes(result.inventoryPhotoMaxBytes);
     result.chatFileLimits = normalizeChatFileLimits(result.chatFileLimits);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
       await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures,
-        result.chatFeatures, result.chatFileLimits, result.authFeatures, result.workbenchFeatures);
+        result.chatFeatures, result.chatFileLimits, result.authFeatures, result.workbenchFeatures,
+        result.inventoryFeatures, result.inventoryPhotoMaxBytes);
     }
     return result;
   }

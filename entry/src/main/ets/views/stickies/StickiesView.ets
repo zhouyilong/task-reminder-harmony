@@ -12,8 +12,26 @@ export struct StickiesView {
   @Local store: AppStore = AppStore.obtain();
   @Local selectedKind: string = 'all';
   @Local selectedColor: string = 'all';
+  @Local renderLimit: number = 8;
+  private expandTimer: number = -1;
 
-  private getStickyTasks(): SyncTaskRow[] {
+  aboutToAppear(): void {
+    // 先渲染首屏卡片保障 Navigation 转场动画满帧，下一帧展开全部便签
+    this.expandTimer = setTimeout(() => {
+      this.expandTimer = -1;
+      this.renderLimit = 10000;
+    }, 120);
+  }
+
+  aboutToDisappear(): void {
+    if (this.expandTimer >= 0) {
+      clearTimeout(this.expandTimer);
+      this.expandTimer = -1;
+    }
+  }
+
+  @Computed
+  get stickyTasks(): SyncTaskRow[] {
     const result: SyncTaskRow[] = [];
     for (let i = 0; i < this.store.tasks.length; i++) {
       const task = this.store.tasks[i];
@@ -35,6 +53,28 @@ export struct StickiesView {
     return result;
   }
 
+  @Computed
+  get leftColumnItems(): SyncTaskRow[] {
+    const all = this.stickyTasks;
+    const limit = Math.min(all.length, this.renderLimit);
+    const result: SyncTaskRow[] = [];
+    for (let i = 0; i < limit; i += 2) {
+      result.push(all[i]);
+    }
+    return result;
+  }
+
+  @Computed
+  get rightColumnItems(): SyncTaskRow[] {
+    const all = this.stickyTasks;
+    const limit = Math.min(all.length, this.renderLimit);
+    const result: SyncTaskRow[] = [];
+    for (let i = 1; i < limit; i += 2) {
+      result.push(all[i]);
+    }
+    return result;
+  }
+
   private getEmptyTitle(): string {
     if (this.selectedKind === 'notes') {
       return '暂无记事便签';
@@ -50,17 +90,6 @@ export struct StickiesView {
       return '点击右上角「+ 记事」创建，记事不会进入待办与四象限';
     }
     return '点击右下角 + 新建一张便签，将自动与桌面端同步';
-  }
-
-  private getColumnItems(colIndex: number): SyncTaskRow[] {
-    const all = this.getStickyTasks();
-    const result: SyncTaskRow[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (i % 2 === colIndex) {
-        result.push(all[i]);
-      }
-    }
-    return result;
   }
 
   build() {
@@ -82,7 +111,7 @@ export struct StickiesView {
                 .fontSize(20)
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.text_title'))
-              Text(`云端同步 · 共 ${this.getStickyTasks().length} 张`)
+              Text(`云端同步 · 共 ${this.stickyTasks.length} 张`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_muted'))
             }
@@ -220,7 +249,7 @@ export struct StickiesView {
           .width('100%')
           .margin({ bottom: 12 })
 
-          if (this.getStickyTasks().length === 0) {
+          if (this.stickyTasks.length === 0) {
             Column({ space: 10 }) {
               Text(this.getEmptyTitle())
                 .fontSize(15)
@@ -238,7 +267,7 @@ export struct StickiesView {
               Row({ space: 12 }) {
                 // 左列
                 Column({ space: 12 }) {
-                  ForEach(this.getColumnItems(0), (task: SyncTaskRow) => {
+                  ForEach(this.leftColumnItems, (task: SyncTaskRow) => {
                     StickyNoteCard({
                       task: task,
                       onOpenSticky: (t: SyncTaskRow) => {
@@ -247,14 +276,14 @@ export struct StickiesView {
                       }
                     })
                   }, (task: SyncTaskRow) =>
-                    `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}:${task.priority}:${task.urgent}`)
+                    `${task.id}:${task.updatedAt ?? ''}:${task.status}`)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
                 // 右列
                 Column({ space: 12 }) {
-                  ForEach(this.getColumnItems(1), (task: SyncTaskRow) => {
+                  ForEach(this.rightColumnItems, (task: SyncTaskRow) => {
                     StickyNoteCard({
                       task: task,
                       onOpenSticky: (t: SyncTaskRow) => {
@@ -263,7 +292,7 @@ export struct StickiesView {
                       }
                     })
                   }, (task: SyncTaskRow) =>
-                    `${task.id}:${task.updatedAt ?? ''}:${task.stickyColor}:${task.stickyContent.length}:${task.description}:${task.isNote === true}:${task.dueAt ?? ''}:${task.priority}:${task.urgent}`)
+                    `${task.id}:${task.updatedAt ?? ''}:${task.status}`)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)

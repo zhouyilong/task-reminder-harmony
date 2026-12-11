@@ -1,6 +1,5 @@
 import {
-  WORKBENCH_APP_KIND_BUILTIN, WORKBENCH_MAX_FAVORITES, WORKBENCH_MAX_OPEN_APPS, WORKBENCH_MAX_RECENT,
-  WORKBENCH_PROTOCOL_VERSION
+  WORKBENCH_APP_KIND_BUILTIN, WORKBENCH_MAX_FAVORITES, WORKBENCH_MAX_OPEN_APPS, WORKBENCH_MAX_RECENT
 } from './constants';
 import { WorkbenchAppInfo, WorkbenchCatalog, WorkbenchCategory, WorkbenchCategoryTab } from '../models/workbenchModels';
 
@@ -16,6 +15,19 @@ export const BUILTIN_WORKBENCH_CATEGORIES: WorkbenchCategory[] = [
 
 export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
   {
+    key: 'inventory',
+    kind: WORKBENCH_APP_KIND_BUILTIN,
+    name: '物品收纳',
+    description: '记录东西放在哪，家人一起查找',
+    keywords: ['收纳', '物品', '找东西', '家庭', '到期', 'wpsn'],
+    category: 'life',
+    icon: 'box',
+    color: 'amber',
+    sortOrder: 5,
+    featured: true,
+    minClientVersion: '3.2.9'
+  },
+  {
     key: 'workday-calc',
     kind: WORKBENCH_APP_KIND_BUILTIN,
     name: '工作日计算',
@@ -26,7 +38,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'blue',
     sortOrder: 10,
     featured: true,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
   {
     key: 'timestamp',
@@ -39,7 +51,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'cyan',
     sortOrder: 20,
     featured: true,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
   {
     key: 'json-format',
@@ -52,7 +64,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'violet',
     sortOrder: 30,
     featured: true,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
   {
     key: 'qr-generate',
@@ -65,7 +77,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'green',
     sortOrder: 40,
     featured: true,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
   {
     key: 'random-pick',
@@ -78,7 +90,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'rose',
     sortOrder: 50,
     featured: false,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
   {
     key: 'password-gen',
@@ -91,7 +103,7 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     color: 'orange',
     sortOrder: 60,
     featured: false,
-    minClientVersion: WORKBENCH_PROTOCOL_VERSION
+    minClientVersion: '3.2.8'
   },
 ];
 

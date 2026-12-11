@@ -319,19 +319,19 @@ export struct TodayView {
     Column() {
       // 顶部栏
       Row({ space: 8 }) {
-        Row({ space: 8 }) {
+        Column({ space: 2 }) {
           Text('今日')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_title'))
           Text(this.getTodayDateSubtitle())
-            .fontSize(13)
+            .fontSize(12)
             .fontColor($r('app.color.text_muted'))
-            .margin({ top: 6 })
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .alignItems(VerticalAlign.Bottom)
-
-        Blank()
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
         SyncStatusBadge({
           status: this.store.syncStatus,
@@ -372,6 +372,7 @@ export struct TodayView {
           })
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
       .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 12 })
 
       Scroll() {

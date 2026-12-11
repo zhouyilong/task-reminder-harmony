@@ -8,6 +8,7 @@ import { WorkbenchAppIcon } from '../../components/WorkbenchAppIcon';
 import { WorkbenchFavoritesSheet } from '../../components/WorkbenchFavoritesSheet';
 import { WorkbenchAppInfo, WorkbenchCategoryTab } from '../../models/workbenchModels';
 import { AppStore } from '../../stores/AppStore';
+import { InventoryAppView } from './apps/inventory/InventoryAppView';
 import { JsonFormatAppView } from './apps/JsonFormatAppView';
 import { PasswordGenAppView } from './apps/PasswordGenAppView';
 import { QrGenerateAppView } from './apps/QrGenerateAppView';
@@ -219,6 +220,8 @@ export struct WorkbenchView {
       .height('100%')
       .justifyContent(FlexAlign.Center)
       .padding(24)
+    } else if (key === 'inventory') {
+      InventoryAppView()
     } else if (key === 'workday-calc') {
       WorkdayCalcAppView()
     } else if (key === 'timestamp') {
@@ -363,11 +366,26 @@ export struct WorkbenchView {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(this.store.getFavoriteWorkbenchApps(), (app: WorkbenchAppInfo) => {
                   Column({ space: 8 }) {
-                    WorkbenchAppIcon({
-                      icon: app.icon,
-                      color: app.color,
-                      iconSize: 48
-                    })
+                    Stack({ alignContent: Alignment.TopEnd }) {
+                      WorkbenchAppIcon({
+                        icon: app.icon,
+                        color: app.color,
+                        iconSize: 48
+                      })
+                      if (this.store.getWorkbenchAppBadge(app.key) > 0) {
+                        Text(this.store.getWorkbenchAppBadge(app.key) > 99
+                          ? '99+'
+                          : `${this.store.getWorkbenchAppBadge(app.key)}`)
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor($r('app.color.text_on_brand'))
+                          .backgroundColor($r('app.color.semantic_danger'))
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(999)
+                          .border({ width: 1.5, color: $r('app.color.bg_surface') })
+                          .offset({ x: 6, y: -5 })
+                      }
+                    }
                     Text(app.name)
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
@@ -381,7 +399,8 @@ export struct WorkbenchView {
                   .onClick(() => {
                     this.store.openWorkbenchApp(app.key);
                   })
-                }, (app: WorkbenchAppInfo) => `fav-${app.key}-${app.icon}-${app.color}-${app.name}`)
+                }, (app: WorkbenchAppInfo) =>
+                  `fav-${app.key}-${app.icon}-${app.color}-${app.name}-${this.store.workbenchBadgeVersion}`)
 
                 // 添加常用入口
                 Column({ space: 8 }) {
@@ -520,11 +539,26 @@ export struct WorkbenchView {
               Column({ space: 10 }) {
                 ForEach(this.getShownApps(), (app: WorkbenchAppInfo) => {
                   Row({ space: 12 }) {
-                    WorkbenchAppIcon({
-                      icon: app.icon,
-                      color: app.color,
-                      iconSize: 44
-                    })
+                    Stack({ alignContent: Alignment.TopEnd }) {
+                      WorkbenchAppIcon({
+                        icon: app.icon,
+                        color: app.color,
+                        iconSize: 44
+                      })
+                      if (this.store.getWorkbenchAppBadge(app.key) > 0) {
+                        Text(this.store.getWorkbenchAppBadge(app.key) > 99
+                          ? '99+'
+                          : `${this.store.getWorkbenchAppBadge(app.key)}`)
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor($r('app.color.text_on_brand'))
+                          .backgroundColor($r('app.color.semantic_danger'))
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(999)
+                          .border({ width: 1.5, color: $r('app.color.bg_surface') })
+                          .offset({ x: 6, y: -5 })
+                      }
+                    }
 
                     Column({ space: 3 }) {
                       Text(app.name)
@@ -570,7 +604,7 @@ export struct WorkbenchView {
                     this.store.openWorkbenchApp(app.key);
                   })
                 }, (app: WorkbenchAppInfo) =>
-                  `${app.key}:${app.name}:${app.description}:${app.category}:${app.icon}:${app.color}`)
+                  `${app.key}:${app.name}:${app.description}:${app.category}:${app.icon}:${app.color}:${this.store.workbenchBadgeVersion}`)
               }
               .width('100%')
             }

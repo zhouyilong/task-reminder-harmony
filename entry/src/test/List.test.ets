@@ -4,6 +4,7 @@ import chatHistoryTest from './ChatHistory.test';
 import chatNotificationTest from './ChatNotification.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
+import inventoryLogicTest from './InventoryLogic.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
 import qrLoginTest from './QrLogin.test';
@@ -55,5 +56,6 @@ export default function testsuite(): void {
   focusStatsTest();
   reviewTest();
   workbenchCatalogTest();
+  inventoryLogicTest();
   workbenchAppsTest();
 }

@@ -34,7 +34,12 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
     super(db, SyncTable.TASKS, meta, onLocalChange);
   }
 
-  async createRecurringTodo(id: string, description: string, tags: string, dueAt: string,
+  createRecurringTodo(id: string, description: string, tags: string, dueAt: string,
+    timestamp: string = nowString()): Promise<SyncTaskRow | null> {
+    return this.createGeneratedTodo(id, description, '', tags.split(','), dueAt, timestamp);
+  }
+
+  async createGeneratedTodo(id: string, description: string, stickyContent: string, tags: string[], dueAt: string,
     timestamp: string = nowString()): Promise<SyncTaskRow | null> {
     if (id.trim() === '') {
       throw new Error('同步行标识无效');
@@ -46,7 +51,8 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       }
       const row = createDefaultTaskRow(id, timestamp);
       row.description = description;
-      row.tags = tagsToDb(tags.split(','));
+      row.stickyContent = stickyContent;
+      row.tags = tagsToDb(tags);
       row.dueAt = dueAt;
       const values = this.columns(row);
       values['id'] = id;
