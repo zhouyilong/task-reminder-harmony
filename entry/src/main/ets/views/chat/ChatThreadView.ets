@@ -258,26 +258,21 @@ export struct ChatThreadView {
     this.updateInputText(text.slice(0, lastStart));
   }
 
-  private openImagePreview(clicked: ImagePreviewItem): void {
+  private openImagePreview(messageId: number): void {
     const items: ImagePreviewItem[] = [];
     for (const msg of this.store.activeMessages) {
       if (msg.recalledAt === null && msg.msgType === ChatMessageType.IMAGE &&
         msg.attachment !== undefined && msg.attachment !== null && msg.attachment.available) {
-        const localPath = this.store.getCachedChatFilePath(msg.attachment.sha256) ??
-          (msg.id === clicked.messageId ? clicked.localPath : '');
         items.push({
           conversationId: msg.conversationId,
           messageId: msg.id,
-          attachment: msg.attachment,
-          localPath: localPath
+          attachment: msg.attachment
         });
       }
     }
-    const index = items.findIndex((item: ImagePreviewItem): boolean => item.messageId === clicked.messageId);
+    const index = items.findIndex((item: ImagePreviewItem): boolean => item.messageId === messageId);
     if (index >= 0) {
       this.imagePreview = { items: items, initialIndex: index };
-    } else {
-      this.imagePreview = { items: [clicked], initialIndex: 0 };
     }
   }
 
@@ -872,8 +867,8 @@ export struct ChatThreadView {
           messageId: msg.id,
           attachment: msg.attachment,
           isMine: isMine,
-          onPreview: (item: ImagePreviewItem) => {
-            this.openImagePreview(item);
+          onPreview: (messageId: number) => {
+            this.openImagePreview(messageId);
           }
         })
       } else if (msg.msgType === ChatMessageType.FILE && msg.attachment !== undefined && msg.attachment !== null) {
@@ -1259,7 +1254,7 @@ export struct ChatThreadView {
                     .alignItems(VerticalAlign.Top)
                   }
                 }
-              }, (msg: ChatMessage) => `${msg.id}:${msg.recalledAt ?? ''}:${msg.replyTo?.recalled ? '1' : '0'}:${msg.attachment?.available ? '1' : '0'}`)
+              }, (msg: ChatMessage) => `${msg.id}:${msg.recalledAt ?? ''}:${msg.replyTo?.recalled ? '1' : '0'}:${msg.attachment?.available ? '1' : '0'}:${msg.attachment?.thumbnailSha256 ?? ''}`)
               if (!this.store.activeHasNewer) {
                 ForEach(this.store.activePendingMessages, (pending: PendingChatMessage) => {
                   ListItem() {

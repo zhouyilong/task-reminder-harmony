@@ -323,7 +323,7 @@ export struct TasksView {
           .alignItems(HorizontalAlign.Center)
         } else {
           List({ space: 10 }) {
-            ForEach(this.store.recurrings, (item: SyncRecurringTaskRow) => {
+            ForEach(this.store.recurringSchedule, (item: SyncRecurringTaskRow) => {
               ListItem() {
                 Column({ space: 8 }) {
                   Row({ space: 8 }) {
@@ -357,7 +357,10 @@ export struct TasksView {
                         .fontColor(item.isPaused ? $r('app.color.brand_text') : $r('app.color.text_muted'))
                         .backgroundColor(item.isPaused ? $r('app.color.brand_soft') : $r('app.color.bg_muted'))
                         .onClick(() => {
-                          this.store.toggleRecurringPause(item).catch(() => {});
+                          const original = this.store.getRecurringById(item.id);
+                          if (original !== null) {
+                            this.store.toggleRecurringPause(original).catch(() => {});
+                          }
                         })
                     }
                   }
@@ -447,7 +450,7 @@ export struct TasksView {
                 })
               }
             }, (item: SyncRecurringTaskRow) =>
-              `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}:${item.nextTrigger}:${item.repeatOptions ?? ''}`)
+              `${item.id}:${item.updatedAt ?? ''}:${item.isPaused}:${item.nextTrigger}:${item.tempTrigger ?? ''}:${item.repeatOptions ?? ''}`)
           }
           .width('100%')
           .layoutWeight(1)

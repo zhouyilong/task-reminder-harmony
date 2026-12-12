@@ -7,8 +7,17 @@ export interface SseFrame {
 
 const STREAM_OPTIONS: util.DecodeToStringOptions = { stream: true };
 
+export interface SseDecoder {
+  decodeToString(input: Uint8Array, options: util.DecodeToStringOptions): string;
+}
+
+function createUtf8Decoder(): SseDecoder {
+  return util.TextDecoder.create('utf-8');
+}
+
 export class SseLineParser {
-  private decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+  private readonly createDecoder: () => SseDecoder;
+  private decoder: SseDecoder;
   private line: string = '';
   private eventName: string = '';
   private dataLines: string[] = [];
@@ -16,8 +25,10 @@ export class SseLineParser {
   private atStart: boolean = true;
   private readonly onActivity?: () => void;
 
-  constructor(onActivity?: () => void) {
+  constructor(onActivity?: () => void, createDecoder: () => SseDecoder = createUtf8Decoder) {
     this.onActivity = onActivity;
+    this.createDecoder = createDecoder;
+    this.decoder = createDecoder();
   }
 
   pushChunk(chunk: Uint8Array | ArrayBuffer): SseFrame[] {
@@ -76,7 +87,7 @@ export class SseLineParser {
   }
 
   reset(): void {
-    this.decoder = util.TextDecoder.create('utf-8');
+    this.decoder = this.createDecoder();
     this.line = '';
     this.eventName = '';
     this.dataLines = [];

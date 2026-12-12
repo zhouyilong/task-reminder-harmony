@@ -12,7 +12,6 @@ export interface ImagePreviewItem {
   conversationId: string;
   messageId: number;
   attachment: ChatAttachment;
-  localPath: string;
 }
 
 export interface ImagePreviewRequest {
@@ -65,41 +64,44 @@ export struct ChatImageBubble {
   @Require @Param messageId: number;
   @Require @Param attachment: ChatAttachment;
   @Param isMine: boolean = false;
-  @Event onPreview: (item: ImagePreviewItem) => void = () => {};
+  @Event onPreview: (messageId: number) => void = () => {};
 
   @Local store: AppStore = AppStore.obtain();
   @Local loadError: string = '';
   @Local imageWidth: number = 196;
   @Local imageHeight: number = 140;
 
+  @Local displayHash: string = '';
+  @Local loading: boolean = false;
+  private thumbnailFailed: boolean = false;
+
   aboutToAppear(): void {
     this.ensureLoaded();
   }
 
-  private getLocalPath(): string | null {
-    // 依赖 chatFileCacheRevision 确保缓存就绪或清理后自动刷新
-    const _rev = this.store.chatFileCacheRevision;
-    if (_rev < 0) {
+  @Computed
+  get localPath(): string | null {
+    if (this.store.chatFileCacheRevision < 0 || this.displayHash.length === 0) {
       return null;
     }
-    return this.store.getCachedChatFilePath(this.attachment.sha256);
+    return this.store.getCachedChatFilePath(this.displayHash);
   }
 
   private ensureLoaded(): void {
-    if (!this.attachment.available) {
+    if (!this.attachment.available || this.loading) {
       return;
     }
-    if (this.getLocalPath() !== null) {
-      this.loadError = '';
-      return;
-    }
+    this.loading = true;
     this.loadError = '';
-    this.store.ensureChatAttachmentFile(this.conversationId, this.messageId, this.attachment)
-      .then(() => {
-        this.loadError = '';
+    this.store.resolveChatBubbleHash(this.conversationId, this.messageId, this.attachment, !this.thumbnailFailed)
+      .then((hash: string) => {
+        this.displayHash = hash;
       })
       .catch((error: Error) => {
         this.loadError = error.message || '图片加载失败';
+      })
+      .finally(() => {
+        this.loading = false;
       });
   }
 
@@ -127,8 +129,8 @@ export struct ChatImageBubble {
         .constraintSize({ maxWidth: 160 })
       }
       .padding({ left: 2, right: 2, top: 2, bottom: 2 })
-    } else if (this.getLocalPath() !== null) {
-      Image(fileUri.getUriFromPath(this.getLocalPath()!))
+    } else if (this.localPath !== null) {
+      Image(fileUri.getUriFromPath(this.localPath!))
         .width(this.imageWidth)
         .height(this.imageHeight)
         .objectFit(ImageFit.Cover)
@@ -141,20 +143,19 @@ export struct ChatImageBubble {
             this.imageHeight = fitted.height;
           }
         })
-        .onClick(() => {
-          const path = this.getLocalPath();
-          if (path !== null) {
-            this.onPreview({
-              conversationId: this.conversationId,
-              messageId: this.messageId,
-              attachment: this.attachment,
-              localPath: path
-            });
+        .onError(() => {
+          if (this.displayHash !== this.attachment.sha256 && !this.thumbnailFailed) {
+            this.thumbnailFailed = true;
+            this.displayHash = '';
+            this.ensureLoaded();
           }
+        })
+        .onClick(() => {
+          this.onPreview(this.messageId);
         })
     } else {
       Column({ space: 6 }) {
-        if (this.store.isChatFileDownloading(this.attachment.sha256)) {
+        if (this.loading) {
           LoadingProgress()
             .width(24)
             .height(24)
@@ -303,7 +304,7 @@ export struct ChatImagePreviewModal {
     }
   }
 
-  @Computed
+  // 切图后同一调用栈就会开始下载，需要立即读取新索引。
   get currentItem(): ImagePreviewItem | null {
     if (this.preview.items.length === 0) {
       return null;
@@ -314,18 +315,14 @@ export struct ChatImagePreviewModal {
 
   private getCurrentLocalPath(): string | null {
     const item = this.currentItem;
-    if (item === null) {
+    if (item === null || !this.store.isChatImageAvailable(item.conversationId, item.messageId)) {
       return null;
     }
     const _rev = this.store.chatFileCacheRevision;
     if (_rev < 0) {
       return null;
     }
-    const cached = this.store.getCachedChatFilePath(item.attachment.sha256);
-    if (cached !== null) {
-      return cached;
-    }
-    return item.localPath.length > 0 ? item.localPath : null;
+    return this.store.getCachedChatFilePath(item.attachment.sha256);
   }
 
   private resetTransform(): void {
@@ -355,7 +352,8 @@ export struct ChatImagePreviewModal {
 
   private ensureCurrentLoaded(): void {
     const item = this.currentItem;
-    if (item === null || !item.attachment.available || this.getCurrentLocalPath() !== null) {
+    if (item === null || !this.store.isChatImageAvailable(item.conversationId, item.messageId) ||
+      this.getCurrentLocalPath() !== null) {
       this.loadError = '';
       return;
     }

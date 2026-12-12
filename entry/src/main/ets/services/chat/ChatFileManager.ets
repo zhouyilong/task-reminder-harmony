@@ -2,14 +2,14 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import {
-  CacheFileEntry, detectImageMime, isSha256Hex, normalizeFileName, resolveAttachmentKind,
+  CacheFileEntry, chatDownloadKey, ChatFileDownload, detectImageMime, isSha256Hex, normalizeFileName, resolveAttachmentKind,
   selectCacheFilesToPrune, validateAttachmentSize
 } from '../../common/chatFiles';
 import { CHAT_FILE_CACHE_MAX_BYTES, DEFAULT_CHAT_FILE_MAX_BYTES } from '../../common/constants';
 import { Logger } from '../../common/logger';
 import { generateUuidV4 } from '../../common/time';
 import {
-  ChatAttachment, ChatFileLimits, ChatFileLookupRequest, ChatUploadedFile, PendingChatAttachment, TransferProgressCallback
+  ChatFileLimits, ChatFileLookupRequest, ChatUploadedFile, PendingChatAttachment, TransferProgressCallback
 } from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
 import { ApiError } from '../http/ApiClient';
@@ -37,7 +37,7 @@ export interface ChatFileCacheStats {
 interface ChatFileDownloadFlight {
   conversationId: string;
   messageId: number;
-  size: number;
+  size?: number;
   result: Promise<string>;
 }
 
@@ -161,15 +161,17 @@ export class ChatFileManager {
     return uploaded;
   }
 
-  async ensureDownloadedFile(conversationId: string, messageId: number, attachment: ChatAttachment): Promise<string> {
+  async ensureDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload): Promise<string> {
     this.requireInitialized();
-    const sha256 = attachment.sha256;
-    if (!isSha256Hex(sha256) || !Number.isSafeInteger(attachment.size) || attachment.size <= 0) {
+    const sha256 = target.sha256;
+    if (!isSha256Hex(sha256) || (!target.thumbnail &&
+      (target.size === undefined || !Number.isSafeInteger(target.size) || target.size <= 0))) {
       throw new ApiError(0, 'invalid_chat_file', '附件信息无效');
     }
-    const existing = this.downloads.get(sha256);
+    const key = chatDownloadKey(target);
+    const existing = this.downloads.get(key);
     if (existing !== undefined) {
-      if (existing.size !== attachment.size) {
+      if (existing.size !== target.size) {
         throw this.integrityError();
       }
       const session = this.session;
@@ -178,24 +180,24 @@ export class ChatFileManager {
         return await existing.result;
       } catch (error) {
         this.requireDownloadRevision(session, generation);
-        if (error instanceof ApiError && error.statusCode === 404 && attachment.available &&
+        if (error instanceof ApiError && error.statusCode === 404 && target.available &&
           (existing.conversationId !== conversationId || existing.messageId !== messageId)) {
           // An identical file can still be available through a different message.
-          return this.ensureDownloadedFile(conversationId, messageId, attachment);
+          return this.ensureDownloadedFile(conversationId, messageId, target);
         }
         throw error as Error;
       }
     }
     const flight: ChatFileDownloadFlight = {
-      conversationId: conversationId, messageId: messageId, size: attachment.size,
-      result: this.downloadFile(conversationId, messageId, attachment)
+      conversationId: conversationId, messageId: messageId, size: target.size,
+      result: this.downloadFile(conversationId, messageId, target)
     };
-    this.downloads.set(sha256, flight);
+    this.downloads.set(key, flight);
     try {
       return await flight.result;
     } finally {
-      if (this.downloads.get(sha256) === flight) {
-        this.downloads.delete(sha256);
+      if (this.downloads.get(key) === flight) {
+        this.downloads.delete(key);
       }
     }
   }
@@ -246,17 +248,17 @@ export class ChatFileManager {
     });
   }
 
-  private async downloadFile(conversationId: string, messageId: number, attachment: ChatAttachment): Promise<string> {
+  private async downloadFile(conversationId: string, messageId: number, target: ChatFileDownload): Promise<string> {
     const session = this.session;
     const generation = this.cacheGeneration;
-    const sha256 = attachment.sha256;
+    const sha256 = target.sha256;
     const path = this.cacheDir + '/' + sha256;
-    const cached = await this.withCacheLock<boolean>(() => this.verifyCacheEntry(path, attachment.size, sha256));
+    const cached = await this.withCacheLock<boolean>(() => this.verifyCacheEntry(path, target.size, sha256));
     this.requireDownloadRevision(session, generation);
     if (cached) {
       return path;
     }
-    if (!attachment.available) {
+    if (!target.available) {
       throw new ApiError(404, 'chat_file_unavailable', '文件已被清理');
     }
     await this.startup;
@@ -264,36 +266,41 @@ export class ChatFileManager {
     const temporary = this.temporaryPath();
     try {
       this.requireDownloadRevision(session, generation);
-      await this.writeDownloadedFile(conversationId, messageId, attachment, temporary);
+      await this.writeDownloadedFile(conversationId, messageId, target, temporary);
       await this.withCacheLock<void>(async () => {
         this.requireDownloadRevision(session, generation);
         await this.commitCacheFile(temporary, sha256);
       });
       this.requireDownloadRevision(session, generation);
       return path;
+    } catch (error) {
+      this.requireDownloadRevision(session, generation);
+      throw error as Error;
     } finally {
       await this.removeTemporaryFile(temporary);
     }
   }
 
-  private async writeDownloadedFile(conversationId: string, messageId: number, attachment: ChatAttachment,
+  private async writeDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload,
     temporary: string): Promise<void> {
-    if (attachment.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
+    if (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
       const headers = await this.chat.downloadMessageFileToPath(conversationId, messageId, temporary);
       const size = (await fileIo.stat(temporary)).size;
-      if (size !== attachment.size || !this.headerMatches(headers.contentSha256, attachment.sha256) ||
-        await this.hashFile(temporary) !== attachment.sha256) {
+      if (size !== target.size || !this.headerMatches(headers.contentSha256, target.sha256) ||
+        await this.hashFile(temporary) !== target.sha256) {
         throw this.integrityError();
       }
       return;
     }
-    const response = await this.chat.downloadMessageFile(conversationId, messageId);
-    if (response.data.byteLength !== attachment.size || !this.headerMatches(response.contentSha256, attachment.sha256)) {
+    const response = await this.chat.downloadMessageFile(conversationId, messageId, target.thumbnail);
+    if ((target.size !== undefined && response.data.byteLength !== target.size) ||
+      (target.thumbnail && detectImageMime(new Uint8Array(response.data)) !== 'image/jpeg') ||
+      !this.headerMatches(response.contentSha256, target.sha256)) {
       throw this.integrityError();
     }
     const md = cryptoFramework.createMd('SHA256');
     await md.update({ data: new Uint8Array(response.data) });
-    if (this.toHex((await md.digest()).data) !== attachment.sha256) {
+    if (this.toHex((await md.digest()).data) !== target.sha256) {
       throw this.integrityError();
     }
     const dest = await fileIo.open(temporary, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE);
@@ -308,13 +315,13 @@ export class ChatFileManager {
     return value.length === 0 || value === sha256;
   }
 
-  private async verifyCacheEntry(path: string, size: number, sha256: string): Promise<boolean> {
+  private async verifyCacheEntry(path: string, size: number | undefined, sha256: string): Promise<boolean> {
     try {
       const stat = await fileIo.stat(path);
       if (!stat.isFile()) {
         return false;
       }
-      if (stat.size === size && await this.hashFile(path) === sha256) {
+      if ((size === undefined || stat.size === size) && await this.hashFile(path) === sha256) {
         try {
           fileIo.utimes(path, Date.now());
         } catch (error) {

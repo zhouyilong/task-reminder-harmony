@@ -1,13 +1,15 @@
-import { MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
+import { MAX_AGENT_REMINDER_SLOTS, MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
 import { daysUntil } from '../../common/countdown';
 import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
 import { isChinaWorkday } from '../../common/holidays';
 import { buildTargetUri } from '../../common/notificationTarget';
 import { nextOffworkTrigger, ReviewPrefs, ReviewState } from '../../common/review';
-import { computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary } from '../../common/recurrence';
+import {
+  computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary, isQuietTime, regularReminderWindow
+} from '../../common/recurrence';
 import { addDays, compareBusinessDateTime, formatDate, formatDateTime, now, parseBusinessDateTime } from '../../common/time';
-import { TaskStatus } from '../../models/kinds';
-import { SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
+import { isKnownRepeatMode, parseRepeatMode, TaskStatus } from '../../models/kinds';
+import { cloneRecurringRow, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 
 export const OFFWORK_REVIEW_KEY = 'review:offwork';
 export { MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
@@ -40,7 +42,8 @@ export function parseReminderPlanTarget(key: string): ReminderPlanTarget | null 
   }
   if (key.startsWith('recurring:')) {
     const advance = key.endsWith('#advance');
-    return { id: key.slice(10, advance ? -8 : key.length), recurring: true, advance: advance, offset: null };
+    const id = key.slice(10, advance ? -8 : key.length).replace(/@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, '');
+    return { id: id, recurring: true, advance: advance, offset: null };
   }
   return null;
 }
@@ -113,6 +116,45 @@ export function recurringReminderPlans(row: SyncRecurringTaskRow, ref: Date = no
     pushPlan(plans, key + '#advance', advance, '提前提醒', header + description + suffix);
   }
   return plans;
+}
+
+// 同一条规则可以同时占用多个系统槽位。以实际触发时刻标识，每次补排和桌面推进后仍可复用。
+export function projectedRecurringPlans(row: SyncRecurringTaskRow, ref: Date,
+  limit: number = MAX_AGENT_REMINDER_SLOTS, quietStart: string = '', quietEnd: string = ''): ReminderPlan[] {
+  if (row.status !== TaskStatus.PENDING || row.isPaused || row.deletedAt !== null ||
+    !isKnownRepeatMode(parseRepeatMode(row.repeatMode)) || limit <= 0) {
+    return [];
+  }
+  const projected = cloneRecurringRow(row);
+  projected.tempTrigger = null;
+  projected.tempReplaces = null;
+  const plans = new Map<string, ReminderPlan>();
+  const prefix = 'recurring:' + row.id + '@';
+  const temporary = parseBusinessDateTime(row.tempTrigger);
+  if (temporary !== null && row.tempTrigger !== null && temporary.getTime() > ref.getTime() &&
+    !isQuietTime(quietStart, quietEnd, temporary)) {
+    const anniversary = formatRecurringAnniversary(row, row.tempTrigger);
+    const suffix = anniversary === '' ? '' : '（' + anniversary + '）';
+    const key = prefix + formatDateTime(temporary);
+    plans.set(key, { key: key, date: temporary, triggerAt: row.tempTrigger, title: '循环提醒',
+      content: row.description.trim().slice(0, 256 - suffix.length) + suffix });
+  }
+  for (const next of regularReminderWindow(row, ref, limit, quietStart, quietEnd)) {
+    projected.nextTrigger = next;
+    for (const plan of recurringReminderPlans(projected, ref)) {
+      if (plan.date.getTime() > ref.getTime()) {
+        plan.key = prefix + formatDateTime(plan.date) + (plan.key.endsWith('#advance') ? '#advance' : '');
+        plans.set(plan.key, plan);
+      }
+    }
+  }
+  return Array.from(plans.values()).sort((a: ReminderPlan, b: ReminderPlan) => a.date.getTime() - b.date.getTime())
+    .slice(0, limit);
+}
+
+export function currentRecurringOccurrence(row: SyncRecurringTaskRow, plan: ReminderPlan): ReminderPlan | null {
+  const before = new Date(plan.date.getTime() - 1);
+  return findReminderOccurrence(projectedRecurringPlans(row, before, 2), plan);
 }
 
 export function offworkReviewPlan(prefs: ReviewPrefs, state: ReviewState, refDate: Date): ReminderPlan | null {

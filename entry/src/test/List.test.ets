@@ -1,7 +1,9 @@
+import recurringWindowTest from './RecurringWindow.test';
 import chatFilesTest from './ChatFiles.test';
 import emojiTest from './Emoji.test';
 import chatHistoryTest from './ChatHistory.test';
 import chatNotificationTest from './ChatNotification.test';
+import chatThumbnailTest from './ChatThumbnail.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
 import inventoryLogicTest from './InventoryLogic.test';
@@ -34,6 +36,7 @@ export default function testsuite(): void {
   normalizeTest();
   notificationTargetTest();
   chatFilesTest();
+  chatThumbnailTest();
   chatHistoryTest();
   chatNotificationTest();
   chatServiceTest();
@@ -50,6 +53,7 @@ export default function testsuite(): void {
   dueTest();
   lunarTest();
   reminderPlanTest();
+  recurringWindowTest();
   holidaysTest();
   quadrantTest();
   qrLoginTest();

@@ -1,3 +1,4 @@
+import { bundleManager } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { formatFileSize } from '../../common/chatFiles';
 import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
@@ -105,10 +106,22 @@ export struct MineView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
   @Local clearingChatCache: boolean = false;
+  @Local versionLabel: string = '—';
 
   aboutToAppear(): void {
+    this.loadVersionLabel();
     if (this.store.chatEnabled) {
       this.store.refreshChatCacheStats().catch(() => {});
+    }
+  }
+
+  private async loadVersionLabel(): Promise<void> {
+    try {
+      const info = await bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const version = info.versionName.trim();
+      this.versionLabel = version.length > 0 ? `v${version}` : '—';
+    } catch {
+      this.versionLabel = '—';
     }
   }
 
@@ -557,7 +570,7 @@ export struct MineView {
 
             MineSettingRow({
               label: '关于轻醒',
-              value: 'v1.6.0',
+              value: this.versionLabel,
               valueColor: $r('app.color.text_muted'),
               showDivider: false,
               onTap: () => {

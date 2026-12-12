@@ -1628,6 +1628,12 @@ export struct RecurringDetailView {
     .borderRadius(12)
   }
 
+  private nextTriggerLabel(existing: SyncRecurringTaskRow): string {
+    const display = this.store.recurringSchedule.find((row: SyncRecurringTaskRow): boolean => row.id === existing.id);
+    const next = effectiveRecurringTrigger(display ?? existing);
+    return next === null ? '暂无后续触发' : `当前下次触发：${formatRelativeBusinessTime(next)}`;
+  }
+
   @Builder
   private buildEditStatusBanner(existing: SyncRecurringTaskRow) {
     Row({ space: 10 }) {
@@ -1658,7 +1664,7 @@ export struct RecurringDetailView {
 
         Text(existing.isPaused
           ? (isRecurringEnded(existing) ? '已到结束条件，调整结束条件后可自动恢复' : '当前已暂停触发')
-          : `当前下次触发：${formatRelativeBusinessTime(effectiveRecurringTrigger(existing))}`)
+          : this.nextTriggerLabel(existing))
           .fontSize(12)
           .fontColor($r('app.color.text_faint'))
       }

@@ -199,6 +199,8 @@ export struct MarkdownRenderer {
     .maxLines(maxLinesLimit > 0 ? maxLinesLimit : 99999)
     .textOverflow(maxLinesLimit > 0 ? { overflow: TextOverflow.Ellipsis } : { overflow: TextOverflow.None })
     .width('100%')
+    // 卡片预览中的 Span 不接管点击，保留外层卡片点击和表格横向滚动。
+    .hitTestBehavior(this.compact ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
   }
 
   @Builder
@@ -227,6 +229,7 @@ export struct MarkdownRenderer {
       .width(this.compact ? 16 : 26)
       .height(this.compact ? 18 : 26)
       .margin({ top: this.compact ? 0.5 : 0 })
+      .hitTestBehavior(this.interactiveChecklist ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
       .onClick(() => {
         if (this.interactiveChecklist && block.checklistIndex >= 0) {
           this.onToggleChecklist(block.checklistIndex);

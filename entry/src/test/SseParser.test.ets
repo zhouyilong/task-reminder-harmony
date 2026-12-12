@@ -1,11 +1,40 @@
 import { describe, expect, it } from '@ohos/hypium';
+import { util } from '@kit.ArkTS';
 import { InventoryEventPayload } from '../main/ets/models/inventoryModels';
-import { SseLineParser } from '../main/ets/services/sync/sseParser';
+import { SseDecoder, SseLineParser } from '../main/ets/services/sync/sseParser';
+
+// 本地运行器的系统 TextDecoder 返回空串。只替代字节解码，让解析器仍处理真实分片和换行。
+class LocalUtf8Decoder implements SseDecoder {
+  private pending: string = '';
+  private remaining: number = 0;
+
+  decodeToString(input: Uint8Array, options: util.DecodeToStringOptions): string {
+    let output = '';
+    for (const byte of input) {
+      if (this.remaining === 0) {
+        this.remaining = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+      }
+      this.pending += '%' + byte.toString(16).padStart(2, '0');
+      if (--this.remaining === 0) {
+        output += decodeURIComponent(this.pending);
+        this.pending = '';
+      }
+    }
+    if (!options.stream && this.remaining > 0) {
+      throw new Error('UTF-8 分片未完整解码');
+    }
+    return output;
+  }
+}
+
+function localDecoder(): SseDecoder {
+  return new LocalUtf8Decoder();
+}
 
 export default function sseParserTest(): void {
   describe('SseParser', () => {
     it('reassemblesChineseAndEmojiSplitAtEveryUtf8Byte', 0, () => {
-      const parser = new SseLineParser();
+      const parser = new SseLineParser(undefined, localDecoder);
       expect(parser.pushText('event: chat\ndata: ').length).assertEqual(0);
       const bytes = new Uint8Array([0xe4, 0xb8, 0xad, 0xe6, 0x96, 0x87, 0xf0, 0x9f, 0x98, 0x80]);
       for (let index = 0; index < bytes.length; index++) {
@@ -17,6 +46,16 @@ export default function sseParserTest(): void {
       expect(frames.length).assertEqual(1);
       expect(frames[0].event).assertEqual('chat');
       expect(frames[0].data).assertEqual('中文😀');
+    });
+
+    it('discardsIncompleteUtf8WhenResettingTheStream', 0, () => {
+      const parser = new SseLineParser(undefined, localDecoder);
+      expect(parser.pushChunk(new Uint8Array([0xf0, 0x9f])).length).assertEqual(0);
+      parser.reset();
+      parser.pushText('data: ');
+      const frames = parser.pushChunk(new Uint8Array([0x41, 0xc2, 0xa2, 0x0a, 0x0a]));
+      expect(frames.length).assertEqual(1);
+      expect(frames[0].data).assertEqual('A¢');
     });
 
     it('parsesMultilineDataAndMixedLineEndings', 0, () => {
@@ -73,7 +112,7 @@ export default function sseParserTest(): void {
       let activityCount = 0;
       const parser = new SseLineParser((): void => {
         activityCount++;
-      });
+      }, localDecoder);
       expect(parser.pushChunk(new Uint8Array([58, 32, 112, 105, 110, 103, 10, 10])).length).assertEqual(0);
       expect(parser.pushChunk(new Uint8Array([0xe4])).length).assertEqual(0);
       expect(parser.pushChunk(new Uint8Array(0)).length).assertEqual(0);

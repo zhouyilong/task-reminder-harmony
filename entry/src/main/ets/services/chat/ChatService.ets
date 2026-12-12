@@ -1,5 +1,5 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { isSha256Hex, normalizeFileName } from '../../common/chatFiles';
+import { chatThumbnailHash, isSha256Hex, normalizeFileName } from '../../common/chatFiles';
 import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
 import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
@@ -201,8 +201,9 @@ export class ChatService {
     return this.validateUploadedFile(await this.api.postFileMultipartJson<ChatUploadedFile>(FILES, fields, options));
   }
 
-  async downloadMessageFile(conversationId: string, messageId: number): Promise<BinaryHttpResponse> {
-    return this.api.getBinary(this.messageFilePath(conversationId, messageId));
+  async downloadMessageFile(conversationId: string, messageId: number, thumbnail: boolean = false): Promise<BinaryHttpResponse> {
+    const path = this.messageFilePath(conversationId, messageId);
+    return this.api.getBinary(thumbnail ? path + '?thumbnail=true' : path);
   }
 
   async downloadMessageFileToPath(conversationId: string, messageId: number,
@@ -432,6 +433,9 @@ export class ChatService {
   }
 
   private validAttachment(attachment: ChatAttachment): boolean {
+    if (attachment.thumbnailSha256 !== undefined) {
+      attachment.thumbnailSha256 = chatThumbnailHash(attachment);
+    }
     return this.validFileFields(attachment.id, attachment.name, attachment.size, attachment.mime, attachment.sha256) &&
       typeof attachment.available === 'boolean';
   }

@@ -33,6 +33,7 @@ export interface ChatAttachment {
   size: number;
   mime: string;
   sha256: string;
+  thumbnailSha256?: string | null;
   available: boolean;
 }
 

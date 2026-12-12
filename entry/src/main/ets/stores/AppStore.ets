@@ -1,8 +1,8 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
 import {
-  calculateUploadProgress, canForwardChatMessage, formatChatDraftPreview, formatTypingText, isSha256Hex,
-  normalizeChatFileLimits
+  calculateUploadProgress, canFallbackToOriginal, canForwardChatMessage, chatDownloadKey, ChatFileDownload, chatFileDownload,
+  formatChatDraftPreview, formatTypingText, isSha256Hex, normalizeChatFileLimits
 } from '../common/chatFiles';
 import {
   addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages,
@@ -28,9 +28,10 @@ import {
   ReviewBuildInput, ReviewData, ReviewPrefs, ReviewRequest, ReviewScope, ReviewState
 } from '../common/review';
 import {
-  isQuietTime, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft, recurringDraftNeedsRepeatOptions, weekMondayOf
+  isQuietTime, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, RecurringDraft,
+  recurringDraftNeedsRepeatOptions, recurringForDisplay, weekMondayOf
 } from '../common/recurrence';
-import { addDays, formatDate, formatTimeHM, generateUuidV4, now, nowString, parseBusinessDateTime, parseUtcIso } from '../common/time';
+import { addDays, formatDate, formatTimeHM, generateUuidV4, now, parseBusinessDateTime, parseUtcIso } from '../common/time';
 import {
   createBuiltinWorkbenchCatalog, nextActiveAfterCloseWorkbenchTab, normalizeWorkbenchFavorites, openWorkbenchTab,
   pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS, resolveWorkbenchFavorites, toggleWorkbenchFavorite,
@@ -193,6 +194,14 @@ export class AppStore {
   @Trace tasks: SyncTaskRow[] = [];
   @Trace deletedTasks: SyncTaskRow[] = [];
   @Trace recurrings: SyncRecurringTaskRow[] = [];
+  @Trace private recurringAsOf: Date = now();
+
+  @Computed
+  get recurringSchedule(): SyncRecurringTaskRow[] {
+    const ref = this.recurringAsOf;
+    return this.recurrings.map((row: SyncRecurringTaskRow): SyncRecurringTaskRow => recurringForDisplay(row, ref));
+  }
+
   @Trace deletedRecurrings: SyncRecurringTaskRow[] = [];
   @Trace records: SyncReminderRecordRow[] = [];
   @Trace timeSessions: SyncTimeSessionRow[] = [];
@@ -347,9 +356,13 @@ export class AppStore {
         this.updateReminderQuota(status);
       },
       onReminderFired: (_title: string, content: string): void => {
+        this.recurringAsOf = now();
         this.showToast('提醒：' + content);
       },
-      onForeground: (): void => this.checkPendingReview(),
+      onForeground: (): void => {
+        this.recurringAsOf = now();
+        this.checkPendingReview();
+      },
       onReviewDue: (scope: ReviewScope, key: string): void => {
         this.pendingOffworkReview = { scope: scope, key: key };
         this.evaluatePendingReview();
@@ -1038,6 +1051,7 @@ export class AppStore {
       this.serverSeq = seq;
       this.tasks = activeTasks;
       this.deletedTasks = trashTasks;
+      this.recurringAsOf = now();
       this.recurrings = activeRec;
       this.deletedRecurrings = trashRec;
       this.records = activeRecords;
@@ -1266,8 +1280,7 @@ export class AppStore {
   async toggleTaskComplete(task: SyncTaskRow): Promise<void> {
     const nextDone = task.status !== TaskStatus.COMPLETED;
     const patch: TaskUpdatePatch = {
-      status: nextDone ? TaskStatus.COMPLETED : TaskStatus.PENDING,
-      completedAt: nextDone ? nowString() : null
+      status: nextDone ? TaskStatus.COMPLETED : TaskStatus.PENDING
     };
     await AppRuntime.getInstance().getTaskDao().update(task.id, patch);
     await this.reloadLocalData();
@@ -1985,21 +1998,53 @@ export class AppStore {
     }
   }
 
+  async resolveChatBubbleHash(conversationId: string, messageId: number, attachment: ChatAttachment,
+    preferThumbnail: boolean): Promise<string> {
+    if (!attachment.available) {
+      throw new ApiError(404, 'chat_file_unavailable', '图片已被清理');
+    }
+    this.requireVisibleChatAttachment(conversationId, messageId);
+    const target = chatFileDownload(attachment, preferThumbnail);
+    const cachedThumbnail = target.thumbnail && this.getCachedChatFilePath(target.sha256) !== null;
+    if (!cachedThumbnail && this.getCachedChatFilePath(attachment.sha256) !== null) {
+      return attachment.sha256;
+    }
+    if (target.thumbnail && (cachedThumbnail || !this.isChatFileDownloading(attachment.sha256))) {
+      const session = this.chatSessionRevision;
+      try {
+        await this.downloadChatFile(conversationId, messageId, target, cachedThumbnail);
+        return target.sha256;
+      } catch (error) {
+        if (session !== this.chatSessionRevision || !(error instanceof ApiError) ||
+          !canFallbackToOriginal(error.statusCode, error.code)) {
+          throw error as Error;
+        }
+      }
+    }
+    await this.ensureChatAttachmentFile(conversationId, messageId, attachment);
+    return attachment.sha256;
+  }
+
   async ensureChatAttachmentFile(conversationId: string, messageId: number, attachment: ChatAttachment): Promise<string> {
+    return this.downloadChatFile(conversationId, messageId, chatFileDownload(attachment));
+  }
+
+  private async downloadChatFile(conversationId: string, messageId: number, target: ChatFileDownload,
+    cached: boolean = false): Promise<string> {
     if (!this.loggedIn || !this.chatEnabled) {
       throw new ApiError(0, 'chat_files_unavailable', '聊天会话已关闭');
     }
-    if (!isSha256Hex(attachment.sha256)) {
+    if (!isSha256Hex(target.sha256)) {
       throw new ApiError(0, 'invalid_chat_file', '附件信息无效');
     }
     this.requireVisibleChatAttachment(conversationId, messageId);
     const session = this.chatSessionRevision;
-    const sha256 = attachment.sha256;
-    this.chatDownloads.set(sha256, (this.chatDownloads.get(sha256) ?? 0) + 1);
+    const key = chatDownloadKey(target);
+    this.chatDownloads.set(key, (this.chatDownloads.get(key) ?? 0) + 1);
     this.downloadingChatHashes = Array.from(this.chatDownloads.keys());
     try {
       const files = AppRuntime.getInstance().getChatFileManager();
-      const path = await files.ensureDownloadedFile(conversationId, messageId, attachment);
+      const path = await files.ensureDownloadedFile(conversationId, messageId, target);
       if (session !== this.chatSessionRevision) {
         throw new ApiError(0, 'session_changed', '会话已切换');
       }
@@ -2007,16 +2052,24 @@ export class AppStore {
       return path;
     } finally {
       if (session === this.chatSessionRevision) {
-        const count = (this.chatDownloads.get(sha256) ?? 1) - 1;
+        const count = (this.chatDownloads.get(key) ?? 1) - 1;
         if (count > 0) {
-          this.chatDownloads.set(sha256, count);
+          this.chatDownloads.set(key, count);
         } else {
-          this.chatDownloads.delete(sha256);
+          this.chatDownloads.delete(key);
         }
         this.downloadingChatHashes = Array.from(this.chatDownloads.keys());
-        this.noteChatCacheChange();
+        if (count === 0 && !cached) {
+          this.noteChatCacheChange();
+        }
       }
     }
+  }
+
+  isChatImageAvailable(conversationId: string, messageId: number): boolean {
+    return this.activeMessages.some((message: ChatMessage): boolean =>
+      message.id === messageId && message.conversationId === conversationId &&
+      message.recalledAt === null && message.attachment?.available === true);
   }
 
   private requireVisibleChatAttachment(conversationId: string, messageId: number): void {

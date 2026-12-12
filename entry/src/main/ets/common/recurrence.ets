@@ -1167,3 +1167,91 @@ export function computeRecurringAdvanceTrigger(row: SyncRecurringTaskRow, ref: D
   return compareBusinessDateTime(triggerAt, row.updatedAt ?? row.createdAt) > 0 &&
     compareBusinessDateTime(triggerAt, row.nextTrigger) < 0 ? triggerAt : null;
 }
+
+// 从同步行的原始游标推算本机窗口。已过期和被替代的常规触发都占一次，临时加响不占次数。
+// 不写回 nextTrigger / remainingCount，避免与桌面端同时推进同一条同步记录。
+export function regularReminderWindow(row: SyncRecurringTaskRow, ref: Date, limit: number,
+  quietStart: string = '', quietEnd: string = ''): string[] {
+  const result: string[] = [];
+  const mode = parseRepeatMode(row.repeatMode);
+  if (row.isPaused || row.deletedAt !== null || row.status !== TaskStatus.PENDING || !isKnownRepeatMode(mode)) {
+    return result;
+  }
+  const temp = parseBusinessDateTime(row.tempTrigger);
+  let remaining = row.remainingCount ?? Number.POSITIVE_INFINITY;
+  let next: string | null = row.nextTrigger;
+  let boundary = ref;
+  let skippedQuietPeriods = 0;
+  const first = parseBusinessDateTime(next);
+  if (first === null || regularEnded(row, formatDate(first))) {
+    return result;
+  }
+  if (row.remainingCount === null && mode !== RepeatMode.INTERVAL_RANGE && first.getTime() <= ref.getTime()) {
+    next = computeNextTrigger(row, ref);
+  }
+  while (next !== null && remaining > 0 && result.length < limit) {
+    let date = parseBusinessDateTime(next);
+    if (date === null) {
+      break;
+    }
+    if (skipNonWorkday(row, date)) {
+      next = computeNextTrigger(row, endOfLocalDay(date));
+      continue;
+    }
+    const replaced = temp !== null && compareBusinessDateTime(next, row.tempReplaces) === 0;
+    if (!replaced && date.getTime() > boundary.getTime()) {
+      if (isQuietTime(quietStart, quietEnd, date)) {
+        // 日历规则每天固定钟点。高频规则直接跨过勿扰时段，避免窗口全部落在夜间。
+        if ((mode !== RepeatMode.INTERVAL_RANGE && mode !== RepeatMode.CRON) || ++skippedQuietPeriods > limit) {
+          break;
+        }
+        const endMinute = clockMinutes(quietEnd) ?? 0;
+        boundary = atMinute(endMinute <= minutesOfDay(date) ? addDays(date, 1) : date, endMinute);
+        boundary.setMilliseconds(-1);
+        if (mode === RepeatMode.CRON && row.remainingCount === null) {
+          next = computeNextTrigger(row, boundary);
+          continue;
+        }
+      } else {
+        result.push(next);
+      }
+    }
+    remaining--;
+    if (remaining <= 0 || result.length >= limit) {
+      break;
+    }
+    // 高频间隔按原相位跳过已过期的整段，跨时段和工作日边界仍由规则引擎处理。
+    if (mode === RepeatMode.INTERVAL_RANGE && date.getTime() < boundary.getTime()) {
+      const step = Math.max(1, Math.trunc(row.intervalMinutes));
+      const end = clockMinutes(row.endTime);
+      const bounded = end !== null || clockMinutes(row.startTime) !== null || isWorkdayOnlyRecurring(row);
+      const until = bounded ? Math.min(boundary.getTime(), atMinute(date, end ?? 1439).getTime()) : boundary.getTime();
+      const skip = Math.floor((until - date.getTime()) / (step * 60000));
+      if (skip > 0) {
+        remaining -= skip;
+        date = addMinutes(date, skip * step);
+      }
+    }
+    next = computeNextTrigger(row, date);
+  }
+  return result;
+}
+
+// 只供展示。编辑、暂停和同步仍然读取原始记录。
+export function recurringForDisplay(row: SyncRecurringTaskRow, ref: Date): SyncRecurringTaskRow {
+  if (row.isPaused || row.status !== TaskStatus.PENDING || row.deletedAt !== null ||
+    !isKnownRepeatMode(parseRepeatMode(row.repeatMode))) {
+    return row;
+  }
+  const display = cloneRecurringRow(row);
+  display.nextTrigger = regularReminderWindow(row, ref, 1)[0] ?? '';
+  const temporary = parseBusinessDateTime(row.tempTrigger);
+  if (temporary === null || temporary.getTime() <= ref.getTime()) {
+    display.tempTrigger = null;
+    display.tempReplaces = null;
+  } else if (compareBusinessDateTime(display.nextTrigger, row.tempTrigger) < 0 && display.nextTrigger !== '') {
+    display.tempTrigger = null;
+    display.tempReplaces = null;
+  }
+  return display;
+}

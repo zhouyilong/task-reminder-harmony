@@ -23,7 +23,6 @@ import {
   formatDateTime,
   formatRelativeBusinessTime,
   now,
-  nowString,
   parseBusinessDateTime
 } from '../../common/time';
 import { TaskUpdatePatch } from '../../data/rdb/TaskDao';
@@ -62,6 +61,7 @@ export struct TaskDetailView {
   @Local customLeadValue: string = '';
   @Local customLeadUnit: string = 'min';
   @Local scheduleDirty: boolean = false;
+  private initialCompleted: boolean = false;
   @Local completed: boolean = false;
   @Local saving: boolean = false;
 
@@ -75,7 +75,8 @@ export struct TaskDetailView {
       this.urgent = row.urgent;
       this.reminderTime = row.reminderTime;
       this.dueAt = row.dueAt;
-      this.completed = row.status === TaskStatus.COMPLETED;
+      this.initialCompleted = row.status === TaskStatus.COMPLETED;
+      this.completed = this.initialCompleted;
       this.initReminderSelection(row);
     }
   }
@@ -342,10 +343,12 @@ export struct TaskDetailView {
         project: this.project,
         tags: this.tagsText,
         priority: this.priority,
-        urgent: this.urgent,
-        status: this.completed ? TaskStatus.COMPLETED : TaskStatus.PENDING,
-        completedAt: this.completed ? nowString() : null
+        urgent: this.urgent
       };
+      // 编辑期间桌面端可能已更新状态，只提交用户实际切换的完成状态。
+      if (this.completed !== this.initialCompleted) {
+        patch.status = this.completed ? TaskStatus.COMPLETED : TaskStatus.PENDING;
+      }
       if (this.scheduleDirty) {
         patch.dueAt = this.dueAt;
         patch.reminderTime = this.reminderTime;

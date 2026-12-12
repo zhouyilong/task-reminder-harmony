@@ -89,14 +89,17 @@ export struct TodayView {
 
   private getTodayRecurrings(): SyncRecurringTaskRow[] {
     const result: SyncRecurringTaskRow[] = [];
-    for (let i = 0; i < this.store.recurrings.length; i++) {
-      const item = this.store.recurrings[i];
+    for (let i = 0; i < this.store.recurringSchedule.length; i++) {
+      const item = this.store.recurringSchedule[i];
       if (item.isPaused || item.status === TaskStatus.COMPLETED) {
         continue;
       }
       const trigger = effectiveRecurringTrigger(item);
       if (isToday(trigger)) {
         result.push(item);
+      } else if (isToday(effectiveRecurringTrigger(this.store.recurrings[i]))) {
+        // 今天已响过的记录仍留在时间线上。
+        result.push(this.store.recurrings[i]);
       }
     }
     return result;
@@ -104,8 +107,8 @@ export struct TodayView {
 
   private getTodayAdvanceRecurrings(): SyncRecurringTaskRow[] {
     const result: SyncRecurringTaskRow[] = [];
-    for (let i = 0; i < this.store.recurrings.length; i++) {
-      const item = this.store.recurrings[i];
+    for (let i = 0; i < this.store.recurringSchedule.length; i++) {
+      const item = this.store.recurringSchedule[i];
       if (item.isPaused || item.status === TaskStatus.COMPLETED) {
         continue;
       }

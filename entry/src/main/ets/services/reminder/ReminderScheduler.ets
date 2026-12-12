@@ -17,7 +17,7 @@ import { SyncTaskRow } from '../../models/syncModels';
 import { createNotificationWantAgent } from './NotificationWantAgent';
 import {
   findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, OFFWORK_REVIEW_KEY, offworkReviewPlan, parseReminderPlanTarget,
-  pendingTaskReminderCursor, recurringReminderPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
+  currentRecurringOccurrence, pendingTaskReminderCursor, projectedRecurringPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
   reminderPlanTargetUri,
   taskReminderPlans
 } from './ReminderPlanUtils';
@@ -194,8 +194,18 @@ export class ReminderScheduler {
           this.addPlan(plans, settings, currentTime, plan);
         }
       }
+      // 排队对账可能与前台定时器同时到期；保留尚未消费的时刻并按最新规则重算。
+      let from = currentTime;
+      for (const pending of this.foregroundPlans.values()) {
+        if (pending.key.startsWith('recurring:') && pending.date.getTime() <= currentTime) {
+          from = pending.date.getTime() - 1;
+          break;
+        }
+      }
+      const boundary = from === currentTime ? ref : new Date(from);
       for (const task of await this.recurring.listReminderCandidates()) {
-        for (const plan of recurringReminderPlans(task, ref)) {
+        for (const plan of projectedRecurringPlans(task, boundary, MAX_AGENT_REMINDER_SLOTS,
+          settings.quietEnabled ? settings.quietStart : '', settings.quietEnabled ? settings.quietEnd : '')) {
           this.addPlan(plans, settings, currentTime, plan);
         }
       }
@@ -354,7 +364,7 @@ export class ReminderScheduler {
         try {
           const recurring = await this.recurring.getById(target.id);
           if (recurring !== null && isTodoOnTriggerRecurring(recurring) &&
-            findReminderOccurrence(recurringReminderPlans(recurring), plan) !== null &&
+            currentRecurringOccurrence(recurring, plan) !== null &&
             this.foreground && generation === this.cancelGeneration) {
             const id = recurringTodoId(recurring.id, formatDate(plan.date));
             todoCreated = await this.tasks.createRecurringTodo(id, recurring.description, recurring.tags,
@@ -395,7 +405,7 @@ export class ReminderScheduler {
     }
     if (target.recurring) {
       const recurring = await this.recurring.getById(target.id);
-      return recurring === null ? null : findReminderOccurrence(recurringReminderPlans(recurring), plan)?.content ?? null;
+      return recurring === null ? null : currentRecurringOccurrence(recurring, plan)?.content ?? null;
     }
     const task = await this.tasks.getById(target.id);
     return task === null ? null : findReminderOccurrence(taskReminderPlans(task), plan)?.content ?? null;

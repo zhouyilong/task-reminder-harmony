@@ -1,5 +1,5 @@
 import {
-  ChatConversationSummary, ChatFileLimits, ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatStatus,
+  ChatAttachment, ChatConversationSummary, ChatFileLimits, ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatStatus,
   UploadProgressSnapshot
 } from '../models/chatModels';
 import { ChatMessageType, ChatMessageTypeValue, isAttachmentMessageType } from '../models/kinds';
@@ -111,6 +111,37 @@ export function normalizeChatFileLimits(value?: ChatFileLimits | null): ChatFile
 
 export function isSha256Hex(value: string): boolean {
   return typeof value === 'string' && value.length === 64 && /^[0-9a-f]+$/.test(value);
+}
+
+export interface ChatFileDownload {
+  sha256: string;
+  size?: number;
+  thumbnail: boolean;
+  available: boolean;
+}
+
+export function chatThumbnailHash(attachment: ChatAttachment): string | null {
+  const hash = attachment.thumbnailSha256;
+  return typeof hash === 'string' && isSha256Hex(hash) && hash !== attachment.sha256 ? hash : null;
+}
+
+export function chatFileDownload(attachment: ChatAttachment, preferThumbnail: boolean = false): ChatFileDownload {
+  const hash = preferThumbnail ? chatThumbnailHash(attachment) : null;
+  if (hash !== null && attachment.available) {
+    // 服务端只声明原文件的大小，缩略图按自己的摘要校验。
+    return { sha256: hash, thumbnail: true, available: true };
+  }
+  return { sha256: attachment.sha256, size: attachment.size, thumbnail: false, available: attachment.available };
+}
+
+// 不同消息的缩略图与原图可能内容相同。缓存按内容复用，请求状态则区分路由和大小校验规则。
+export function chatDownloadKey(target: ChatFileDownload): string {
+  return target.thumbnail ? 'thumbnail:' + target.sha256 : target.sha256;
+}
+
+export function canFallbackToOriginal(status: number, code: string): boolean {
+  return status === 400 || status === 404 || status === 405 || status === 410 || status >= 500 ||
+    code === 'chat_file_integrity' || code === 'invalid_response';
 }
 
 export function formatFileSize(bytes: number): string {

@@ -168,6 +168,30 @@ export default function chatServiceTest(): void {
       expect(chat.parseEvent(JSON.stringify(event))?.message?.attachment?.id).assertEqual('attachment');
     });
 
+    it('keepsImageMessagesWhenOptionalThumbnailMetadataIsMalformed', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api);
+      const image = chatServiceMessage(8);
+      image.msgType = 'image';
+      const hash = 'bc'.repeat(32);
+      image.attachment = {
+        id: 'photo', name: 'photo.png', size: 999, mime: 'image/png', sha256: TEST_SHA256,
+        thumbnailSha256: hash, available: true
+      };
+      const page: ChatMessagePage = { messages: [image], hasMore: false, hasNewer: false };
+      api.response = page;
+      expect((await chat.listMessages(TEST_CONVERSATION)).messages[0].attachment?.thumbnailSha256).assertEqual(hash);
+      const event: ChatEventPayload = {
+        type: 'message_created', conversationId: TEST_CONVERSATION, conversationKind: 'group',
+        conversationName: '测试群', muted: false, message: image
+      };
+      const payload = JSON.stringify(event);
+      expect(chat.parseEvent(payload)?.message?.attachment?.thumbnailSha256).assertEqual(hash);
+      const legacy = chat.parseEvent(payload.replace('"' + hash + '"', '42'))?.message?.attachment;
+      expect(legacy?.sha256).assertEqual(TEST_SHA256);
+      expect(legacy?.thumbnailSha256).assertNull();
+    });
+
     it('looksUpUploadsAndDownloadsUsingTheChatFileRoutes', 0, async (): Promise<void> => {
       const api = new ChatTestApiClient();
       const chat = new ChatService(api, 0);
@@ -195,6 +219,10 @@ export default function chatServiceTest(): void {
       api.response = binary;
       expect((await chat.downloadMessageFile('群/聊', 23)).data.byteLength).assertEqual(21);
       expect(api.paths[2]).assertEqual('/chat/conversations/%E7%BE%A4%2F%E8%81%8A/messages/23/file');
+      await chat.downloadMessageFile('群/聊', 23, true);
+      expect(api.paths[3]).assertEqual(api.paths[2] + '?thumbnail=true');
+      await chat.downloadMessageFile('群/聊', 23);
+      expect(api.paths[4]).assertEqual(api.paths[2]);
     });
 
     it('streamsLargeFilesAndForwardsTransferredBytesBeforeTotalBytes', 0, async (): Promise<void> => {

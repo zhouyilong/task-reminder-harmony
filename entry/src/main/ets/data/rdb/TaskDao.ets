@@ -3,7 +3,7 @@ import { MAX_REMINDER_OFFSETS_BYTES } from '../../common/constants';
 import { nextReminderCursor, reminderOffsetsFromDb } from '../../common/due';
 import { isJsonField } from '../../common/jsonFields';
 import { normalizePriority, normalizeProject, normalizeStickyColor, tagsToDb } from '../../common/normalize';
-import { TaskStatus, TaskStatusValue, TaskTypeValue } from '../../models/kinds';
+import { isKnownTaskStatus, TaskStatus, TaskStatusValue, TaskTypeValue } from '../../models/kinds';
 import { nowString } from '../../common/time';
 import { createDefaultTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { inheritAbsentTask, taskContentEqual } from '../../services/sync/lww';
@@ -17,7 +17,6 @@ export interface TaskUpdatePatch {
   description?: string;
   type?: TaskTypeValue;
   status?: TaskStatusValue;
-  completedAt?: string | null;
   reminderTime?: string | null;
   stickyContent?: string;
   tags?: string;
@@ -154,11 +153,10 @@ export class TaskDao extends SyncRowDao<SyncTaskRow> {
       if (patch.type !== undefined) {
         values['type'] = patch.type;
       }
-      if (patch.status !== undefined) {
+      if (patch.status !== undefined && patch.status !== row.status &&
+        isKnownTaskStatus(row.status) && isKnownTaskStatus(patch.status)) {
         values['status'] = patch.status;
-      }
-      if (patch.completedAt !== undefined) {
-        values['completed_at'] = patch.completedAt;
+        values['completed_at'] = patch.status === TaskStatus.COMPLETED ? nowString() : null;
       }
       if (patch.reminderTime !== undefined) {
         values['reminder_time'] = patch.reminderTime;
