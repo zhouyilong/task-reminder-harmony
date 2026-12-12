@@ -66,6 +66,7 @@ function sameTags(a: string[], b: string[]): boolean {
 export struct InventoryItemEditorSheet {
   @Param editingItem: InventoryItem | null = null;
   @Param initialLocationId: string | null = null;
+  @Param sessionKey: number = 0;
   @Event onClose: () => void = () => {};
   @Event onSaved: () => void = () => {};
 
@@ -98,6 +99,17 @@ export struct InventoryItemEditorSheet {
   @Local errorMessage: string = '';
 
   aboutToAppear(): void {
+    this.initForm();
+  }
+
+  @Monitor('sessionKey')
+  onSessionChanged(): void {
+    this.initForm();
+  }
+
+  private initForm(): void {
+    this.showLocationPicker = false;
+    this.errorMessage = '';
     const item = this.editingItem;
     if (item !== null) {
       this.name = item.name;
@@ -117,11 +129,38 @@ export struct InventoryItemEditorSheet {
       this.lentDue = item.lentDue ?? '';
       this.note = item.note;
       this.photos = item.photos.slice();
+      this.continuousAdd = false;
       this.showMore = item.status !== 'stored' || item.tags.length > 0 || item.expireDate !== null ||
         item.warrantyUntil !== null || item.minQuantity !== null || item.price !== null ||
         item.purchaseDate !== null || item.note.length > 0 || item.ownerUserId !== null;
     } else {
+      this.name = '';
       this.locationId = this.initialLocationId;
+      this.categoryId = null;
+      this.quantityText = '1';
+      this.unit = '件';
+      this.minQuantityText = '';
+      this.ownerUserId = null;
+      this.status = 'stored';
+      this.tagsText = '';
+      this.purchaseDate = '';
+      this.priceText = '';
+      this.expireDate = '';
+      this.warrantyUntil = '';
+      this.lentTo = '';
+      this.lentDue = '';
+      this.note = '';
+      this.photos = [];
+      this.showMore = false;
+      this.continuousAdd = false;
+    }
+  }
+
+  private clearInputFocus(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_err) {
+      // ignore focus clear failure
     }
   }
 
@@ -319,6 +358,7 @@ export struct InventoryItemEditorSheet {
           this.status = 'stored';
         } else {
           this.appStore.showToast(`已添加「${cleanName}」`);
+          this.clearInputFocus();
           this.onClose();
         }
       } else {
@@ -394,12 +434,14 @@ export struct InventoryItemEditorSheet {
           hasChange = true;
         }
         if (!hasChange) {
+          this.clearInputFocus();
           this.onClose();
           return;
         }
         await this.invStore.updateItem(old.id, patch);
         this.appStore.showToast('物品已更新');
         this.onSaved();
+        this.clearInputFocus();
         this.onClose();
       }
     } catch (error) {
@@ -409,24 +451,9 @@ export struct InventoryItemEditorSheet {
     }
   }
 
-  @Builder
-  private buildLocationPicker() {
-    InventoryLocationPickerSheet({
-      title: '选择放置位置',
-      selectedId: this.locationId,
-      allowUnplaced: true,
-      unplacedLabel: '未放置',
-      onSelect: (id: string | null) => {
-        this.locationId = id;
-      },
-      onClose: () => {
-        this.showLocationPicker = false;
-      }
-    })
-  }
-
   build() {
-    Column({ space: 12 }) {
+    Stack() {
+      Column({ space: 12 }) {
       Row() {
         Text(this.editingItem === null ? '添加物品' : '编辑物品')
           .fontSize(17)
@@ -602,9 +629,10 @@ export struct InventoryItemEditorSheet {
           .backgroundColor($r('app.color.bg_canvas'))
           .borderRadius(12)
           .border({ width: 1, color: $r('app.color.border_subtle') })
-          .onClick(() => {
-            this.showLocationPicker = true;
-          })
+            .onClick(() => {
+              this.clearInputFocus();
+              this.showLocationPicker = true;
+            })
 
           // 数量与单位
           Row({ space: 10 }) {
@@ -1043,20 +1071,28 @@ export struct InventoryItemEditorSheet {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 16 })
+      .visibility(this.showLocationPicker ? Visibility.None : Visibility.Visible)
+
+      if (this.showLocationPicker) {
+        InventoryLocationPickerSheet({
+          title: '选择放置位置',
+          selectedId: this.locationId,
+          allowUnplaced: true,
+          unplacedLabel: '未放置',
+          showBackButton: true,
+          onSelect: (id: string | null) => {
+            this.locationId = id;
+          },
+          onClose: () => {
+            this.showLocationPicker = false;
+          }
+        })
+      }
+    }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 16 })
-    .bindSheet(this.showLocationPicker, this.buildLocationPicker(), {
-      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
-      dragBar: true,
-      backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        this.showLocationPicker = false;
-        action.dismiss();
-      },
-      onDisappear: () => {
-        this.showLocationPicker = false;
-      }
-    })
   }
 }

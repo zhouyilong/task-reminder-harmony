@@ -1,9 +1,12 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
-import { formatTypingText, isSha256Hex, normalizeChatFileLimits } from '../common/chatFiles';
+import {
+  calculateUploadProgress, canForwardChatMessage, formatChatDraftPreview, formatTypingText, isSha256Hex,
+  normalizeChatFileLimits
+} from '../common/chatFiles';
 import {
   addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages,
-  recallChatReply, removePendingChatById, setPendingChatStatus, updatePendingChatAttachment
+  recallChatReply, removePendingChatById, setPendingChatStatus, updatePendingChatAttachment, updatePendingChatUploadProgress
 } from '../common/chatHistory';
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
@@ -37,8 +40,9 @@ import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
 import { TaskDao, TaskUpdatePatch } from '../data/rdb/TaskDao';
 import {
-  ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage,
-  ChatMessagePage, ChatReplyPreview, ChatSearchPage, PendingChatAttachment, PendingChatMessage, SendChatMessageRequest
+  ChatAttachment, ChatAttachmentPreparation, ChatContact, ChatConversationDetail, ChatConversationSummary,
+  ChatEventPayload, ChatFileLimits, ChatMessage, ChatMessagePage, ChatReplyPreview, ChatSearchPage, ChatUploadedFile,
+  PendingChatAttachment, PendingChatMessage, SendChatMessageRequest
 } from '../models/chatModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import {
@@ -200,9 +204,11 @@ export class AppStore {
   @Trace activeConversationId: string = '';
   @Trace activeMessages: ChatMessage[] = [];
   @Trace activePendingMessages: PendingChatMessage[] = [];
+  @Trace chatAttachmentPreparation: ChatAttachmentPreparation | null = null;
   @Trace activeHasNewer: boolean = false;
   @Trace activeHasOlder: boolean = false;
   @Trace chatUnreadTotal: number = 0;
+  @Trace chatDraftRevision: number = 0;
   @Trace activeTypingText: string = '';
   @Trace chatFileCacheRevision: number = 0;
   @Trace chatCacheSizeBytes: number = 0;
@@ -225,7 +231,10 @@ export class AppStore {
   private needsReviewCheck = true;
   private pendingOffworkReview: ReviewRequest | null = null;
   private readonly chatVisibility = new Map<string, ChatVisibility>();
+  private readonly chatDrafts = new Map<string, string>();
   private readonly pendingChat = new Map<string, PendingChatMessage[]>();
+  private readonly chatDeliveries = new Map<string, Promise<void>>();
+  private chatPreparationRevision = 0;
   private readonly sendingChatIds = new Set<string>();
   private readonly chatDownloads = new Map<string, number>();
   private readonly chatTypers = new Map<string, Map<string, ChatTyper>>();
@@ -1551,8 +1560,51 @@ export class AppStore {
   }
 
   @Computed
+  get activeChatUpload(): PendingChatMessage | null {
+    return this.activePendingMessages.find((item: PendingChatMessage): boolean =>
+      item.attachment !== null && item.status === 'sending') ??
+      this.activePendingMessages.find((item: PendingChatMessage): boolean =>
+        item.attachment !== null && item.status === 'queued') ?? null;
+  }
+
+  @Computed
+  get activeChatPendingAttachmentCount(): number {
+    return this.activePendingMessages.filter((item: PendingChatMessage): boolean =>
+      item.attachment !== null && item.status !== 'failed').length;
+  }
+
+  @Computed
   get canChatTyping(): boolean {
     return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_TYPING);
+  }
+
+  getChatDraft(conversationId: string): string {
+    return this.chatDrafts.get(conversationId) ?? '';
+  }
+
+  setChatDraft(conversationId: string, text: string): void {
+    if (conversationId.length === 0) {
+      return;
+    }
+    if (text.trim().length === 0) {
+      if (this.chatDrafts.delete(conversationId)) {
+        this.chatDraftRevision++;
+      }
+    } else if (this.chatDrafts.get(conversationId) !== text) {
+      this.chatDrafts.set(conversationId, text);
+      this.chatDraftRevision++;
+    }
+  }
+
+  // 列表读取版本号，让 V2 跟踪未加 @Trace 的草稿 Map。
+  hasChatDraft(conversationId: string): boolean {
+    const _rev = this.chatDraftRevision;
+    return this.chatDrafts.has(conversationId);
+  }
+
+  getChatDraftPreview(conversationId: string): string {
+    const _rev = this.chatDraftRevision;
+    return formatChatDraftPreview(this.getChatDraft(conversationId));
   }
 
   async openConversation(conversationId: string): Promise<void> {
@@ -1638,6 +1690,11 @@ export class AppStore {
 
   private clearChatSession(): void {
     this.chatSessionRevision++;
+    this.chatPreparationRevision++;
+    this.chatAttachmentPreparation = null;
+    this.chatDeliveries.clear();
+    this.chatDrafts.clear();
+    this.chatDraftRevision++;
     this.chatVisibility.clear();
     this.chatRecalls.clear();
     this.chatTypingSentAt.clear();
@@ -1807,15 +1864,55 @@ export class AppStore {
       replyToId: replyToId,
       replyTo: replyTo,
       createdAt: now().toISOString(),
-      status: 'sending',
+      status: 'queued',
       errorMessage: ''
     };
-    if (replyTo !== null && this.chatRecalls.has(replyTo.id)) {
-      pending.replyTo = recallChatReply(replyTo);
+    await this.addChatDelivery(pending);
+  }
+
+  async forwardChatMessage(targetConversationId: string, source: ChatMessage): Promise<void> {
+    if (!this.loggedIn || !this.chatEnabled) {
+      throw new ApiError(0, 'chat_unavailable', '聊天会话不可用');
+    }
+    if (this.getConversationById(targetConversationId) === null) {
+      throw new ApiError(0, 'conversation_not_found', '目标会话不存在');
+    }
+    if (!canForwardChatMessage(source, this.canSendChatFiles)) {
+      throw new ApiError(0, 'cannot_forward', '该消息当前无法转发');
+    }
+    if (source.msgType === ChatMessageType.TEXT) {
+      await this.enqueueChatMessage(targetConversationId, source.content, null, null);
+      return;
+    }
+
+    // 校验通过的非文本消息必有可用附件，直接复用服务端 fileId。
+    const attachment = source.attachment!;
+    const uploaded: ChatUploadedFile = {
+      id: attachment.id, name: attachment.name, size: attachment.size, mime: attachment.mime,
+      kind: source.msgType, sha256: attachment.sha256, deduplicated: true
+    };
+    const pendingAttachment: PendingChatAttachment = {
+      kind: source.msgType === ChatMessageType.IMAGE ? 'image' : 'file',
+      name: attachment.name, size: attachment.size, localPath: this.getCachedChatFilePath(attachment.sha256) ?? '',
+      sha256: attachment.sha256, uploaded: uploaded, uploadPhase: 'uploaded', uploadProgress: 100,
+      uploadedBytes: attachment.size, uploadTotalBytes: attachment.size
+    };
+    const pending: PendingChatMessage = {
+      clientMsgId: generateUuidV4(), conversationId: targetConversationId, content: attachment.name,
+      msgType: source.msgType, attachment: pendingAttachment, replyToId: null, replyTo: null,
+      createdAt: now().toISOString(), status: 'queued', errorMessage: ''
+    };
+    await this.addChatDelivery(pending);
+  }
+
+  private addChatDelivery(pending: PendingChatMessage): Promise<void> {
+    const conversationId = pending.conversationId;
+    if (pending.replyTo !== null && this.chatRecalls.has(pending.replyTo.id)) {
+      pending.replyTo = recallChatReply(pending.replyTo);
     }
     const queue = this.pendingChat.get(conversationId) ?? [];
     this.setPendingChatQueue(conversationId, addPendingChatMessage(queue, pending));
-    await this.sendPendingChatMessage(pending);
+    return this.scheduleChatDelivery(conversationId, pending.clientMsgId);
   }
 
   async enqueueChatAttachments(conversationId: string, uris: string[], preferredKind: 'image' | 'file',
@@ -1825,62 +1922,66 @@ export class AppStore {
     }
     const session = this.chatSessionRevision;
     const files = AppRuntime.getInstance().getChatFileManager();
-    const staged: PendingChatMessage[] = [];
+    const revision = ++this.chatPreparationRevision;
+    const stagedIds: string[] = [];
     let failure = '';
     let failedCount = 0;
-    for (const uri of uris) {
-      try {
-        const file = await files.stageUriForUpload(uri, this.chatFileLimits, preferredKind);
-        if (session !== this.chatSessionRevision || !this.loggedIn || !this.canSendChatFiles) {
-          files.cleanupStagedFile(file.localPath);
-          break;
+    this.chatAttachmentPreparation = {
+      conversationId: conversationId, totalCount: uris.length, completedCount: 0, kind: preferredKind
+    };
+    try {
+      for (const uri of uris) {
+        try {
+          const file = await files.stageUriForUpload(uri, this.chatFileLimits, preferredKind);
+          if (session !== this.chatSessionRevision || !this.loggedIn || !this.canSendChatFiles) {
+            files.cleanupStagedFile(file.localPath);
+            break;
+          }
+          const attachment: PendingChatAttachment = {
+            kind: file.kind, name: file.name, size: file.size, localPath: file.localPath,
+            sha256: file.sha256, uploaded: null, uploadPhase: 'queued', uploadedBytes: 0,
+            uploadTotalBytes: file.size, uploadProgress: undefined
+          };
+          const pending: PendingChatMessage = {
+            clientMsgId: generateUuidV4(), conversationId: conversationId, content: file.name,
+            msgType: file.kind, attachment: attachment, replyToId: replyToId, replyTo: replyTo,
+            createdAt: now().toISOString(), status: 'queued', errorMessage: ''
+          };
+          this.addChatDelivery(pending).catch(() => {});
+          stagedIds.push(pending.clientMsgId);
+        } catch (error) {
+          if (session !== this.chatSessionRevision || !this.loggedIn || !this.canSendChatFiles) {
+            break;
+          }
+          failedCount++;
+          failure = error instanceof ApiError ? error.message : '读取所选文件失败';
         }
-        const attachment: PendingChatAttachment = {
-          kind: file.kind, name: file.name, size: file.size, localPath: file.localPath,
-          sha256: file.sha256, uploaded: null
-        };
-        const pending: PendingChatMessage = {
-          clientMsgId: generateUuidV4(), conversationId: conversationId, content: file.name,
-          msgType: file.kind, attachment: attachment, replyToId: replyToId, replyTo: replyTo,
-          createdAt: now().toISOString(), status: 'sending', errorMessage: ''
-        };
-        staged.push(pending);
-      } catch (error) {
-        if (session !== this.chatSessionRevision) {
-          break;
-        }
-        failedCount++;
-        failure = error instanceof ApiError ? error.message : '读取所选文件失败';
-      }
-    }
-    if (session !== this.chatSessionRevision || !this.loggedIn || !this.canSendChatFiles) {
-      for (const pending of staged) {
-        this.cleanupPendingChatAttachment(pending);
-      }
-      throw new ApiError(0, 'chat_files_unavailable', '聊天会话或附件能力已变更');
-    }
-    if (failedCount > 0 && staged.length === 0) {
-      throw new ApiError(0, 'chat_file_stage_failed', failure);
-    }
-    if (failedCount > 0) {
-      this.showToast(`${failedCount} 个文件未加入发送队列，${failure}`);
-    }
-    if (staged.length > 0) {
-      if (replyTo !== null && this.chatRecalls.has(replyTo.id)) {
-        for (const pending of staged) {
-          pending.replyTo = recallChatReply(replyTo);
+        if (revision === this.chatPreparationRevision) {
+          this.chatAttachmentPreparation = {
+            conversationId: conversationId, totalCount: uris.length,
+            completedCount: stagedIds.length + failedCount, kind: preferredKind
+          };
         }
       }
-      const queue = this.pendingChat.get(conversationId) ?? [];
-      this.setPendingChatQueue(conversationId, queue.concat(staged));
-      this.sendChatAttachmentBatch(staged).catch(() => {});
-    }
-    return staged.length;
-  }
-
-  private async sendChatAttachmentBatch(messages: PendingChatMessage[]): Promise<void> {
-    for (const pending of messages) {
-      await this.sendPendingChatMessage(pending);
+      if (session !== this.chatSessionRevision || !this.loggedIn || !this.canSendChatFiles) {
+        if (session === this.chatSessionRevision) {
+          for (const clientMsgId of stagedIds) {
+            this.removePendingChatMessage(conversationId, clientMsgId);
+          }
+        }
+        throw new ApiError(0, 'chat_files_unavailable', '聊天会话或附件能力已变更');
+      }
+      if (failedCount > 0 && stagedIds.length === 0) {
+        throw new ApiError(0, 'chat_file_stage_failed', failure);
+      }
+      if (failedCount > 0) {
+        this.showToast(`${failedCount} 个文件未加入发送队列，${failure}`);
+      }
+      return stagedIds.length;
+    } finally {
+      if (revision === this.chatPreparationRevision) {
+        this.chatAttachmentPreparation = null;
+      }
     }
   }
 
@@ -1979,8 +2080,8 @@ export class AppStore {
     if (pending === undefined || pending.status !== 'failed') {
       return;
     }
-    this.setPendingChatQueue(conversationId, setPendingChatStatus(queue, clientMsgId, 'sending'));
-    await this.sendPendingChatMessage(pending);
+    this.setPendingChatQueue(conversationId, setPendingChatStatus(queue, clientMsgId, 'queued'));
+    await this.scheduleChatDelivery(conversationId, clientMsgId);
   }
 
   removePendingChatMessage(conversationId: string, clientMsgId: string): void {
@@ -2032,13 +2133,66 @@ export class AppStore {
     }
   }
 
-  private async sendPendingChatMessage(pending: PendingChatMessage): Promise<void> {
+  private async scheduleChatDelivery(conversationId: string, clientMsgId: string): Promise<void> {
     const session = this.chatSessionRevision;
+    const previous = this.chatDeliveries.get(conversationId) ?? Promise.resolve();
+    const deliver = async (): Promise<void> => {
+      if (session === this.chatSessionRevision) {
+        await this.sendPendingChatMessage(conversationId, clientMsgId);
+      }
+    };
+    const delivery = previous.then(deliver, deliver);
+    this.chatDeliveries.set(conversationId, delivery);
+    try {
+      await delivery;
+    } finally {
+      if (this.chatDeliveries.get(conversationId) === delivery) {
+        this.chatDeliveries.delete(conversationId);
+      }
+    }
+  }
+
+  private async uploadPendingChatAttachment(pending: PendingChatMessage, attachment: PendingChatAttachment,
+    session: number): Promise<ChatUploadedFile> {
     const conversationId = pending.conversationId;
     const clientMsgId = pending.clientMsgId;
-    if (!this.hasPendingChatMessage(conversationId, clientMsgId) || this.sendingChatIds.has(clientMsgId)) {
+    let lastProgress = -1;
+    let tracking = true;
+    const onProgress = (transferred: number, total: number): void => {
+      if (!tracking || session !== this.chatSessionRevision) {
+        return;
+      }
+      const snapshot = calculateUploadProgress(transferred, total, attachment.size);
+      if (snapshot === null || snapshot.progress === lastProgress) {
+        return;
+      }
+      const current = this.pendingChat.get(conversationId);
+      if (current !== undefined && this.hasPendingChatMessage(conversationId, clientMsgId)) {
+        lastProgress = snapshot.progress;
+        this.setPendingChatQueue(conversationId, updatePendingChatUploadProgress(current, clientMsgId, snapshot));
+      }
+    };
+    try {
+      return await AppRuntime.getInstance().getChatFileManager()
+        .uploadStagedFile(attachment, this.chatFileLimits, onProgress);
+    } finally {
+      tracking = false;
+    }
+  }
+
+  private async sendPendingChatMessage(conversationId: string, clientMsgId: string): Promise<void> {
+    const session = this.chatSessionRevision;
+    const queue = this.pendingChat.get(conversationId);
+    if (queue === undefined || this.sendingChatIds.has(clientMsgId)) {
       return;
     }
+    const index = queue.findIndex((item: PendingChatMessage): boolean => item.clientMsgId === clientMsgId);
+    if (index < 0) {
+      return;
+    }
+    const sending = setPendingChatStatus(queue, clientMsgId, 'sending');
+    const pending = sending[index];
+    this.setPendingChatQueue(conversationId, sending);
     const runtime = AppRuntime.getInstance();
     const request: SendChatMessageRequest = {
       clientMsgId: clientMsgId, content: pending.content, replyToId: pending.replyToId
@@ -2050,22 +2204,19 @@ export class AppStore {
         if (attachment.uploaded === null && !this.canSendChatFiles) {
           throw new ApiError(0, 'chat_files_unavailable', '服务器暂不支持发送聊天文件');
         }
-        const uploaded = attachment.uploaded ?? await runtime.getChatFileManager()
-          .uploadStagedFile(attachment, this.chatFileLimits);
-        if (session !== this.chatSessionRevision) {
+        const uploaded = attachment.uploaded ?? await this.uploadPendingChatAttachment(pending, attachment, session);
+        if (session !== this.chatSessionRevision || !this.hasPendingChatMessage(conversationId, clientMsgId)) {
           return;
         }
         if (attachment.uploaded === null) {
           this.noteChatCacheChange();
-          const queue = this.pendingChat.get(conversationId) ?? [];
+          const current = this.pendingChat.get(conversationId) ?? [];
           const updated: PendingChatAttachment = {
             kind: attachment.kind, name: attachment.name, size: attachment.size, localPath: attachment.localPath,
-            sha256: attachment.sha256, uploaded: uploaded
+            sha256: attachment.sha256, uploaded: uploaded, uploadPhase: 'uploaded', uploadProgress: 100,
+            uploadedBytes: attachment.size, uploadTotalBytes: attachment.size
           };
-          this.setPendingChatQueue(conversationId, updatePendingChatAttachment(queue, clientMsgId, updated));
-        }
-        if (!this.hasPendingChatMessage(conversationId, clientMsgId)) {
-          return;
+          this.setPendingChatQueue(conversationId, updatePendingChatAttachment(current, clientMsgId, updated));
         }
         request.msgType = pending.msgType;
         request.fileId = uploaded.id;

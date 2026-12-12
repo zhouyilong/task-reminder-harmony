@@ -1,11 +1,31 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  CacheFileEntry, detectImageMime, formatChatMessageSummary, formatFileSize, formatTypingText, isImageFileName,
+  CacheFileEntry, calculateUploadProgress, canForwardChatMessage, computeFittedImageSize, detectImageMime,
+  filterForwardConversations, formatChatDraftPreview, formatChatMessageSummary, formatFileSize,
+  formatPendingAttachmentStatus, formatTypingText, isImageFileName,
   isSha256Hex, normalizeChatFileLimits, normalizeFileName, resolveAttachmentKind, selectCacheFilesToPrune,
   toChatReplyPreview, validateAttachmentSize
 } from '../main/ets/common/chatFiles';
 import { DEFAULT_CHAT_FILE_MAX_BYTES, DEFAULT_CHAT_IMAGE_MAX_BYTES } from '../main/ets/common/constants';
-import { ChatFileLimits, ChatMessage } from '../main/ets/models/chatModels';
+import {
+  ChatConversationSummary, ChatFileLimits, ChatMessage, ChatUploadedFile, PendingChatAttachment
+} from '../main/ets/models/chatModels';
+
+function chatMessage(msgType: string, content: string): ChatMessage {
+  return {
+    id: 31, conversationId: 'chat', senderId: 'user', senderName: '甲', msgType: msgType, content: content,
+    replyToId: null, replyTo: null, clientMsgId: null, createdAt: '2026-12-01T00:00:00Z',
+    recalledAt: null, recalledBy: null
+  };
+}
+
+function conversation(id: string, name: string): ChatConversationSummary {
+  return {
+    id: id, kind: 'group', name: name, ownerId: null, peer: null, memberCount: 2,
+    lastMessage: null, lastMessageAt: null, unreadCount: 0, lastReadMsgId: 0,
+    muted: false, myRole: 'member', createdAt: '2026-12-01T00:00:00Z'
+  };
+}
 
 function countCodePoints(value: string): number {
   let count = 0;
@@ -20,6 +40,56 @@ function countCodePoints(value: string): number {
 
 export default function chatFilesTest(): void {
   describe('ChatFiles', (): void => {
+    it('usesReportedUploadTotalsAndFallsBackToFileSize', 0, (): void => {
+      const snapshot = calculateUploadProgress(7.9, 21, 20);
+      expect(snapshot?.progress).assertEqual(33);
+      expect(snapshot?.transferredBytes).assertEqual(7);
+      expect(snapshot?.totalBytes).assertEqual(21);
+      const fallback = calculateUploadProgress(15, 0, 20);
+      expect(fallback?.totalBytes).assertEqual(20);
+      expect(fallback?.progress).assertEqual(75);
+      expect(calculateUploadProgress(5, Infinity, 20)?.progress).assertEqual(25);
+      expect(calculateUploadProgress(1, -1, 0)).assertNull();
+      expect(calculateUploadProgress(1, NaN, Infinity)).assertNull();
+    });
+
+    it('clampsTransferredBytesAndRejectsNonFiniteCounters', 0, (): void => {
+      const complete = calculateUploadProgress(101, 100, 0);
+      expect(complete?.transferredBytes).assertEqual(100);
+      expect(complete?.progress).assertEqual(100);
+      for (const value of [-1, 0, NaN, Infinity]) {
+        const start = calculateUploadProgress(value, 100, 0);
+        expect(start?.transferredBytes).assertEqual(0);
+        expect(start?.progress).assertEqual(0);
+      }
+    });
+
+    it('distinguishesUploadFromMessageDelivery', 0, (): void => {
+      const attachment: PendingChatAttachment = {
+        kind: 'image', name: '照片.png', size: 128, localPath: '/sandbox/photo', sha256: 'a'.repeat(64), uploaded: null
+      };
+      expect(formatPendingAttachmentStatus(attachment, 'queued')).assertEqual('等待上传');
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('准备上传…');
+      attachment.uploadProgress = 0;
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('上传中 0%');
+      attachment.uploadProgress = 67;
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('上传中 67%');
+      attachment.uploadPhase = 'confirming';
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('100% · 等待服务器确认');
+      attachment.uploadPhase = 'uploading';
+      attachment.uploadProgress = 100;
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('100% · 等待服务器确认');
+      expect(formatPendingAttachmentStatus(attachment, 'failed')).assertEqual('上传失败');
+      const uploaded: ChatUploadedFile = {
+        id: 'photo', name: attachment.name, size: attachment.size, mime: 'image/png',
+        kind: 'image', sha256: attachment.sha256, deduplicated: true
+      };
+      attachment.uploaded = uploaded;
+      expect(formatPendingAttachmentStatus(attachment, 'queued')).assertEqual('等待发送');
+      expect(formatPendingAttachmentStatus(attachment, 'sending')).assertEqual('发送消息中…');
+      expect(formatPendingAttachmentStatus(attachment, 'failed')).assertEqual('发送失败');
+    });
+
     it('normalizesNamesLikeTheServerAndTruncatesByCodePoint', 0, (): void => {
       expect(normalizeFileName('C:\\Users\\a\\报告.docx')).assertEqual('报告.docx');
       expect(normalizeFileName('../../etc/passwd')).assertEqual('passwd');
@@ -90,17 +160,121 @@ export default function chatFilesTest(): void {
       expect(normalizeChatFileLimits(null).fileMaxBytes).assertEqual(DEFAULT_CHAT_FILE_MAX_BYTES);
     });
 
+    it('forwardsOnlyNonBlankUnrecalledTextWithoutFileSupport', 0, (): void => {
+      const message = chatMessage('text', '  你好\n世界 ');
+      expect(canForwardChatMessage(message, false)).assertTrue();
+      expect(canForwardChatMessage(message, true)).assertTrue();
+      message.recalledAt = '2026-12-01T00:01:00Z';
+      expect(canForwardChatMessage(message, true)).assertFalse();
+      message.recalledAt = '';
+      expect(canForwardChatMessage(message, true)).assertFalse();
+      expect(canForwardChatMessage(chatMessage('text', ''), true)).assertFalse();
+      expect(canForwardChatMessage(chatMessage('text', ' \n\t　'), true)).assertFalse();
+    });
+
+    it('requiresFileSupportAndAnAvailableAttachmentForImagesAndFiles', 0, (): void => {
+      for (const kind of ['image', 'file']) {
+        const message = chatMessage(kind, '照片.png');
+        expect(canForwardChatMessage(message, true)).assertFalse();
+        message.attachment = null;
+        expect(canForwardChatMessage(message, true)).assertFalse();
+        message.attachment = {
+          id: 'photo', name: '照片.png', size: 128, mime: 'image/png', sha256: 'a'.repeat(64), available: false
+        };
+        expect(canForwardChatMessage(message, true)).assertFalse();
+        message.attachment.available = true;
+        expect(canForwardChatMessage(message, false)).assertFalse();
+        expect(canForwardChatMessage(message, true)).assertTrue();
+        message.recalledAt = '2026-12-01T00:01:00Z';
+        expect(canForwardChatMessage(message, true)).assertFalse();
+      }
+    });
+
+    it('rejectsSystemAndFutureMessagesEvenWithAnAttachment', 0, (): void => {
+      const message = chatMessage('system', '加入群聊');
+      message.attachment = {
+        id: 'file', name: '通知.txt', size: 16, mime: 'text/plain', sha256: 'b'.repeat(64), available: true
+      };
+      expect(canForwardChatMessage(message, true)).assertFalse();
+      message.msgType = 'future';
+      expect(canForwardChatMessage(message, true)).assertFalse();
+    });
+
+    it('collapsesDraftWhitespaceIntoASingleLine', 0, (): void => {
+      expect(formatChatDraftPreview('')).assertEqual('');
+      expect(formatChatDraftPreview(' \r\n\t　')).assertEqual('');
+      expect(formatChatDraftPreview('你好😀')).assertEqual('你好😀');
+      expect(formatChatDraftPreview('  第一行\r\n  第二行\t　 末尾  ')).assertEqual('第一行 第二行 末尾');
+    });
+
+    it('copiesAllConversationsForBlankForwardQueries', 0, (): void => {
+      const list: ChatConversationSummary[] = [conversation('a', '项目组'), conversation('b', '大厅')];
+      for (const keyword of ['', ' \n\t ']) {
+        const result = filterForwardConversations(list, keyword);
+        expect(result === list).assertFalse();
+        expect(result.length).assertEqual(2);
+        expect(result[0] === list[0]).assertTrue();
+        expect(result[1] === list[1]).assertTrue();
+      }
+    });
+
+    it('matchesForwardTargetsByNameNicknameOrUsernameInOriginalOrder', 0, (): void => {
+      const group = conversation('a', 'Dev Team');
+      const direct = conversation('b', '单聊');
+      direct.kind = 'direct';
+      direct.peer = { id: 'peer', username: 'Dev_001', nickname: 'Alice', online: false, lastActiveAt: null };
+      const list: ChatConversationSummary[] = [group, direct];
+      expect(filterForwardConversations(list, ' TeAM ')[0].id).assertEqual('a');
+      expect(filterForwardConversations(list, ' LIc ')[0].id).assertEqual('b');
+      expect(filterForwardConversations(list, 'v_00')[0].id).assertEqual('b');
+      const both = filterForwardConversations(list, ' dEV ');
+      expect(both.length).assertEqual(2);
+      expect(both[0].id).assertEqual('a');
+      expect(both[1].id).assertEqual('b');
+      expect(filterForwardConversations(list, 'missing').length).assertEqual(0);
+      expect(filterForwardConversations([], 'dev').length).assertEqual(0);
+      expect(list.length).assertEqual(2);
+    });
+
+    it('fitsLandscapeAndPortraitImagesAndRoundsToWholeVp', 0, (): void => {
+      const landscape = computeFittedImageSize(1600, 900, 200, 240, 64, 64);
+      expect(landscape.width).assertEqual(200);
+      expect(landscape.height).assertEqual(113);
+      const portrait = computeFittedImageSize(900, 1600, 200, 240, 64, 64);
+      expect(portrait.width).assertEqual(135);
+      expect(portrait.height).assertEqual(240);
+    });
+
+    it('clampsThinImagesAndRespectsSmallerContainers', 0, (): void => {
+      const tall = computeFittedImageSize(10, 4000, 200, 240, 72, 64);
+      expect(tall.width).assertEqual(72);
+      expect(tall.height).assertEqual(240);
+      const wide = computeFittedImageSize(4000, 10, 200, 240, 72, 64);
+      expect(wide.width).assertEqual(200);
+      expect(wide.height).assertEqual(64);
+      const small = computeFittedImageSize(200, 200, 50.8, 40.9, 72, 64);
+      expect(small.width).assertEqual(50);
+      expect(small.height).assertEqual(40);
+    });
+
+    it('usesBoundedFallbackForInvalidNaturalDimensions', 0, (): void => {
+      for (const invalid of [0, -1, NaN, Infinity, -Infinity]) {
+        const invalidWidth = computeFittedImageSize(invalid, 400, 240, 240, 64, 64);
+        expect(invalidWidth.width).assertEqual(196);
+        expect(invalidWidth.height).assertEqual(140);
+        const invalidHeight = computeFittedImageSize(400, invalid, 120, 100, 64, 64);
+        expect(invalidHeight.width).assertEqual(120);
+        expect(invalidHeight.height).assertEqual(100);
+      }
+    });
+
     it('buildsSummariesAndReplyPreviews', 0, (): void => {
       expect(formatChatMessageSummary('text', '  第一行\n 第二行 ')).assertEqual('第一行 第二行');
       expect(formatChatMessageSummary('image', 'photo.jpg')).assertEqual('[图片]');
       expect(formatChatMessageSummary('file', ' 报告\t初稿 ')).assertEqual('[文件] 报告 初稿');
       expect(formatChatMessageSummary('system', ' 某人\n加入 ')).assertEqual('某人 加入');
       expect(formatChatMessageSummary('future', '消息')).assertEqual('[暂不支持的消息]');
-      const message: ChatMessage = {
-        id: 31, conversationId: 'chat', senderId: 'user', senderName: '甲', msgType: 'file', content: '报告.zip',
-        replyToId: null, replyTo: null, clientMsgId: null, createdAt: '2026-12-01T00:00:00Z',
-        recalledAt: null, recalledBy: null
-      };
+      const message = chatMessage('file', '报告.zip');
       const preview = toChatReplyPreview(message);
       expect(preview.id).assertEqual(31);
       expect(preview.senderName).assertEqual('甲');

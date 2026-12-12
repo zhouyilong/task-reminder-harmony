@@ -9,7 +9,7 @@ import { CHAT_FILE_CACHE_MAX_BYTES, DEFAULT_CHAT_FILE_MAX_BYTES } from '../../co
 import { Logger } from '../../common/logger';
 import { generateUuidV4 } from '../../common/time';
 import {
-  ChatAttachment, ChatFileLimits, ChatFileLookupRequest, ChatUploadedFile, PendingChatAttachment
+  ChatAttachment, ChatFileLimits, ChatFileLookupRequest, ChatUploadedFile, PendingChatAttachment, TransferProgressCallback
 } from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
 import { ApiError } from '../http/ApiClient';
@@ -120,7 +120,8 @@ export class ChatFileManager {
     }
   }
 
-  async uploadStagedFile(attachment: PendingChatAttachment, limits: ChatFileLimits): Promise<ChatUploadedFile> {
+  async uploadStagedFile(attachment: PendingChatAttachment, limits: ChatFileLimits,
+    onProgress?: TransferProgressCallback): Promise<ChatUploadedFile> {
     const session = this.session;
     const generation = this.cacheGeneration;
     this.requireInitialized();
@@ -134,7 +135,8 @@ export class ChatFileManager {
     let uploaded = attachment.uploaded ?? await this.chat.lookupFile(lookup);
     this.requireSession(session);
     if (uploaded === null) {
-      uploaded = await this.chat.uploadFile(attachment.localPath, attachment.name, attachment.sha256, attachment.size);
+      uploaded = await this.chat.uploadFile(attachment.localPath, attachment.name, attachment.sha256, attachment.size,
+        onProgress);
       this.requireSession(session);
     }
     if (uploaded.sha256 !== attachment.sha256 || uploaded.size !== attachment.size) {
@@ -143,6 +145,7 @@ export class ChatFileManager {
     if (attachment.kind === 'image' && uploaded.kind !== ChatMessageType.IMAGE) {
       throw new ApiError(0, 'unsupported_image', '该文件不是可直接显示的图片，请作为文件发送');
     }
+    onProgress?.(attachment.size, attachment.size);
     try {
       if (session === this.session && generation === this.cacheGeneration) {
         await this.withCacheLock<void>(async () => {

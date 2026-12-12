@@ -651,14 +651,10 @@ export struct WorkbenchView {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
-    .bindSheet(this.showFavoritesSheet, this.buildFavoritesSheet(), {
+    .bindSheet(this.showFavoritesSheet!!, this.buildFavoritesSheet(), {
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
       backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (dismissAction: DismissSheetAction) => {
-        this.showFavoritesSheet = false;
-        dismissAction.dismiss();
-      },
       onDisappear: () => {
         this.showFavoritesSheet = false;
       }

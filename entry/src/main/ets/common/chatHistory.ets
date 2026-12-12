@@ -1,4 +1,7 @@
-import { ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatMessage, PendingChatStatus } from '../models/chatModels';
+import {
+  ChatMessage, ChatReplyPreview, ChatUploadPhase, PendingChatAttachment, PendingChatMessage, PendingChatStatus,
+  UploadProgressSnapshot
+} from '../models/chatModels';
 
 export interface ChatRecall {
   recalledAt: string;
@@ -84,8 +87,44 @@ export function setPendingChatStatus(queue: PendingChatMessage[], clientMsgId: s
   if (index < 0) {
     return queue;
   }
+  let attachment = queue[index].attachment;
+  if (status !== 'failed' && attachment !== null) {
+    const phase: ChatUploadPhase = status === 'queued' ? 'queued' : 'uploading';
+    attachment = attachment.uploaded !== null ?
+      withUploadProgress(attachment, 'uploaded', attachment.size, attachment.size, 100) :
+      withUploadProgress(attachment, phase, 0, attachment.size, undefined);
+  }
+  return replacePendingChatMessage(queue, index, attachment, status, status === 'failed' ? errorMessage : '');
+}
+
+function withUploadProgress(attachment: PendingChatAttachment, phase: ChatUploadPhase, transferred: number,
+  total: number, progress: number | undefined): PendingChatAttachment {
+  return {
+    kind: attachment.kind, name: attachment.name, size: attachment.size, localPath: attachment.localPath,
+    sha256: attachment.sha256, uploaded: attachment.uploaded, uploadPhase: phase,
+    uploadedBytes: transferred, uploadTotalBytes: total, uploadProgress: progress
+  };
+}
+
+export function updatePendingChatUploadProgress(queue: PendingChatMessage[], clientMsgId: string,
+  snapshot: UploadProgressSnapshot, phase?: ChatUploadPhase): PendingChatMessage[] {
+  const index = queue.findIndex((item: PendingChatMessage): boolean => item.clientMsgId === clientMsgId);
+  if (index < 0) {
+    return queue;
+  }
   const item = queue[index];
-  return replacePendingChatMessage(queue, index, item.attachment, status, status === 'sending' ? '' : errorMessage);
+  const attachment = item.attachment;
+  if (attachment === null || attachment.uploaded !== null) {
+    return queue;
+  }
+  const nextPhase = phase ?? (snapshot.progress >= 100 ? 'confirming' : 'uploading');
+  if (attachment.uploadPhase === nextPhase && attachment.uploadProgress === snapshot.progress &&
+    attachment.uploadedBytes === snapshot.transferredBytes && attachment.uploadTotalBytes === snapshot.totalBytes) {
+    return queue;
+  }
+  const updated = withUploadProgress(attachment, nextPhase, snapshot.transferredBytes, snapshot.totalBytes,
+    snapshot.progress);
+  return replacePendingChatMessage(queue, index, updated, item.status, item.errorMessage);
 }
 
 export function updatePendingChatAttachment(queue: PendingChatMessage[], clientMsgId: string,

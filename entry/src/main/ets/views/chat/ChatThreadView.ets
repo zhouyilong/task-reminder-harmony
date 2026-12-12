@@ -1,14 +1,17 @@
 import { common, Want } from '@kit.AbilityKit';
 import { KeyboardAvoidMode, promptAction, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { fileUri, picker } from '@kit.CoreFileKit';
+import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { formatChatMessageSummary, formatFileSize, toChatReplyPreview } from '../../common/chatFiles';
+import {
+  canForwardChatMessage, filterForwardConversations, formatChatMessageSummary, formatFileSize, toChatReplyPreview
+} from '../../common/chatFiles';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
 import { formatChatTimestamp, now, parseUtcIso } from '../../common/time';
 import {
-  ChatFileBubble, ChatImageBubble, ChatImagePreviewModal, ImagePreviewRequest
+  ChatFileBubble, ChatImageBubble, ChatImagePreviewModal, ChatUploadStatusBar, ImagePreviewItem, ImagePreviewRequest,
+  PendingChatMessageBubble
 } from '../../components/ChatAttachmentViews';
 import { ChatEmojiPicker } from '../../components/ChatEmojiPicker';
 import {
@@ -37,6 +40,11 @@ export struct ChatThreadView {
   @Local actionMessage: ChatMessage | null = null;
   @Local activePanel: InputPanelMode = 'none';
   @Local imagePreview: ImagePreviewRequest | null = null;
+  @Local forwardSource: ChatMessage | null = null;
+  @Local forwardKeyword: string = '';
+  @Local forwarding: boolean = false;
+  @Local atBottom: boolean = true;
+  @Local unseenNewCount: number = 0;
   @Local showSearch: boolean = false;
   @Local searchText: string = '';
   @Local searchKeywords: string[] = [];
@@ -50,6 +58,55 @@ export struct ChatThreadView {
   private initialScrolled: boolean = false;
   // 记录本次打开会话的令牌，避免跨会话/同会话切换时旧页面卸载误关新会话
   private conversationToken: number = 0;
+  private lastPendingCount: number = 0;
+  private lastKnownMessageId: number = 0;
+
+  @Monitor('store.activePendingMessages')
+  onPendingMessagesChanged(): void {
+    const count = this.store.activePendingMessages.length;
+    const grew = count > this.lastPendingCount;
+    this.lastPendingCount = count;
+    if (grew && this.initialScrolled && !this.store.activeHasNewer) {
+      this.atBottom = true;
+      this.unseenNewCount = 0;
+      setTimeout(() => {
+        this.scroller.scrollEdge(Edge.Bottom);
+      }, 40);
+    }
+  }
+
+  @Monitor('store.activeMessages')
+  onActiveMessagesChanged(): void {
+    const messages = this.store.activeMessages;
+    const latestId = messages.length > 0 ? messages[messages.length - 1].id : 0;
+    if (!this.initialScrolled) {
+      this.lastKnownMessageId = latestId;
+      return;
+    }
+    if (latestId > this.lastKnownMessageId) {
+      if (!this.store.activeHasNewer) {
+        if (this.atBottom) {
+          setTimeout(() => {
+            this.scroller.scrollEdge(Edge.Bottom);
+          }, 40);
+        } else {
+          let added = 0;
+          for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].id <= this.lastKnownMessageId) {
+              break;
+            }
+            if (messages[i].senderId !== this.store.userId) {
+              added++;
+            }
+          }
+          if (added > 0) {
+            this.unseenNewCount += added;
+          }
+        }
+      }
+      this.lastKnownMessageId = latestId;
+    }
+  }
 
   // 软键盘高度（px），键盘弹出时输入区不再叠加底部小白条避让
   @Local keyboardHeightPx: number = 0;
@@ -69,8 +126,14 @@ export struct ChatThreadView {
   aboutToAppear(): void {
     // 键盘弹出时压缩页面高度（而非默认的整体上推），保证顶部标题栏始终可见
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    this.inputText = this.store.getChatDraft(this.conversationId);
     this.listenKeyboard();
     this.loadAndScrollToBottom();
+  }
+
+  private updateInputText(value: string): void {
+    this.inputText = value;
+    this.store.setChatDraft(this.conversationId, value);
   }
 
   private listenKeyboard(): void {
@@ -90,9 +153,15 @@ export struct ChatThreadView {
 
   private loadAndScrollToBottom(): void {
     this.initialScrolled = false;
+    this.lastPendingCount = 0;
+    this.atBottom = true;
+    this.unseenNewCount = 0;
     const opening = this.store.openConversation(this.conversationId);
     this.conversationToken = this.store.getActiveConversationToken();
     opening.then(() => {
+      this.lastPendingCount = this.store.activePendingMessages.length;
+      const messages = this.store.activeMessages;
+      this.lastKnownMessageId = messages.length > 0 ? messages[messages.length - 1].id : 0;
       this.scrollToBottomAfterRender();
     }).catch(() => {
       this.initialScrolled = true;
@@ -169,7 +238,7 @@ export struct ChatThreadView {
   }
 
   private insertEmoji(emoji: string): void {
-    this.inputText = this.inputText + emoji;
+    this.updateInputText(this.inputText + emoji);
     this.store.recordRecentEmoji(emoji);
     this.store.notifyChatTyping(this.conversationId);
   }
@@ -186,7 +255,57 @@ export struct ChatThreadView {
       const cp = text.codePointAt(index) ?? 0;
       index += cp > 0xffff ? 2 : 1;
     }
-    this.inputText = text.slice(0, lastStart);
+    this.updateInputText(text.slice(0, lastStart));
+  }
+
+  private openImagePreview(clicked: ImagePreviewItem): void {
+    const items: ImagePreviewItem[] = [];
+    for (const msg of this.store.activeMessages) {
+      if (msg.recalledAt === null && msg.msgType === ChatMessageType.IMAGE &&
+        msg.attachment !== undefined && msg.attachment !== null && msg.attachment.available) {
+        const localPath = this.store.getCachedChatFilePath(msg.attachment.sha256) ??
+          (msg.id === clicked.messageId ? clicked.localPath : '');
+        items.push({
+          conversationId: msg.conversationId,
+          messageId: msg.id,
+          attachment: msg.attachment,
+          localPath: localPath
+        });
+      }
+    }
+    const index = items.findIndex((item: ImagePreviewItem): boolean => item.messageId === clicked.messageId);
+    if (index >= 0) {
+      this.imagePreview = { items: items, initialIndex: index };
+    } else {
+      this.imagePreview = { items: [clicked], initialIndex: 0 };
+    }
+  }
+
+  private async submitForward(target: ChatConversationSummary): Promise<void> {
+    const source = this.forwardSource;
+    if (source === null || this.forwarding) {
+      return;
+    }
+    this.forwarding = true;
+    try {
+      await this.store.forwardChatMessage(target.id, source);
+      this.forwardSource = null;
+      this.forwardKeyword = '';
+      this.store.showToast(`已转发至 ${target.name}`);
+      if (target.id === this.conversationId && !this.store.activeHasNewer) {
+        this.jumpToBottom();
+      }
+    } catch (error) {
+      this.store.showToast((error as Error).message || '转发失败');
+    } finally {
+      this.forwarding = false;
+    }
+  }
+
+  private jumpToBottom(): void {
+    this.atBottom = true;
+    this.unseenNewCount = 0;
+    this.scroller.scrollEdge(Edge.Bottom);
   }
 
   private async pickAndSendImages(): Promise<void> {
@@ -537,6 +656,136 @@ export struct ChatThreadView {
     }
   }
 
+  @Builder
+  private buildForwardPanel() {
+    Column() {
+      Row({ space: 10 }) {
+        Text('转发消息')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+          .layoutWeight(1)
+        Text('取消')
+          .fontSize(14)
+          .fontColor($r('app.color.brand_primary'))
+          .onClick(() => {
+            this.forwardSource = null;
+            this.forwardKeyword = '';
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 10, bottom: 12 })
+      .backgroundColor($r('app.color.bg_base'))
+      .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+
+      if (this.forwardSource !== null) {
+        Row({ space: 8 }) {
+          Row()
+            .width(3)
+            .height(20)
+            .borderRadius(1.5)
+            .backgroundColor($r('app.color.brand_primary'))
+          Text(formatChatMessageSummary(this.forwardSource.msgType, this.forwardSource.content))
+            .fontSize(13)
+            .fontColor($r('app.color.text_muted'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+        .backgroundColor($r('app.color.bg_elevated'))
+        .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
+      }
+
+      TextInput({ placeholder: '搜索目标会话或联系人', text: this.forwardKeyword })
+        .height(38)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_faint'))
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(999)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .padding({ left: 14, right: 14 })
+        .margin({ left: 16, right: 16, top: 12, bottom: 8 })
+        .onChange((val: string) => {
+          this.forwardKeyword = val;
+        })
+
+      List({ space: 8 }) {
+        ForEach(filterForwardConversations(this.store.conversations, this.forwardKeyword),
+          (conv: ChatConversationSummary) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  Circle()
+                    .width(40)
+                    .height(40)
+                    .fill(conv.kind === ChatConversationKind.CHANNEL
+                      ? $r('app.color.brand_primary')
+                      : (conv.kind === ChatConversationKind.GROUP
+                        ? $r('app.color.brand_soft')
+                        : $r('app.color.semantic_success_soft')))
+                  Text(conv.kind === ChatConversationKind.CHANNEL ? '厅' : conv.name.slice(0, 1))
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(conv.kind === ChatConversationKind.CHANNEL
+                      ? $r('app.color.text_on_brand')
+                      : (conv.kind === ChatConversationKind.GROUP
+                        ? $r('app.color.brand_text')
+                        : $r('app.color.semantic_success_text')))
+                }
+
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    Text(conv.name)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_title'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (conv.id === this.conversationId) {
+                      Text('当前会话')
+                        .fontSize(10)
+                        .fontColor($r('app.color.brand_text'))
+                        .backgroundColor($r('app.color.brand_soft'))
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .borderRadius(999)
+                    }
+                  }
+                  Text(conv.kind === ChatConversationKind.DIRECT ? '私聊' : `${conv.memberCount} 位成员`)
+                    .fontSize(11)
+                    .fontColor($r('app.color.text_faint'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text(this.forwarding ? '发送中…' : '发送')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.brand_primary'))
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .backgroundColor($r('app.color.bg_surface'))
+              .borderRadius(14)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onClick(() => {
+                this.submitForward(conv).catch(() => {});
+              })
+            }
+          }, (conv: ChatConversationSummary) => conv.id)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 4, bottom: this.store.bottomAvoidVp + 12 })
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg_canvas'))
+  }
+
   private async handleSend(): Promise<void> {
     if (this.inputText.trim().length === 0) {
       return;
@@ -544,7 +793,7 @@ export struct ChatThreadView {
     const content = this.inputText;
     const reply = this.replyTarget;
     const replyPreview: ChatReplyPreview | null = reply !== null ? toChatReplyPreview(reply) : null;
-    this.inputText = '';
+    this.updateInputText('');
     this.replyTarget = null;
     try {
       await this.store.enqueueChatMessage(
@@ -554,149 +803,13 @@ export struct ChatThreadView {
         replyPreview
       );
       setTimeout(() => {
-        this.scroller.scrollEdge(Edge.Bottom);
+        this.jumpToBottom();
       }, 40);
     } catch (error) {
-      this.inputText = content;
+      this.updateInputText(content);
       this.replyTarget = reply;
       this.store.showToast(`发送失败：${(error as Error).message}`);
     }
-  }
-
-  @Builder
-  private buildPendingMessageItem(pending: PendingChatMessage) {
-    Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        if (pending.status === 'sending') {
-          LoadingProgress()
-            .width(16)
-            .height(16)
-            .color($r('app.color.text_faint'))
-        } else {
-          Stack({ alignContent: Alignment.Center }) {
-            Circle()
-              .width(22)
-              .height(22)
-              .fill($r('app.color.semantic_danger'))
-            Text('!')
-              .fontSize(12)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_on_brand'))
-          }
-          .onClick(() => {
-            this.store.retryPendingChatMessage(pending.conversationId, pending.clientMsgId).catch(() => {});
-          })
-        }
-
-        Column({ space: 6 }) {
-          if (pending.replyTo !== null) {
-            Row({ space: 6 }) {
-              Row()
-                .width(2.5)
-                .height(14)
-                .borderRadius(1.5)
-                .flexShrink(0)
-                .backgroundColor($r('app.color.text_on_brand'))
-              Text(`回复 ${pending.replyTo.senderName}：${pending.replyTo.recalled ? '消息已撤回' : pending.replyTo.content}`)
-                .fontSize(12)
-                .lineHeight(16)
-                .fontColor($r('app.color.text_on_brand'))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ minWidth: 0 })
-                .flexShrink(1)
-            }
-            .alignItems(VerticalAlign.Center)
-            .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-            .backgroundColor($r('app.color.chat_reply_on_brand_bg'))
-            .borderRadius(8)
-          }
-
-          if (pending.msgType === ChatMessageType.IMAGE && pending.attachment !== null) {
-            Image(fileUri.getUriFromPath(pending.attachment.localPath))
-              .width(184)
-              .constraintSize({ minHeight: 96, maxHeight: 220 })
-              .objectFit(ImageFit.Cover)
-              .borderRadius(10)
-              .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-          } else if (pending.msgType === ChatMessageType.FILE && pending.attachment !== null) {
-            Row({ space: 10 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                Column()
-                  .width(36)
-                  .height(40)
-                  .borderRadius(8)
-                  .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-                Text('文')
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor($r('app.color.text_on_brand'))
-              }
-              Column({ space: 3 }) {
-                Text(pending.attachment.name)
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .maxLines(2)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(formatFileSize(pending.attachment.size))
-                  .fontSize(11)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .opacity(0.85)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .constraintSize({ maxWidth: 180 })
-            }
-          } else {
-            Text(pending.content)
-              .fontSize(15)
-              .lineHeight(22)
-              .fontColor($r('app.color.text_on_brand'))
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-        .backgroundColor($r('app.color.brand_primary'))
-        .opacity(pending.status === 'sending' ? 0.72 : 0.85)
-        .borderRadius(16)
-        .clip(true)
-        .constraintSize({ maxWidth: '78%' })
-      }
-      .alignItems(VerticalAlign.Center)
-      .justifyContent(FlexAlign.End)
-      .width('100%')
-
-      if (pending.status === 'sending') {
-        Text(pending.attachment !== null && pending.attachment.uploaded === null ? '上传中…' : '发送中…')
-          .fontSize(11)
-          .fontColor($r('app.color.text_faint'))
-      } else {
-        Row({ space: 10 }) {
-          Text(pending.errorMessage.length > 0 ? pending.errorMessage : '发送失败')
-            .fontSize(11)
-            .fontColor($r('app.color.semantic_danger_text'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: '58%' })
-          Text('重试')
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.brand_primary'))
-            .onClick(() => {
-              this.store.retryPendingChatMessage(pending.conversationId, pending.clientMsgId).catch(() => {});
-            })
-          Text('取消')
-            .fontSize(11)
-            .fontColor($r('app.color.text_muted'))
-            .onClick(() => {
-              this.store.removePendingChatMessage(pending.conversationId, pending.clientMsgId);
-            })
-        }
-        .justifyContent(FlexAlign.End)
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.End)
   }
 
   @Builder
@@ -759,8 +872,8 @@ export struct ChatThreadView {
           messageId: msg.id,
           attachment: msg.attachment,
           isMine: isMine,
-          onPreview: (request: ImagePreviewRequest) => {
-            this.imagePreview = request;
+          onPreview: (item: ImagePreviewItem) => {
+            this.openImagePreview(item);
           }
         })
       } else if (msg.msgType === ChatMessageType.FILE && msg.attachment !== undefined && msg.attachment !== null) {
@@ -979,6 +1092,20 @@ export struct ChatThreadView {
                       this.actionMessage = null;
                     })
 
+                  if (canForwardChatMessage(this.actionMessage, this.store.canSendChatFiles)) {
+                    Button('转发')
+                      .type(ButtonType.Capsule)
+                      .height(32)
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_primary'))
+                      .backgroundColor($r('app.color.bg_muted'))
+                      .onClick(() => {
+                        this.forwardSource = this.actionMessage;
+                        this.forwardKeyword = '';
+                        this.actionMessage = null;
+                      })
+                  }
+
                   if (this.actionMessage.msgType === ChatMessageType.TEXT) {
                     Button('复制')
                       .type(ButtonType.Capsule)
@@ -1046,108 +1173,158 @@ export struct ChatThreadView {
             .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
           }
 
-          // 消息列表
-          List({ space: 12, scroller: this.scroller }) {
-            ListItem() {
-              if (this.store.activeHasOlder) {
-                Text('加载更早消息')
-                  .fontSize(12)
-                  .fontColor($r('app.color.brand_primary'))
-                  .width('100%')
-                  .textAlign(TextAlign.Center)
-                  .onClick(() => {
-                    this.store.loadOlderChat(this.conversationId).catch(() => {});
-                  })
-              } else if (this.store.canSearchChat) {
-                Text('搜索更早的消息')
-                  .fontSize(12)
-                  .fontColor($r('app.color.brand_primary'))
-                  .width('100%')
-                  .textAlign(TextAlign.Center)
-                  .onClick(() => {
-                    this.showSearch = true;
-                  })
-              } else {
-                Blank().height(1)
+          // 消息列表（叠加右下角回到底部悬浮胶囊）
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            List({ space: 12, scroller: this.scroller }) {
+              ListItem() {
+                if (this.store.activeHasOlder) {
+                  Text('加载更早消息')
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_primary'))
+                    .width('100%')
+                    .textAlign(TextAlign.Center)
+                    .onClick(() => {
+                      this.store.loadOlderChat(this.conversationId).catch(() => {});
+                    })
+                } else if (this.store.canSearchChat) {
+                  Text('搜索更早的消息')
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_primary'))
+                    .width('100%')
+                    .textAlign(TextAlign.Center)
+                    .onClick(() => {
+                      this.showSearch = true;
+                    })
+                } else {
+                  Blank().height(1)
+                }
+              }
+              ForEach(this.store.activeMessages, (msg: ChatMessage) => {
+                ListItem() {
+                  if (msg.msgType === ChatMessageType.SYSTEM) {
+                    Row() {
+                      Text(msg.content)
+                        .fontSize(11)
+                        .fontColor($r('app.color.text_muted'))
+                        .backgroundColor($r('app.color.bg_muted'))
+                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                        .borderRadius(999)
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.Center)
+                  } else if (msg.senderId === this.store.userId) {
+                    Column({ space: 4 }) {
+                      this.buildMessageContent(msg, true);
+                      Row({ space: 6 }) {
+                        Text(formatChatTimestamp(msg.createdAt))
+                          .fontSize(11)
+                          .fontColor($r('app.color.text_faint'))
+                        if (msg.recalledAt === null && isAttachmentMessageType(msg.msgType)) {
+                          Text('已发送')
+                            .fontSize(11)
+                            .fontColor($r('app.color.semantic_success_text'))
+                        }
+                      }
+                      .alignItems(VerticalAlign.Center)
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.End)
+                  } else {
+                    Row({ space: 8 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Circle()
+                          .width(34)
+                          .height(34)
+                          .fill($r('app.color.brand_soft'))
+                        Text(msg.senderName.slice(0, 1))
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor($r('app.color.brand_text'))
+                      }
+                      .margin({ top: 2 })
+
+                      Column({ space: 4 }) {
+                        Text(msg.senderName)
+                          .fontSize(12)
+                          .fontColor($r('app.color.text_muted'))
+                        this.buildMessageContent(msg, false);
+                        Text(formatChatTimestamp(msg.createdAt))
+                          .fontSize(11)
+                          .fontColor($r('app.color.text_faint'))
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top)
+                  }
+                }
+              }, (msg: ChatMessage) => `${msg.id}:${msg.recalledAt ?? ''}:${msg.replyTo?.recalled ? '1' : '0'}:${msg.attachment?.available ? '1' : '0'}`)
+              if (!this.store.activeHasNewer) {
+                ForEach(this.store.activePendingMessages, (pending: PendingChatMessage) => {
+                  ListItem() {
+                    PendingChatMessageBubble({
+                      clientMsgId: pending.clientMsgId,
+                      onRetry: (conversationId: string, clientMsgId: string) => {
+                        this.store.retryPendingChatMessage(conversationId, clientMsgId).catch(() => {});
+                      },
+                      onCancel: (conversationId: string, clientMsgId: string) => {
+                        this.store.removePendingChatMessage(conversationId, clientMsgId);
+                      }
+                    })
+                  }
+                }, (pending: PendingChatMessage) => pending.clientMsgId)
               }
             }
-            ForEach(this.store.activeMessages, (msg: ChatMessage) => {
-              ListItem() {
-                if (msg.msgType === ChatMessageType.SYSTEM) {
-                  Row() {
-                    Text(msg.content)
-                      .fontSize(11)
-                      .fontColor($r('app.color.text_muted'))
-                      .backgroundColor($r('app.color.bg_muted'))
-                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(999)
-                  }
-                  .width('100%')
-                  .justifyContent(FlexAlign.Center)
-                } else if (msg.senderId === this.store.userId) {
-                  Column({ space: 4 }) {
-                    this.buildMessageContent(msg, true);
-                    Text(formatChatTimestamp(msg.createdAt))
-                      .fontSize(11)
-                      .fontColor($r('app.color.text_faint'))
-                  }
-                  .width('100%')
-                  .alignItems(HorizontalAlign.End)
-                } else {
-                  Row({ space: 8 }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      Circle()
-                        .width(34)
-                        .height(34)
-                        .fill($r('app.color.brand_soft'))
-                      Text(msg.senderName.slice(0, 1))
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor($r('app.color.brand_text'))
-                    }
-                    .margin({ top: 2 })
-
-                    Column({ space: 4 }) {
-                      Text(msg.senderName)
-                        .fontSize(12)
-                        .fontColor($r('app.color.text_muted'))
-                      this.buildMessageContent(msg, false);
-                      Text(formatChatTimestamp(msg.createdAt))
-                        .fontSize(11)
-                        .fontColor($r('app.color.text_faint'))
-                    }
-                    .alignItems(HorizontalAlign.Start)
-                    .layoutWeight(1)
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Top)
-                }
+            .width('100%')
+            .height('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .scrollBar(BarState.Off)
+            .onClick(() => {
+              if (this.activePanel !== 'none') {
+                this.activePanel = 'none';
               }
-            }, (msg: ChatMessage) => `${msg.id}:${msg.recalledAt ?? ''}:${msg.replyTo?.recalled ? '1' : '0'}:${msg.attachment?.available ? '1' : '0'}`)
-            if (!this.store.activeHasNewer) {
-              ForEach(this.store.activePendingMessages, (pending: PendingChatMessage) => {
-                ListItem() {
-                  this.buildPendingMessageItem(pending);
-                }
-              }, (pending: PendingChatMessage) =>
-                `${pending.clientMsgId}:${pending.status}:${pending.attachment?.uploaded?.id ?? ''}:${pending.errorMessage}`)
+            })
+            .onScrollIndex((_start: number, end: number) => {
+              if (!this.initialScrolled) {
+                return;
+              }
+              const total = 1 + this.store.activeMessages.length +
+                (this.store.activeHasNewer ? 0 : this.store.activePendingMessages.length);
+              const nearBottom = total <= 2 || end >= total - 2;
+              this.atBottom = nearBottom;
+              if (nearBottom) {
+                this.unseenNewCount = 0;
+              }
+            })
+            .onReachStart(() => {
+              if (!this.initialScrolled) {
+                return;
+              }
+              this.store.loadOlderChat(this.conversationId).catch(() => {});
+            })
+
+            if (!this.atBottom && !this.store.activeHasNewer) {
+              Text(this.unseenNewCount > 0 ? `↓ ${this.unseenNewCount} 条新消息` : '↓ 回到底部')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.unseenNewCount > 0 ? $r('app.color.text_on_brand') : $r('app.color.brand_primary'))
+                .backgroundColor(this.unseenNewCount > 0 ? $r('app.color.brand_primary') : $r('app.color.bg_elevated'))
+                .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                .borderRadius(999)
+                .border({
+                  width: this.unseenNewCount > 0 ? 0 : 1,
+                  color: $r('app.color.border_subtle')
+                })
+                .shadow({ radius: 10, color: $r('app.color.shadow_float'), offsetY: 3 })
+                .margin({ right: 14, bottom: 12 })
+                .onClick(() => {
+                  this.jumpToBottom();
+                })
             }
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-          .scrollBar(BarState.Off)
-          .onClick(() => {
-            if (this.activePanel !== 'none') {
-              this.activePanel = 'none';
-            }
-          })
-          .onReachStart(() => {
-            if (!this.initialScrolled) {
-              return;
-            }
-            this.store.loadOlderChat(this.conversationId).catch(() => {});
-          })
 
           if (this.store.activeHasNewer) {
             Text('回到最新消息 ↓')
@@ -1163,6 +1340,9 @@ export struct ChatThreadView {
                 }).catch(() => {});
               })
           }
+
+          // 上传与准备进度条（固定在输入区上方，列表滚动时也能看到大文件上传进度）
+          ChatUploadStatusBar({ conversationId: this.conversationId })
 
           // 底部输入区
           Column({ space: 8 }) {
@@ -1212,7 +1392,7 @@ export struct ChatThreadView {
                 })
                 .onChange((val: string) => {
                   const changed = val !== this.inputText;
-                  this.inputText = val;
+                  this.updateInputText(val);
                   if (changed && val.trim().length > 0) {
                     this.store.notifyChatTyping(this.conversationId);
                   }
@@ -1285,6 +1465,10 @@ export struct ChatThreadView {
         .height('100%')
         .backgroundColor($r('app.color.bg_canvas'))
 
+        if (this.forwardSource !== null) {
+          this.buildForwardPanel();
+        }
+
         if (this.imagePreview !== null) {
           ChatImagePreviewModal({
             preview: this.imagePreview,
@@ -1301,6 +1485,11 @@ export struct ChatThreadView {
     .onBackPressed((): boolean => {
       if (this.imagePreview !== null) {
         this.imagePreview = null;
+        return true;
+      }
+      if (this.forwardSource !== null) {
+        this.forwardSource = null;
+        this.forwardKeyword = '';
         return true;
       }
       if (this.showSearch) {

@@ -57,6 +57,22 @@ export interface ChatFileLimits {
   fileMaxBytes: number;
 }
 
+export type TransferProgressCallback = (transferredBytes: number, totalBytes: number) => void;
+export type ChatUploadPhase = 'queued' | 'uploading' | 'confirming' | 'uploaded';
+
+export interface UploadProgressSnapshot {
+  progress: number;
+  transferredBytes: number;
+  totalBytes: number;
+}
+
+export interface ChatAttachmentPreparation {
+  conversationId: string;
+  totalCount: number;
+  completedCount: number;
+  kind: 'image' | 'file';
+}
+
 export interface PendingChatAttachment {
   kind: 'image' | 'file';
   name: string;
@@ -64,6 +80,10 @@ export interface PendingChatAttachment {
   localPath: string;
   sha256: string;
   uploaded: ChatUploadedFile | null;
+  uploadPhase?: ChatUploadPhase;
+  uploadedBytes?: number;
+  uploadTotalBytes?: number;
+  uploadProgress?: number; // 首个上传事件前（含秒传查询）保持 undefined。
 }
 
 export interface ChatMessage {
@@ -82,7 +102,7 @@ export interface ChatMessage {
   attachment?: ChatAttachment | null;
 }
 
-export type PendingChatStatus = 'sending' | 'failed';
+export type PendingChatStatus = 'queued' | 'sending' | 'failed';
 
 export interface PendingChatMessage {
   clientMsgId: string;

@@ -1,11 +1,62 @@
-import { ChatFileLimits, ChatMessage, ChatReplyPreview } from '../models/chatModels';
-import { ChatMessageType, ChatMessageTypeValue } from '../models/kinds';
+import {
+  ChatConversationSummary, ChatFileLimits, ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatStatus,
+  UploadProgressSnapshot
+} from '../models/chatModels';
+import { ChatMessageType, ChatMessageTypeValue, isAttachmentMessageType } from '../models/kinds';
 import { DEFAULT_CHAT_FILE_MAX_BYTES, DEFAULT_CHAT_IMAGE_MAX_BYTES, MAX_FILE_NAME_CHARS } from './constants';
 
 export interface CacheFileEntry {
   name: string;
   size: number;
   mtimeMs: number;
+}
+
+export interface ImageBoxSize {
+  width: number;
+  height: number;
+}
+
+export function computeFittedImageSize(naturalWidth: number, naturalHeight: number, maxWidth: number,
+  maxHeight: number, minWidth: number, minHeight: number): ImageBoxSize {
+  if (naturalWidth <= 0 || naturalHeight <= 0 || !Number.isFinite(naturalWidth) || !Number.isFinite(naturalHeight)) {
+    return { width: Math.min(196, maxWidth), height: Math.min(140, maxHeight) };
+  }
+  const scale = Math.min(maxWidth / naturalWidth, maxHeight / naturalHeight);
+  return {
+    width: Math.min(Math.floor(maxWidth), Math.max(Math.ceil(minWidth), Math.round(naturalWidth * scale))),
+    height: Math.min(Math.floor(maxHeight), Math.max(Math.ceil(minHeight), Math.round(naturalHeight * scale)))
+  };
+}
+
+export function calculateUploadProgress(transferredBytes: number, totalBytes: number,
+  fallbackTotalBytes: number): UploadProgressSnapshot | null {
+  const effectiveTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : fallbackTotalBytes;
+  if (!Number.isFinite(effectiveTotal) || effectiveTotal <= 0) {
+    return null;
+  }
+  const transferred = Number.isFinite(transferredBytes) && transferredBytes > 0 ?
+    Math.min(Math.trunc(transferredBytes), effectiveTotal) : 0;
+  return {
+    progress: Math.max(0, Math.min(100, Math.floor((transferred * 100) / effectiveTotal))),
+    transferredBytes: transferred,
+    totalBytes: effectiveTotal
+  };
+}
+
+export function formatPendingAttachmentStatus(attachment: PendingChatAttachment, status: PendingChatStatus): string {
+  if (status === 'queued') {
+    return attachment.uploaded === null ? '等待上传' : '等待发送';
+  }
+  if (status === 'failed') {
+    return attachment.uploaded !== null ? '发送失败' : '上传失败';
+  }
+  if (attachment.uploaded !== null) {
+    return '发送消息中…';
+  }
+  if (attachment.uploadPhase === 'confirming' || attachment.uploadProgress === 100) {
+    return '100% · 等待服务器确认';
+  }
+  return attachment.uploadProgress !== undefined ? '上传中 ' + attachment.uploadProgress.toString() + '%' : '准备上传…';
 }
 
 // Rust str::trim follows Unicode White_Space, which differs from ECMAScript trim.
@@ -121,8 +172,34 @@ export function validateAttachmentSize(kind: 'image' | 'file', size: number, lim
   return '';
 }
 
+export function canForwardChatMessage(message: ChatMessage, canSendFiles: boolean): boolean {
+  if (message.recalledAt !== null) {
+    return false;
+  }
+  if (message.msgType === ChatMessageType.TEXT) {
+    return message.content.trim().length > 0;
+  }
+  return isAttachmentMessageType(message.msgType) && canSendFiles && message.attachment?.available === true;
+}
+
+export function formatChatDraftPreview(draft: string): string {
+  return draft.replace(/\s+/g, ' ').trim();
+}
+
+export function filterForwardConversations(conversations: ChatConversationSummary[],
+  keyword: string): ChatConversationSummary[] {
+  const query = keyword.trim().toLowerCase();
+  if (query.length === 0) {
+    return conversations.slice();
+  }
+  return conversations.filter((conversation: ChatConversationSummary): boolean =>
+    conversation.name.toLowerCase().includes(query) ||
+    conversation.peer?.nickname.toLowerCase().includes(query) === true ||
+    conversation.peer?.username.toLowerCase().includes(query) === true);
+}
+
 export function formatChatMessageSummary(msgType: ChatMessageTypeValue, content: string): string {
-  const oneLine = content.replace(/\s+/g, ' ').trim();
+  const oneLine = formatChatDraftPreview(content);
   switch (msgType) {
     case ChatMessageType.TEXT:
     case ChatMessageType.SYSTEM:

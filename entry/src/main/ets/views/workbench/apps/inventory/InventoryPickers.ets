@@ -454,6 +454,7 @@ export struct InventoryLocationPickerSheet {
   @Param unplacedLabel: string = '未放置（顶层）';
   @Param movingLocationId: string = '';
   @Param maxAllowedDepth: number = INVENTORY_MAX_LOCATION_DEPTH;
+  @Param showBackButton: boolean = false;
   @Event onSelect: (locationId: string | null) => void = () => {};
   @Event onClose: () => void = () => {};
 
@@ -509,11 +510,26 @@ export struct InventoryLocationPickerSheet {
 
   build() {
     Column({ space: 12 }) {
-      Row() {
+      Row({ space: 8 }) {
+        if (this.showBackButton) {
+          Text('‹ 返回')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor($r('app.color.brand_soft'))
+            .borderRadius(999)
+            .onClick(() => {
+              this.onClose();
+            })
+        }
         Text(this.title)
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_title'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }
       .width('100%')
       .height(32)
@@ -675,6 +691,7 @@ export struct InventoryLocationPickerSheet {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor($r('app.color.bg_surface'))
     .padding({ left: 16, right: 16, top: 12, bottom: 16 })
   }
 }
@@ -683,6 +700,7 @@ export struct InventoryLocationPickerSheet {
 export struct InventoryLocationEditorSheet {
   @Param editingLocation: InventoryLocation | null = null;
   @Param initialParentId: string | null = null;
+  @Param sessionKey: number = 0;
   @Event onClose: () => void = () => {};
   @Event onDeleted: (deletedId: string) => void = () => {};
 
@@ -698,14 +716,36 @@ export struct InventoryLocationEditorSheet {
   @Local errorMessage: string = '';
 
   aboutToAppear(): void {
+    this.initForm();
+  }
+
+  @Monitor('sessionKey')
+  onSessionChanged(): void {
+    this.initForm();
+  }
+
+  private initForm(): void {
+    this.showParentPicker = false;
+    this.showDeleteConfirm = false;
+    this.errorMessage = '';
     if (this.editingLocation !== null) {
       this.name = this.editingLocation.name;
       this.kind = this.editingLocation.kind;
       this.parentId = this.editingLocation.parentId;
       this.note = this.editingLocation.note;
     } else {
+      this.name = '';
+      this.note = '';
       this.parentId = this.initialParentId;
       this.kind = this.initialParentId === null ? 'room' : 'container';
+    }
+  }
+
+  private clearInputFocus(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_err) {
+      // ignore focus clear failure
     }
   }
 
@@ -743,6 +783,7 @@ export struct InventoryLocationEditorSheet {
         await this.invStore.updateLocation(this.editingLocation.id, patch);
         this.appStore.showToast('位置已更新');
       }
+      this.clearInputFocus();
       this.onClose();
     } catch (error) {
       this.errorMessage = (error as Error).message || '保存位置失败';
@@ -761,6 +802,7 @@ export struct InventoryLocationEditorSheet {
       await this.invStore.deleteLocation(id, mode);
       this.appStore.showToast(mode === 'cascade' ? '位置与内部物品已移入回收站' : '位置已删除，物品已移至上一级');
       this.onDeleted(id);
+      this.clearInputFocus();
       this.onClose();
     } catch (error) {
       this.errorMessage = (error as Error).message || '删除位置失败';
@@ -770,26 +812,9 @@ export struct InventoryLocationEditorSheet {
     }
   }
 
-  @Builder
-  private buildParentPickerSheet() {
-    InventoryLocationPickerSheet({
-      title: '选择上级位置',
-      selectedId: this.parentId,
-      allowUnplaced: true,
-      unplacedLabel: '顶层（无上级）',
-      movingLocationId: this.editingLocation?.id ?? '',
-      maxAllowedDepth: INVENTORY_MAX_LOCATION_DEPTH - 1,
-      onSelect: (id: string | null) => {
-        this.parentId = id;
-      },
-      onClose: () => {
-        this.showParentPicker = false;
-      }
-    })
-  }
-
   build() {
-    Column({ space: 14 }) {
+    Stack() {
+      Column({ space: 14 }) {
       Row() {
         Text(this.editingLocation === null ? '新建位置' : '编辑位置')
           .fontSize(17)
@@ -979,21 +1004,31 @@ export struct InventoryLocationEditorSheet {
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 16 })
+      .visibility(this.showParentPicker ? Visibility.None : Visibility.Visible)
+
+      if (this.showParentPicker) {
+        InventoryLocationPickerSheet({
+          title: '选择上级位置',
+          selectedId: this.parentId,
+          allowUnplaced: true,
+          unplacedLabel: '顶层（无上级）',
+          movingLocationId: this.editingLocation?.id ?? '',
+          maxAllowedDepth: INVENTORY_MAX_LOCATION_DEPTH - 1,
+          showBackButton: true,
+          onSelect: (id: string | null) => {
+            this.parentId = id;
+          },
+          onClose: () => {
+            this.showParentPicker = false;
+          }
+        })
+      }
+    }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 16 })
-    .bindSheet(this.showParentPicker, this.buildParentPickerSheet(), {
-      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
-      dragBar: true,
-      backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        this.showParentPicker = false;
-        action.dismiss();
-      },
-      onDisappear: () => {
-        this.showParentPicker = false;
-      }
-    })
   }
 }
 

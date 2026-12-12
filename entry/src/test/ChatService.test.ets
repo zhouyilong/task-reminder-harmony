@@ -1,5 +1,4 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { http } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { ChatAttachment, ChatEventPayload, ChatFileLookupRequest, ChatMessage, ChatMessagePage, ChatUploadedFile,
   SendChatMessageRequest } from '../main/ets/models/chatModels';
@@ -23,8 +22,7 @@ class ChatTestApiClient extends ApiClient {
   response: Object = [];
   postBody: Object | undefined = undefined;
   postOptions: ApiRequestOptions | undefined = undefined;
-  form: http.MultiFormData[] = [];
-  largeFileFields: rcp.MultipartFormFields | undefined = undefined;
+  fileFields: rcp.MultipartFormFields | undefined = undefined;
   downloadPath = '';
   failureStatus = 0;
   failures = 0;
@@ -46,20 +44,16 @@ class ChatTestApiClient extends ApiClient {
     return this.takeResponse<T>();
   }
 
-  async postMultipartJson<T>(path: string, formDataList: http.MultiFormData[]): Promise<T> {
-    this.paths.push(path);
-    this.form = formDataList;
-    return this.takeResponse<T>();
-  }
-
   async getBinary(path: string): Promise<BinaryHttpResponse> {
     this.paths.push(path);
     return this.takeResponse<BinaryHttpResponse>();
   }
 
-  async postFileMultipartJson<T>(path: string, fields: rcp.MultipartFormFields): Promise<T> {
+  async postFileMultipartJson<T>(path: string, fields: rcp.MultipartFormFields, options?: ApiRequestOptions): Promise<T> {
     this.paths.push(path);
-    this.largeFileFields = fields;
+    this.fileFields = fields;
+    this.postOptions = options;
+    options?.onUploadProgress?.(8192, 54000000);
     return this.takeResponse<T>();
   }
 
@@ -190,11 +184,12 @@ export default function chatServiceTest(): void {
       api.response = response;
       expect((await chat.uploadFile('/sandbox/file.part', '../报告.zip', TEST_SHA256)).id).assertEqual('file-id');
       expect(api.paths[1]).assertEqual('/chat/files');
-      expect(api.form[0].name).assertEqual('sha256');
-      expect(api.form[0].data).assertEqual(TEST_SHA256);
-      expect(api.form[1].name).assertEqual('file');
-      expect(api.form[1].filePath).assertEqual('/sandbox/file.part');
-      expect(api.form[1].remoteFileName).assertEqual('报告.zip');
+      expect(api.fileFields?.['sha256']).assertEqual(TEST_SHA256);
+      const file = api.fileFields?.['file'] as rcp.FormFieldFileValue;
+      expect(file.contentOrPath).assertEqual('/sandbox/file.part');
+      expect(file.remoteFileName).assertEqual('报告.zip');
+      expect(file.contentType).assertEqual('application/octet-stream');
+      expect(api.postOptions === undefined).assertTrue();
       const binary: BinaryHttpResponse = { data: new ArrayBuffer(21), contentType: response.mime,
         contentSha256: TEST_SHA256 };
       api.response = binary;
@@ -202,7 +197,7 @@ export default function chatServiceTest(): void {
       expect(api.paths[2]).assertEqual('/chat/conversations/%E7%BE%A4%2F%E8%81%8A/messages/23/file');
     });
 
-    it('streamsFilesBeyondTheBufferedTransferThresholdUsingTheSameProtocol', 0, async (): Promise<void> => {
+    it('streamsLargeFilesAndForwardsTransferredBytesBeforeTotalBytes', 0, async (): Promise<void> => {
       const api = new ChatTestApiClient();
       const chat = new ChatService(api, 0);
       const response: ChatUploadedFile = {
@@ -210,12 +205,21 @@ export default function chatServiceTest(): void {
         kind: 'file', sha256: TEST_SHA256, deduplicated: false
       };
       api.response = response;
-      const uploaded = await chat.uploadFile('/sandbox/large.part', response.name, TEST_SHA256, response.size);
+      let transferred = 0;
+      let total = 0;
+      const onProgress = (transferredBytes: number, totalBytes: number): void => {
+        transferred = transferredBytes;
+        total = totalBytes;
+      };
+      const uploaded = await chat.uploadFile('/sandbox/large.part', response.name, TEST_SHA256, response.size, onProgress);
       expect(uploaded.id).assertEqual('large-id');
-      const file = api.largeFileFields?.['file'] as rcp.FormFieldFileValue;
+      expect(api.postOptions?.onUploadProgress === onProgress).assertTrue();
+      expect(transferred).assertEqual(8192);
+      expect(total).assertEqual(54000000);
+      const file = api.fileFields?.['file'] as rcp.FormFieldFileValue;
       expect(file.contentOrPath).assertEqual('/sandbox/large.part');
       expect(file.remoteFileName).assertEqual('大文件.zip');
-      expect(api.largeFileFields?.['sha256']).assertEqual(TEST_SHA256);
+      expect(api.fileFields?.['sha256']).assertEqual(TEST_SHA256);
       const headers: BinaryHttpHeaders = { contentType: response.mime, contentSha256: TEST_SHA256 };
       api.response = headers;
       expect((await chat.downloadMessageFileToPath(TEST_CONVERSATION, 5, '/sandbox/download.part')).contentSha256)

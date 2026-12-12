@@ -26,6 +26,7 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   retryUnauthorized?: boolean;
   offloadLargeJson?: boolean;
+  onUploadProgress?: (transferredBytes: number, totalBytes: number) => void;
 }
 
 export class ApiError extends Error {
@@ -118,7 +119,7 @@ export class ApiClient {
       const requestOptions = this.requestOptions(http.RequestMethod.POST, token, 'multipart/form-data',
         options?.timeoutMs ?? FILE_TIMEOUT_MS);
       requestOptions.multiFormDataList = formDataList;
-      return this.parseJson<T>(await this.send(path, requestOptions));
+      return this.parseJson<T>(await this.send(path, requestOptions, options));
     }, options);
   }
 
@@ -295,6 +296,15 @@ export class ApiClient {
     const configuration: rcp.Configuration = {
       transfer: { autoRedirect: false, timeout: { connectMs: timeoutMs, transferMs: timeoutMs } }
     };
+    const onUploadProgress = options?.onUploadProgress;
+    if (method === 'POST' && onUploadProgress !== undefined) {
+      const handler: rcp.HttpEventsHandler = {
+        onUploadProgress: (totalSize: number, transferredSize: number): void => {
+          onUploadProgress(transferredSize, totalSize);
+        }
+      };
+      configuration.tracing = { httpEventsHandler: handler };
+    }
     return new rcp.Request(this.requestUrl(path), method, headers, undefined, undefined, undefined, configuration);
   }
 
@@ -314,15 +324,25 @@ export class ApiClient {
     return response;
   }
 
-  private async send(path: string, requestOptions: http.HttpRequestOptions): Promise<http.HttpResponse> {
+  private async send(path: string, requestOptions: http.HttpRequestOptions,
+    options?: ApiRequestOptions): Promise<http.HttpResponse> {
     const url = this.requestUrl(path);
     const request = http.createHttp();
+    const onUploadProgress = options?.onUploadProgress;
     let response: http.HttpResponse;
     try {
+      if (onUploadProgress !== undefined) {
+        request.on('dataSendProgress', (info: http.DataSendProgressInfo): void => {
+          onUploadProgress(info.sendSize, info.totalSize);
+        });
+      }
       response = await request.request(url, requestOptions);
     } catch (error) {
       throw new ApiError(0, 'network_error', '无法连接服务器，或请求已超时');
     } finally {
+      if (onUploadProgress !== undefined) {
+        request.off('dataSendProgress');
+      }
       request.destroy();
     }
     const status = response.responseCode;

@@ -166,11 +166,24 @@ export struct ChatListView {
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                     .borderRadius(999)
                 }
-                Text(this.getPreviewText(this.getLobbyConversation()!))
+                if (this.store.hasChatDraft(this.getLobbyConversation()!.id)) {
+                  Text() {
+                    Span('[草稿] ')
+                      .fontColor($r('app.color.semantic_danger_text'))
+                      .fontWeight(FontWeight.Medium)
+                    Span(this.store.getChatDraftPreview(this.getLobbyConversation()!.id))
+                      .fontColor($r('app.color.text_muted'))
+                  }
                   .fontSize(13)
-                  .fontColor($r('app.color.text_muted'))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
+                } else {
+                  Text(this.getPreviewText(this.getLobbyConversation()!))
+                    .fontSize(13)
+                    .fontColor($r('app.color.text_muted'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -257,11 +270,24 @@ export struct ChatListView {
                             .fontColor($r('app.color.text_faint'))
                         }
                       }
-                      Text(this.getPreviewText(conv))
+                      if (this.store.hasChatDraft(conv.id)) {
+                        Text() {
+                          Span('[草稿] ')
+                            .fontColor($r('app.color.semantic_danger_text'))
+                            .fontWeight(FontWeight.Medium)
+                          Span(this.store.getChatDraftPreview(conv.id))
+                            .fontColor($r('app.color.text_muted'))
+                        }
                         .fontSize(13)
-                        .fontColor($r('app.color.text_muted'))
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      } else {
+                        Text(this.getPreviewText(conv))
+                          .fontSize(13)
+                          .fontColor($r('app.color.text_muted'))
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
                     }
                     .layoutWeight(1)
                     .alignItems(HorizontalAlign.Start)
@@ -296,7 +322,8 @@ export struct ChatListView {
                       .margin({ left: 70, right: 14 })
                   }
                 }
-              }, (conv: ChatConversationSummary) => `${conv.id}:${conv.lastMessageAt ?? ''}:${conv.unreadCount}`)
+              }, (conv: ChatConversationSummary) =>
+                `${conv.id}:${conv.lastMessageAt ?? ''}:${conv.unreadCount}:${this.store.getChatDraftPreview(conv.id)}`)
             }
             .width('100%')
             .backgroundColor($r('app.color.bg_surface'))

@@ -7,11 +7,11 @@
         "material": {
           "certpath": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.cer",
           "keyAlias": "debugKey",
-          "keyPassword": "0000001B6795828D54DC581D3FC1420108738F02C3DCAE5FACC9B3414277A8B3D024BBBCC7FC2BBEF05DC4",
+          "keyPassword": "0000001A41CE3C9532C2CEE29BF12B00DB0B8C557728C28BBE03CF232426A5933E7393FD4C44DEBC143A",
           "profile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zhouyilong/.ohos/config/default_task-reminder-harmony_65tsMJDVZ42b9WAvFESlxAE72SQvWZJ4POffhO-IAXY=.p12",
-          "storePassword": "0000001B16FD15D9FA4B44687871D528F1C83A2C93D2E6F77EB20DCC4B3242508D226ACB6990009CFB4DD5"
+          "storePassword": "0000001ACAFE3C798592BAECBA6F4A97ECA35B40F638326AEA228D93611B5374A54053B7E3BC10E3084F"
         }
       },
       {
@@ -20,11 +20,11 @@
         "material": {
           "certpath": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminder.cer",
           "keyAlias": "taskreminderharmony",
-          "keyPassword": "00000019224264C7D78EC914DE88E9EE0B063183B12127FE7DD5EF2D6B14AD2B96F4E35EDB1DB6B83C",
+          "keyPassword": "000000199D94985E9377128AD2D991B166E8E3C61ABDD43C593199B3DAC2D55FD2A612C1276D14F64C",
           "profile": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminderRelease.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/Users/zhouyilong/Workspace/my/taskReminder/taskReminder.p12",
-          "storePassword": "0000001905F90089EFF987BFAC1E835A2B76EAA8B6E7A8B7DEE5154FEF30E660C6299A4F388C983911"
+          "storePassword": "00000019A759BE070C92BCF47D2724C03DEA6C07B52B102D818A1309EA7274BC340FDF2E1B085FA7AD"
         }
       }
     ],

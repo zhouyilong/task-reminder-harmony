@@ -1,7 +1,6 @@
-import { http } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { isSha256Hex, normalizeFileName } from '../../common/chatFiles';
-import { DEFAULT_CHAT_FILE_MAX_BYTES, MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
+import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
 import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
 import {
@@ -9,7 +8,7 @@ import {
   ChatFileLookupRequest, ChatMember, ChatMessage,
   ChatMessagePage, ChatReplyPreview, ChatSearchPage, ClearChatResponse, CreateGroupChatRequest,
   HideChatMessagesRequest, HideChatMessagesResponse, MarkChatReadRequest, MarkChatReadResponse, OpenDirectChatRequest,
-  ChatUploadedFile, SendChatMessageRequest, UpdateChatConversationRequest
+  ChatUploadedFile, SendChatMessageRequest, TransferProgressCallback, UpdateChatConversationRequest
 } from '../../models/chatModels';
 import { ChatMessageType, isAttachmentMessageType } from '../../models/kinds';
 import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../http/ApiClient';
@@ -192,22 +191,14 @@ export class ChatService {
     }
   }
 
-  async uploadFile(filePath: string, fileName: string, sha256: string, size: number = 0): Promise<ChatUploadedFile> {
-    const name = normalizeFileName(fileName);
-    // Network Kit buffers file parts that specify remoteFileName.
-    if (size > DEFAULT_CHAT_FILE_MAX_BYTES) {
-      const file: rcp.FormFieldFileValue = {
-        contentOrPath: filePath, remoteFileName: name, contentType: 'application/octet-stream'
-      };
-      const fields: rcp.MultipartFormFields = { 'sha256': sha256, 'file': file };
-      return this.validateUploadedFile(await this.api.postFileMultipartJson<ChatUploadedFile>(FILES, fields));
-    }
-    const form: http.MultiFormData[] = [
-      { name: 'sha256', contentType: 'text/plain', data: sha256 },
-      { name: 'file', contentType: 'application/octet-stream', filePath: filePath,
-        remoteFileName: name }
-    ];
-    return this.validateUploadedFile(await this.api.postMultipartJson<ChatUploadedFile>(FILES, form));
+  async uploadFile(filePath: string, fileName: string, sha256: string, size: number = 0,
+    onProgress?: TransferProgressCallback): Promise<ChatUploadedFile> {
+    const file: rcp.FormFieldFileValue = {
+      contentOrPath: filePath, remoteFileName: normalizeFileName(fileName), contentType: 'application/octet-stream'
+    };
+    const fields: rcp.MultipartFormFields = { 'sha256': sha256, 'file': file };
+    const options: ApiRequestOptions | undefined = onProgress === undefined ? undefined : { onUploadProgress: onProgress };
+    return this.validateUploadedFile(await this.api.postFileMultipartJson<ChatUploadedFile>(FILES, fields, options));
   }
 
   async downloadMessageFile(conversationId: string, messageId: number): Promise<BinaryHttpResponse> {

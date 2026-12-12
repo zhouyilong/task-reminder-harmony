@@ -924,14 +924,10 @@ export struct InventoryBrowsePane {
     }
     .width('100%')
     .height('100%')
-    .bindSheet(this.showBatchMovePicker, this.buildBatchMoveSheet(), {
+    .bindSheet(this.showBatchMovePicker!!, this.buildBatchMoveSheet(), {
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
       backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        this.showBatchMovePicker = false;
-        action.dismiss();
-      },
       onDisappear: () => {
         this.showBatchMovePicker = false;
       }

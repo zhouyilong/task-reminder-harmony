@@ -249,6 +249,14 @@
       "value": "#24FFFFFF"
     },
     {
+      "name": "chat_upload_scrim",
+      "value": "#A6050912"
+    },
+    {
+      "name": "chat_progress_track_on_brand",
+      "value": "#45FFFFFF"
+    },
+    {
       "name": "media_viewer_bg",
       "value": "#FF050912"
     },

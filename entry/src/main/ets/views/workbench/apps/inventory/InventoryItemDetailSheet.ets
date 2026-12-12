@@ -244,22 +244,6 @@ export struct InventoryItemDetailSheet {
   }
 
   @Builder
-  private buildMoveSheet() {
-    InventoryLocationPickerSheet({
-      title: '移动到位置',
-      selectedId: this.getItem()?.locationId ?? null,
-      allowUnplaced: true,
-      unplacedLabel: '未放置',
-      onSelect: (id: string | null) => {
-        this.moveItem(id);
-      },
-      onClose: () => {
-        this.showMovePicker = false;
-      }
-    })
-  }
-
-  @Builder
   private buildMetaCell(label: string, value: string, highlight: boolean = false) {
     Column({ space: 3 }) {
       Text(label)
@@ -280,7 +264,8 @@ export struct InventoryItemDetailSheet {
   }
 
   build() {
-    Column({ space: 12 }) {
+    Stack() {
+      Column({ space: 12 }) {
       if (this.getItem() === null) {
         Column({ space: 10 }) {
           Text('物品已不存在')
@@ -695,20 +680,28 @@ export struct InventoryItemDetailSheet {
         .scrollBar(BarState.Off)
       }
     }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 16 })
+      .visibility(this.showMovePicker ? Visibility.None : Visibility.Visible)
+
+      if (this.showMovePicker) {
+        InventoryLocationPickerSheet({
+          title: '移动到位置',
+          selectedId: this.getItem()?.locationId ?? null,
+          allowUnplaced: true,
+          unplacedLabel: '未放置',
+          showBackButton: true,
+          onSelect: (id: string | null) => {
+            this.moveItem(id);
+          },
+          onClose: () => {
+            this.showMovePicker = false;
+          }
+        })
+      }
+    }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 16 })
-    .bindSheet(this.showMovePicker, this.buildMoveSheet(), {
-      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
-      dragBar: true,
-      backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        this.showMovePicker = false;
-        action.dismiss();
-      },
-      onDisappear: () => {
-        this.showMovePicker = false;
-      }
-    })
   }
 }

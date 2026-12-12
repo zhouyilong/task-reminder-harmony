@@ -46,7 +46,9 @@ export struct InventoryAppView {
 
   @Local activeTab: string = 'browse';
   @Local currentLocationId: string | null = null;
+  @Local sheetOpen: boolean = false;
   @Local activeSheet: ActiveSheetKind = 'none';
+  @Local sheetSessionId: number = 0;
   @Local showMoreActions: boolean = false;
 
   @Local detailItemId: string = '';
@@ -57,6 +59,8 @@ export struct InventoryAppView {
 
   @Local previewPhotos: InventoryPhoto[] = [];
   @Local previewIndex: number = 0;
+
+  private sheetVisibleCount: number = 0;
 
   aboutToAppear(): void {
     this.invStore.init().catch(() => {});
@@ -70,11 +74,21 @@ export struct InventoryAppView {
     }
   }
 
-  private closeSheet(): void {
+  private openSheet(kind: ActiveSheetKind): void {
+    this.sheetSessionId++;
+    this.activeSheet = kind;
+    this.sheetOpen = true;
+  }
+
+  private resetSheetState(): void {
     this.activeSheet = 'none';
     this.detailItemId = '';
     this.editingItem = null;
     this.editingLocation = null;
+  }
+
+  private closeSheet(): void {
+    this.sheetOpen = false;
   }
 
   private openAddItem(): void {
@@ -83,30 +97,30 @@ export struct InventoryAppView {
       return;
     }
     this.editingItem = null;
-    this.activeSheet = 'itemEditor';
+    this.openSheet('itemEditor');
   }
 
   private openItemDetail(itemId: string): void {
     this.detailItemId = itemId;
-    this.activeSheet = 'itemDetail';
+    this.openSheet('itemDetail');
   }
 
   private openEditItem(item: InventoryItem): void {
     this.detailItemId = '';
     this.editingItem = item;
-    this.activeSheet = 'itemEditor';
+    this.openSheet('itemEditor');
   }
 
   private openCreateLocation(parentId: string | null): void {
     this.editingLocation = null;
     this.locationParentId = parentId;
-    this.activeSheet = 'locationEditor';
+    this.openSheet('locationEditor');
   }
 
   private openEditLocation(loc: InventoryLocation): void {
     this.editingLocation = loc;
     this.locationParentId = loc.parentId;
-    this.activeSheet = 'locationEditor';
+    this.openSheet('locationEditor');
   }
 
   private async exportCsv(): Promise<void> {
@@ -139,7 +153,7 @@ export struct InventoryAppView {
           this.closeSheet();
         },
         onOpenCreateFamily: () => {
-          this.activeSheet = 'createFamily';
+          this.openSheet('createFamily');
         }
       })
     } else if (this.activeSheet === 'createFamily') {
@@ -164,6 +178,7 @@ export struct InventoryAppView {
       InventoryItemEditorSheet({
         editingItem: this.editingItem,
         initialLocationId: this.currentLocationId === INVENTORY_UNPLACED ? null : this.currentLocationId,
+        sessionKey: this.sheetSessionId,
         onClose: () => {
           this.closeSheet();
         },
@@ -192,6 +207,7 @@ export struct InventoryAppView {
       InventoryLocationEditorSheet({
         editingLocation: this.editingLocation,
         initialParentId: this.locationParentId,
+        sessionKey: this.sheetSessionId,
         onClose: () => {
           this.closeSheet();
         },
@@ -306,7 +322,7 @@ export struct InventoryAppView {
             .borderRadius(999)
             .border({ width: 1, color: $r('app.color.border_subtle') })
             .onClick(() => {
-              this.activeSheet = 'spaces';
+              this.openSheet('spaces');
             })
 
             Blank()
@@ -345,7 +361,7 @@ export struct InventoryAppView {
                 .border({ width: 1, color: $r('app.color.border_subtle') })
                 .onClick(() => {
                   this.showMoreActions = false;
-                  this.activeSheet = 'categories';
+                  this.openSheet('categories');
                 })
               Text('回收站')
                 .fontSize(12)
@@ -356,7 +372,7 @@ export struct InventoryAppView {
                 .border({ width: 1, color: $r('app.color.border_subtle') })
                 .onClick(() => {
                   this.showMoreActions = false;
-                  this.activeSheet = 'trash';
+                  this.openSheet('trash');
                 })
               Text('导出 CSV')
                 .fontSize(12)
@@ -478,7 +494,7 @@ export struct InventoryAppView {
             } else if (this.activeTab === 'family') {
               InventoryFamilyPane({
                 onOpenCreateFamily: () => {
-                  this.activeSheet = 'createFamily';
+                  this.openSheet('createFamily');
                 },
                 onExportCsv: () => {
                   this.exportCsv();
@@ -547,16 +563,19 @@ export struct InventoryAppView {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
-    .bindSheet(this.activeSheet !== 'none', this.buildActiveSheet(), {
+    .bindSheet(this.sheetOpen!!, this.buildActiveSheet(), {
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
       backgroundColor: $r('app.color.bg_surface'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        this.closeSheet();
-        action.dismiss();
+      onWillAppear: () => {
+        this.sheetVisibleCount++;
       },
       onDisappear: () => {
-        this.closeSheet();
+        this.sheetVisibleCount = Math.max(0, this.sheetVisibleCount - 1);
+        if (this.sheetVisibleCount === 0) {
+          this.sheetOpen = false;
+          this.resetSheetState();
+        }
       }
     })
   }

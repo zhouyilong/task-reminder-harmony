@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages, removeDeliveredPendingChat,
-  removePendingChatById, setPendingChatStatus, updatePendingChatAttachment
+  removePendingChatById, setPendingChatStatus, updatePendingChatAttachment, updatePendingChatUploadProgress
 } from '../main/ets/common/chatHistory';
-import { ChatMessage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage } from '../main/ets/models/chatModels';
+import {
+  ChatMessage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage, UploadProgressSnapshot
+} from '../main/ets/models/chatModels';
 
 function message(id: number, content: string = ''): ChatMessage {
   return {
@@ -40,6 +42,49 @@ export default function chatHistoryTest(): void {
       expect(failedPendingChatMessages(retry).length).assertEqual(0);
     });
 
+    it('tracksQueuedUploadsImmutablyAndResetsUnfinishedRetries', 0, (): void => {
+      const pending = pendingMessage('photo');
+      pending.msgType = 'image';
+      pending.attachment = {
+        kind: 'image', name: '照片.png', size: 190, localPath: '/sandbox/image', sha256: 'a'.repeat(64), uploaded: null
+      };
+      const queued = setPendingChatStatus([pending, pendingMessage('text')], 'photo', 'queued');
+      expect(queued[0].status).assertEqual('queued');
+      expect(queued[0].attachment?.uploadPhase).assertEqual('queued');
+      expect(queued[0].attachment?.uploadedBytes).assertEqual(0);
+      expect(queued[0].attachment?.uploadTotalBytes).assertEqual(190);
+      const sending = setPendingChatStatus(queued, 'photo', 'sending');
+      expect(sending[0].status).assertEqual('sending');
+      expect(sending[0].attachment?.uploadPhase).assertEqual('uploading');
+      const snapshot: UploadProgressSnapshot = { progress: 50, transferredBytes: 100, totalBytes: 200 };
+      const uploading = updatePendingChatUploadProgress(sending, 'photo', snapshot);
+      expect(sending[0].attachment?.uploadProgress === undefined).assertTrue();
+      expect(uploading[0].attachment?.uploadProgress).assertEqual(50);
+      expect(uploading[0].attachment?.uploadedBytes).assertEqual(100);
+      expect(uploading[0].attachment?.uploadTotalBytes).assertEqual(200);
+      expect(uploading[1] === sending[1]).assertTrue();
+      expect(updatePendingChatUploadProgress(uploading, 'photo', snapshot) === uploading).assertTrue();
+      const moreBytes: UploadProgressSnapshot = { progress: 50, transferredBytes: 101, totalBytes: 200 };
+      const advanced = updatePendingChatUploadProgress(uploading, 'photo', moreBytes);
+      expect(advanced[0].attachment?.uploadedBytes).assertEqual(101);
+      expect(uploading[0].attachment?.uploadedBytes).assertEqual(100);
+      expect(updatePendingChatUploadProgress(uploading, 'missing', snapshot) === uploading).assertTrue();
+      expect(updatePendingChatUploadProgress(uploading, 'text', snapshot) === uploading).assertTrue();
+      const complete: UploadProgressSnapshot = { progress: 100, transferredBytes: 200, totalBytes: 200 };
+      const confirming = updatePendingChatUploadProgress(uploading, 'photo', complete);
+      expect(confirming[0].attachment?.uploadPhase).assertEqual('confirming');
+      const override = updatePendingChatUploadProgress(confirming, 'photo', complete, 'uploading');
+      expect(override[0].attachment?.uploadPhase).assertEqual('uploading');
+      const failed = setPendingChatStatus(confirming, 'photo', 'failed', '连接中断');
+      expect(failed[0].attachment === confirming[0].attachment).assertTrue();
+      const retry = setPendingChatStatus(failed, 'photo', 'queued');
+      expect(retry[0].errorMessage).assertEqual('');
+      expect(retry[0].attachment?.uploadPhase).assertEqual('queued');
+      expect(retry[0].attachment?.uploadProgress === undefined).assertTrue();
+      expect(retry[0].attachment?.uploadedBytes).assertEqual(0);
+      expect(retry[0].attachment?.uploadTotalBytes).assertEqual(190);
+    });
+
     it('preservesUploadedAttachmentsAndTheMessageIdDuringRetry', 0, (): void => {
       const pending = pendingMessage('file-message');
       pending.msgType = 'file';
@@ -61,7 +106,16 @@ export default function chatHistoryTest(): void {
       expect(queue[0].attachment?.uploaded).assertNull();
       expect(cached[0].status).assertEqual('sending');
       const failed = setPendingChatStatus(cached, 'file-message', 'failed', '消息发送失败');
-      const retry = setPendingChatStatus(failed, 'file-message', 'sending');
+      expect(failed[0].attachment?.uploaded === uploaded).assertTrue();
+      const queued = setPendingChatStatus(failed, 'file-message', 'queued');
+      expect(queued[0].attachment?.uploadPhase).assertEqual('uploaded');
+      const retry = setPendingChatStatus(queued, 'file-message', 'sending');
+      expect(retry[0].attachment?.uploadPhase).assertEqual('uploaded');
+      expect(retry[0].attachment?.uploadProgress).assertEqual(100);
+      expect(retry[0].attachment?.uploadedBytes).assertEqual(7);
+      expect(retry[0].attachment?.uploadTotalBytes).assertEqual(7);
+      const late: UploadProgressSnapshot = { progress: 20, transferredBytes: 2, totalBytes: 10 };
+      expect(updatePendingChatUploadProgress(retry, 'file-message', late) === retry).assertTrue();
       expect(retry[0].attachment?.uploaded?.id).assertEqual('file-id');
       expect(retry[0].attachment?.localPath).assertEqual('/sandbox/file');
       expect(retry[0].msgType).assertEqual('file');
