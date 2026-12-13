@@ -52,6 +52,8 @@ export class AuthService {
         !result.authFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.workbenchFeatures !== undefined && (!Array.isArray(result.workbenchFeatures) ||
         !result.workbenchFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
+      (result.readingFeatures !== undefined && (!Array.isArray(result.readingFeatures) ||
+        !result.readingFeatures.every((feature: string): boolean => typeof feature === 'string'))) ||
       (result.inventoryFeatures !== undefined && (!Array.isArray(result.inventoryFeatures) ||
         !result.inventoryFeatures.every((feature: string): boolean => typeof feature === 'string')))) {
       throw this.invalidResponse();
@@ -61,13 +63,14 @@ export class AuthService {
     result.syncFeatures = normalizeSyncFeatures(result.syncFeatures);
     result.authFeatures = normalizeSyncFeatures(result.authFeatures);
     result.workbenchFeatures = normalizeSyncFeatures(result.workbenchFeatures);
+    result.readingFeatures = normalizeSyncFeatures(result.readingFeatures);
     result.inventoryFeatures = normalizeSyncFeatures(result.inventoryFeatures);
     result.inventoryPhotoMaxBytes = normalizeInventoryPhotoMaxBytes(result.inventoryPhotoMaxBytes);
     result.chatFileLimits = normalizeChatFileLimits(result.chatFileLimits);
     if (normalized === this.prefs.getSnapshot().serverUrl) {
       await this.prefs.setServerCapabilities(normalized, result.chatEnabled, result.syncFeatures,
         result.chatFeatures, result.chatFileLimits, result.authFeatures, result.workbenchFeatures,
-        result.inventoryFeatures, result.inventoryPhotoMaxBytes);
+        result.inventoryFeatures, result.inventoryPhotoMaxBytes, result.readingFeatures);
     }
     return result;
   }

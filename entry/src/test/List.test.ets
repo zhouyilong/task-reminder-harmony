@@ -6,6 +6,8 @@ import chatNotificationTest from './ChatNotification.test';
 import chatThumbnailTest from './ChatThumbnail.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
+import readingLogicTest from './ReadingLogic.test';
+import readingServiceTest from './ReadingService.test';
 import inventoryLogicTest from './InventoryLogic.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
@@ -61,5 +63,7 @@ export default function testsuite(): void {
   reviewTest();
   workbenchCatalogTest();
   inventoryLogicTest();
+  readingLogicTest();
+  readingServiceTest();
   workbenchAppsTest();
 }

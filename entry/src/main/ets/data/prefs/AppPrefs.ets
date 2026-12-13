@@ -30,6 +30,7 @@ export interface AppPrefsSnapshot {
   syncFeatures: string[];
   authFeatures: string[];
   workbenchFeatures: string[];
+  readingFeatures: string[];
   inventoryFeatures: string[];
   inventoryPhotoMaxBytes: number | null;
   showCalendarLunar: boolean;
@@ -73,6 +74,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   syncFeatures: [],
   authFeatures: [],
   workbenchFeatures: [],
+  readingFeatures: [],
   inventoryFeatures: [],
   inventoryPhotoMaxBytes: null,
   showCalendarLunar: true,
@@ -131,6 +133,7 @@ export class AppPrefs {
         settings.syncFeatures = [];
         settings.authFeatures = [];
         settings.workbenchFeatures = [];
+        settings.readingFeatures = [];
         settings.inventoryFeatures = [];
         settings.inventoryPhotoMaxBytes = null;
         settings.activeUserId = '';
@@ -211,7 +214,8 @@ export class AppPrefs {
 
   setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
     chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[],
-    workbenchFeatures?: string[], inventoryFeatures?: string[], inventoryPhotoMaxBytes?: number | null): Promise<void> {
+    workbenchFeatures?: string[], inventoryFeatures?: string[], inventoryPhotoMaxBytes?: number | null,
+    readingFeatures?: string[]): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
     const normalizedAuthFeatures = normalizeSyncFeatures(authFeatures);
     return this.change((settings: AppPrefsSnapshot) => {
@@ -222,6 +226,7 @@ export class AppPrefs {
         settings.syncFeatures = normalized;
         settings.authFeatures = normalizedAuthFeatures;
         settings.workbenchFeatures = normalizeSyncFeatures(workbenchFeatures);
+        settings.readingFeatures = normalizeSyncFeatures(readingFeatures);
         settings.inventoryFeatures = normalizeSyncFeatures(inventoryFeatures);
         settings.inventoryPhotoMaxBytes = normalizeInventoryPhotoMaxBytes(inventoryPhotoMaxBytes);
       }
@@ -286,6 +291,7 @@ export class AppPrefs {
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
       authFeatures: normalizeSyncFeatures(data.authFeatures),
       workbenchFeatures: normalizeSyncFeatures(data.workbenchFeatures),
+      readingFeatures: normalizeSyncFeatures(data.readingFeatures),
       inventoryFeatures: normalizeSyncFeatures(data.inventoryFeatures),
       inventoryPhotoMaxBytes: normalizeInventoryPhotoMaxBytes(data.inventoryPhotoMaxBytes),
       showCalendarLunar: data.showCalendarLunar !== false,

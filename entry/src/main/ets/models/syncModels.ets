@@ -16,6 +16,7 @@ export interface HealthResponse {
   syncFeatures?: string[];
   authFeatures?: string[];
   workbenchFeatures?: string[];
+  readingFeatures?: string[];
   inventoryFeatures?: string[];
   inventoryPhotoMaxBytes?: number | null;
 }

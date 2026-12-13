@@ -307,6 +307,26 @@
     {
       "name": "qr_fg",
       "value": "#000000"
+    },
+    {
+      "name": "reading_heat_0",
+      "value": "#EDF2F7"
+    },
+    {
+      "name": "reading_heat_1",
+      "value": "#D1F3E0"
+    },
+    {
+      "name": "reading_heat_2",
+      "value": "#8CE0B4"
+    },
+    {
+      "name": "reading_heat_3",
+      "value": "#3FC07E"
+    },
+    {
+      "name": "reading_heat_4",
+      "value": "#168F52"
     }
   ]
 }

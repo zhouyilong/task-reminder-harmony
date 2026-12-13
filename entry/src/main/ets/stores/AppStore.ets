@@ -10,7 +10,8 @@ import {
 } from '../common/chatHistory';
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
-  INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
+  INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
+  SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
   WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT, WORKBENCH_PROTOCOL_VERSION
 } from '../common/constants';
@@ -22,6 +23,7 @@ import { Logger } from '../common/logger';
 import { normalizeMessageContent, normalizeProject, normalizeStickyColor, tagsToDb } from '../common/normalize';
 import { NotificationTarget, parseTargetUri } from '../common/notificationTarget';
 import { formatQrLoginError, parseQrLoginContent } from '../common/qrLogin';
+import { readingReminderDraft } from '../common/readingLogic';
 import { quadrantChange, quadrantDefaults, QuadrantKey } from '../common/quadrant';
 import {
   advanceReviewState, buildReviewData, DEFAULT_REVIEW_PREFS, isReviewEmpty, parseReviewState, pendingReview,
@@ -45,6 +47,7 @@ import {
   ChatEventPayload, ChatFileLimits, ChatMessage, ChatMessagePage, ChatReplyPreview, ChatSearchPage, ChatUploadedFile,
   PendingChatAttachment, PendingChatMessage, SendChatMessageRequest
 } from '../models/chatModels';
+import { ReadingDailyReminderRequest, ReadingEventPayload } from '../models/readingModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import {
   ChatConversationKind, ChatMessageType, SyncStatusCode, SyncStatusCodeValue, TaskStatus, ThemeMode, ThemeModeValue
@@ -59,6 +62,7 @@ import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
+import { ReadingStore } from './ReadingStore';
 import { InventoryStore } from './InventoryStore';
 
 const STORE_KEY: string = 'TaskReminderAppStore';
@@ -150,6 +154,7 @@ export class AppStore {
   @Trace loadingAuthSessions: boolean = false;
 
   @Trace workbenchFeatures: string[] = [];
+  @Trace readingFeatures: string[] = [];
   @Trace inventoryFeatures: string[] = [];
   @Trace inventoryPhotoMaxBytes: number | null = null;
   @Trace workbenchAppBadges: Record<string, number> = {};
@@ -287,7 +292,7 @@ export class AppStore {
       },
       onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
         chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
-        inventoryPhotoMaxBytes: number | null): void => {
+        inventoryPhotoMaxBytes: number | null, readingFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
@@ -295,6 +300,13 @@ export class AppStore {
         this.chatFileLimits = chatFileLimits;
         this.authFeatures = authFeatures;
         this.workbenchFeatures = workbenchFeatures;
+        const hadReading = this.supportsReadingFeature(READING_FEATURE_CORE);
+        this.readingFeatures = readingFeatures;
+        if (hadReading && !this.supportsReadingFeature(READING_FEATURE_CORE)) {
+          this.clearReadingSession();
+        } else if (!hadReading && this.loggedIn && this.supportsReadingFeature(READING_FEATURE_CORE)) {
+          ReadingStore.obtain().init().catch(() => {});
+        }
         const hadInventory = this.supportsInventoryFeature(INVENTORY_FEATURE_CORE);
         this.inventoryFeatures = inventoryFeatures;
         this.inventoryPhotoMaxBytes = inventoryPhotoMaxBytes;
@@ -309,6 +321,9 @@ export class AppStore {
         if (becameAvailable && this.loggedIn) {
           this.refreshConversations().catch(() => {});
         }
+      },
+      onReadingEvent: (event: ReadingEventPayload | null): void => {
+        ReadingStore.obtain().handleEvent(event).catch(() => {});
       },
       onInventoryEvent: (event: InventoryEventPayload | null): void => {
         InventoryStore.obtain().handleEvent(event).catch(() => {});
@@ -341,6 +356,7 @@ export class AppStore {
       },
       onChatAccountClosed: (): void => {
         this.clearInventorySession();
+        this.clearReadingSession();
         this.clearWorkbenchSession();
         this.clearChatSession();
         this.clearAuthSessions();
@@ -418,6 +434,7 @@ export class AppStore {
     if (this.serverUrl !== snap.serverUrl || this.userId !== snap.activeUserId) {
       this.clearAuthSessions();
       this.clearInventorySession();
+      this.clearReadingSession();
     }
     this.serverUrl = snap.serverUrl;
     this.deviceId = snap.deviceId;
@@ -435,6 +452,10 @@ export class AppStore {
     this.syncFeatures = snap.syncFeatures;
     this.authFeatures = snap.authFeatures;
     this.workbenchFeatures = snap.workbenchFeatures;
+    if (this.supportsReadingFeature(READING_FEATURE_CORE) && !snap.readingFeatures.includes(READING_FEATURE_CORE)) {
+      this.clearReadingSession();
+    }
+    this.readingFeatures = snap.readingFeatures;
     this.inventoryFeatures = snap.inventoryFeatures;
     this.inventoryPhotoMaxBytes = snap.inventoryPhotoMaxBytes;
     this.showCalendarLunar = snap.showCalendarLunar;
@@ -445,6 +466,9 @@ export class AppStore {
     this.chatSoundEnabled = snap.chatSoundEnabled;
     this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
+    if (this.loggedIn && this.supportsReadingFeature(READING_FEATURE_CORE)) {
+      ReadingStore.obtain().init().catch(() => {});
+    }
     if (this.loggedIn && this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
       InventoryStore.obtain().init().catch(() => {});
     }
@@ -455,6 +479,10 @@ export class AppStore {
 
   supportsWorkbenchFeature(feature: string): boolean {
     return this.workbenchFeatures.includes(feature);
+  }
+
+  supportsReadingFeature(feature: string): boolean {
+    return this.readingFeatures.includes(feature);
   }
 
   supportsInventoryFeature(feature: string): boolean {
@@ -495,10 +523,16 @@ export class AppStore {
 
   private clearInventorySession(): void {
     InventoryStore.obtain().reset();
-    if (Object.keys(this.workbenchAppBadges).length > 0) {
-      this.workbenchAppBadges = {};
-      this.workbenchBadgeVersion++;
-    }
+    this.setWorkbenchAppBadge('inventory', 0);
+  }
+
+  private clearReadingSession(): void {
+    ReadingStore.obtain().reset();
+    this.setWorkbenchAppBadge('reading', 0);
+  }
+
+  async createReadingDailyReminder(request: ReadingDailyReminderRequest): Promise<SyncRecurringTaskRow> {
+    return this.createRecurring(readingReminderDraft(request));
   }
 
   loadWorkbench(force: boolean = false): Promise<void> {
@@ -1068,6 +1102,7 @@ export class AppStore {
   }
 
   private clearLocalData(): void {
+    this.clearReadingSession();
     this.clearInventorySession();
     this.clearChatSession();
     this.clearAuthSessions();

@@ -1,6 +1,8 @@
 import { http } from '@kit.NetworkKit';
 import { API_PREFIX } from '../../common/constants';
 import { Logger } from '../../common/logger';
+import { ReadingEventPayload } from '../../models/readingModels';
+import { parseReadingEvent } from '../reading/readingResponses';
 import { InventoryEventPayload } from '../../models/inventoryModels';
 import { SyncEventPayload } from '../../models/syncModels';
 import { WorkbenchEventPayload } from '../../models/workbenchModels';
@@ -20,6 +22,7 @@ interface StreamHeaders {
 export interface SseListeners {
   onSyncEvent?: (event: SyncEventPayload) => void;
   onChatEvent?: (data: string) => void;
+  onReadingEvent?: (event: ReadingEventPayload) => void;
   onInventoryEvent?: (event: InventoryEventPayload) => void;
   onWorkbenchEvent?: (catalogVersion: number) => void;
   onStateChange?: (connected: boolean, reason?: string) => void;
@@ -137,6 +140,14 @@ export class SseClient {
           if (event !== null && Number.isSafeInteger(event.catalogVersion) && event.catalogVersion >= 0) {
             this.setConnected(true);
             this.listeners.onWorkbenchEvent?.(event.catalogVersion);
+          }
+          break;
+        }
+        case 'reading': {
+          const event = parseReadingEvent(frame.data);
+          if (event !== null) {
+            this.setConnected(true);
+            this.listeners.onReadingEvent?.(event);
           }
           break;
         }

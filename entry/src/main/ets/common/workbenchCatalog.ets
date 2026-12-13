@@ -28,6 +28,19 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
     minClientVersion: '3.2.9'
   },
   {
+    key: 'reading',
+    kind: WORKBENCH_APP_KIND_BUILTIN,
+    name: '阅读成长',
+    description: '读书计划与每日打卡，可为孩子代管',
+    keywords: ['阅读', '读书', '计划', '打卡', '孩子', '书架', 'ydcz'],
+    category: 'life',
+    icon: 'book',
+    color: 'green',
+    sortOrder: 6,
+    featured: true,
+    minClientVersion: '3.2.14'
+  },
+  {
     key: 'workday-calc',
     kind: WORKBENCH_APP_KIND_BUILTIN,
     name: '工作日计算',

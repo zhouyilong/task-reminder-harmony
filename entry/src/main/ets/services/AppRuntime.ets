@@ -34,6 +34,10 @@ import { AuthService } from './auth/AuthService';
 import { ChatFileManager } from './chat/ChatFileManager';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
+import { ReadingEventPayload } from '../models/readingModels';
+import { ReadingCacheManager } from './reading/ReadingCacheManager';
+import { ReadingCoverManager } from './reading/ReadingCoverManager';
+import { ReadingService } from './reading/ReadingService';
 import { InventoryCacheManager } from './inventory/InventoryCacheManager';
 import { InventoryPhotoManager } from './inventory/InventoryPhotoManager';
 import { InventoryService } from './inventory/InventoryService';
@@ -52,7 +56,8 @@ export interface RuntimeCallbacks {
   onDataChanged?: () => void;
   onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
     chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
-    inventoryPhotoMaxBytes: number | null) => void;
+    inventoryPhotoMaxBytes: number | null, readingFeatures: string[]) => void;
+  onReadingEvent?: (event: ReadingEventPayload | null) => void;
   onInventoryEvent?: (event: InventoryEventPayload | null) => void;
   onWorkbenchChanged?: () => void;
   onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
@@ -114,6 +119,9 @@ export class AppRuntime {
   private readonly auth = new AuthService(this.api, this.prefs, new TokenVault(), () => this.handleAuthRequired());
   private readonly chat = new ChatService(this.api);
   private readonly workbench = new WorkbenchService(this.api);
+  private readonly reading = new ReadingService(this.api);
+  private readonly readingCovers = new ReadingCoverManager(this.reading);
+  private readonly readingCache = new ReadingCacheManager();
   private readonly inventory = new InventoryService(this.api);
   private readonly inventoryPhotos = new InventoryPhotoManager(this.inventory);
   private readonly inventoryCache = new InventoryCacheManager();
@@ -145,6 +153,8 @@ export class AppRuntime {
       }
       this.context = context;
       this.chatFiles.init(context.cacheDir);
+      this.readingCovers.init(context.cacheDir);
+      this.readingCache.init(context.cacheDir);
       this.inventoryPhotos.init(context.cacheDir);
       this.inventoryCache.init(context.cacheDir);
       await this.prefs.init(context);
@@ -203,7 +213,7 @@ export class AppRuntime {
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
         settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
-        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes));
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -230,11 +240,11 @@ export class AppRuntime {
       await this.prefs.setServerUrl(normalized);
       await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
         health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures, health.workbenchFeatures,
-        health.inventoryFeatures, health.inventoryPhotoMaxBytes);
+        health.inventoryFeatures, health.inventoryPhotoMaxBytes, health.readingFeatures);
       const settings = this.prefs.getSnapshot();
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
         settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
-        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes));
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -365,6 +375,18 @@ export class AppRuntime {
 
   getWorkbenchService(): WorkbenchService {
     return this.workbench;
+  }
+
+  getReadingService(): ReadingService {
+    return this.reading;
+  }
+
+  getReadingCoverManager(): ReadingCoverManager {
+    return this.readingCovers;
+  }
+
+  getReadingCacheManager(): ReadingCacheManager {
+    return this.readingCache;
   }
 
   getInventoryService(): InventoryService {
@@ -629,6 +651,7 @@ export class AppRuntime {
     const account = this.account;
     this.account = null;
     this.chatFiles.resetSession();
+    this.readingCovers.resetSession();
     this.inventoryPhotos.resetSession();
     this.syncOfflineReason = '';
     this.sseOfflineReason = '';
@@ -687,6 +710,7 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
         }
       },
@@ -710,7 +734,13 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
+        }
+      },
+      onReadingEvent: (event: ReadingEventPayload) => {
+        if (this.account === account) {
+          this.notify(() => this.callbacks.onReadingEvent?.(event));
         }
       },
       onInventoryEvent: (event: InventoryEventPayload) => {
