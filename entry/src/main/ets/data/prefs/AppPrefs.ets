@@ -3,10 +3,11 @@ import { preferences } from '@kit.ArkData';
 import { normalizeChatFileLimits } from '../../common/chatFiles';
 import { normalizeRecentEmojis } from '../../common/emoji';
 import { ChatFileLimits } from '../../models/chatModels';
-import { DEFAULT_SERVER_URL, DEVICE_ID_PREFIX } from '../../common/constants';
+import { DEFAULT_SERVER_URL, DEVICE_ID_PREFIX, WORKBENCH_DEFAULT_MAX_TABS } from '../../common/constants';
 import { normalizeServerUrl } from '../../common/normalize';
 import { DEFAULT_REVIEW_PREFS, normalizeReviewPrefs, ReviewPrefs } from '../../common/review';
 import { generateUuidV4 } from '../../common/time';
+import { normalizeWorkbenchMaxTabs } from '../../common/workbenchCatalog';
 import { isKnownThemeMode, ThemeMode, ThemeModeValue } from '../../models/kinds';
 import { UserInfo } from '../../models/syncModels';
 
@@ -30,6 +31,7 @@ export interface AppPrefsSnapshot {
   syncFeatures: string[];
   authFeatures: string[];
   workbenchFeatures: string[];
+  workbenchMaxTabs: number;
   readingFeatures: string[];
   inventoryFeatures: string[];
   inventoryPhotoMaxBytes: number | null;
@@ -74,6 +76,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   syncFeatures: [],
   authFeatures: [],
   workbenchFeatures: [],
+  workbenchMaxTabs: WORKBENCH_DEFAULT_MAX_TABS,
   readingFeatures: [],
   inventoryFeatures: [],
   inventoryPhotoMaxBytes: null,
@@ -206,6 +209,13 @@ export class AppPrefs {
     });
   }
 
+  setWorkbenchMaxTabs(maxTabs: number): Promise<void> {
+    const normalized = normalizeWorkbenchMaxTabs(maxTabs);
+    return this.change((settings: AppPrefsSnapshot): void => {
+      settings.workbenchMaxTabs = normalized;
+    });
+  }
+
   setShowCalendarLunar(show: boolean): Promise<void> {
     return this.change((settings: AppPrefsSnapshot) => {
       settings.showCalendarLunar = show;
@@ -291,6 +301,7 @@ export class AppPrefs {
       syncFeatures: normalizeSyncFeatures(data.syncFeatures),
       authFeatures: normalizeSyncFeatures(data.authFeatures),
       workbenchFeatures: normalizeSyncFeatures(data.workbenchFeatures),
+      workbenchMaxTabs: normalizeWorkbenchMaxTabs(data.workbenchMaxTabs),
       readingFeatures: normalizeSyncFeatures(data.readingFeatures),
       inventoryFeatures: normalizeSyncFeatures(data.inventoryFeatures),
       inventoryPhotoMaxBytes: normalizeInventoryPhotoMaxBytes(data.inventoryPhotoMaxBytes),

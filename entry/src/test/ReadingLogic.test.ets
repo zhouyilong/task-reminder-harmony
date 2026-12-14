@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@ohos/hypium';
+import { isPositiveZero } from './numberEquality';
 import {
   readingAddDays, readingAgeOf, readingCoverGlyph, readingCoverTone, readingDaysBetween, readingDefaultPlanTitle,
   readingDefaultRange, readingDiffDays, readingFormatClock, readingFormatMinutes, readingHeatLevel, readingLastPage,
@@ -137,7 +138,9 @@ export default function readingLogicTest(): void {
       expect(readingPaceText(progress)).assertEqual('落后 1 天');
       expect(readingPaceTone(progress)).assertEqual('warning');
       logs.push(log(today, 20));
-      expect(readingPaceText(readingPlanProgress(p, logs, [], today))).assertEqual('按计划进行');
+      const onTrack = readingPlanProgress(p, logs, [], today);
+      expect(isPositiveZero(onTrack.aheadDays)).assertTrue();
+      expect(readingPaceText(onTrack)).assertEqual('按计划进行');
       logs.push(log(today, 40));
       expect(readingPaceText(readingPlanProgress(p, logs, [], today))).assertEqual('超前 2 天');
     });

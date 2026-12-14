@@ -13,7 +13,8 @@ import {
   INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
-  WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT, WORKBENCH_PROTOCOL_VERSION
+  WORKBENCH_DEFAULT_MAX_TABS, WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT,
+  WORKBENCH_PROTOCOL_VERSION
 } from '../common/constants';
 import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
 import { focusSecondsByTask, FocusSummary, summarizeFocus } from '../common/focusStats';
@@ -35,9 +36,9 @@ import {
 } from '../common/recurrence';
 import { addDays, formatDate, formatTimeHM, generateUuidV4, now, parseBusinessDateTime, parseUtcIso } from '../common/time';
 import {
-  createBuiltinWorkbenchCatalog, nextActiveAfterCloseWorkbenchTab, normalizeWorkbenchFavorites, openWorkbenchTab,
-  pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS, resolveWorkbenchFavorites, toggleWorkbenchFavorite,
-  visibleWorkbenchApps, workbenchCategoryTabs
+  createBuiltinWorkbenchCatalog, nextActiveAfterCloseWorkbenchTab, normalizeWorkbenchFavorites, normalizeWorkbenchMaxTabs,
+  openWorkbenchTab, pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS, resolveWorkbenchFavorites, toggleWorkbenchFavorite,
+  touchWorkbenchTab, trimWorkbenchTabs, visibleWorkbenchApps, workbenchCategoryTabs
 } from '../common/workbenchCatalog';
 import { QuickAddPayload } from '../components/QuickAddSheet';
 import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
@@ -165,8 +166,9 @@ export class AppStore {
   @Trace workbenchFavorites: string[] = [];
   @Trace workbenchFavoritesSet: boolean = false;
   @Trace workbenchRecent: string[] = [];
+  @Trace workbenchMaxTabs: number = WORKBENCH_DEFAULT_MAX_TABS;
   @Trace workbenchOpenTabs: string[] = [];
-  @Trace workbenchActiveApp: string = '';
+  @Trace private activeWorkbenchKey: string = '';
   @Trace workbenchLoading: boolean = false;
   @Trace workbenchLoadError: string = '';
   @Trace workbenchPrefsError: string = '';
@@ -241,6 +243,8 @@ export class AppStore {
   private authAccountRevision = 0;
   private revokedDuringAuthSessionRefresh: Set<string> | null = null;
   private workbenchOpened = false;
+  private workbenchTabUsage: string[] = [];
+  private workbenchMaxTabsWrites: number = 0;
   private workbenchSession: WorkbenchSession | null = null;
   private needsReviewCheck = true;
   private pendingOffworkReview: ReviewRequest | null = null;
@@ -452,6 +456,9 @@ export class AppStore {
     this.syncFeatures = snap.syncFeatures;
     this.authFeatures = snap.authFeatures;
     this.workbenchFeatures = snap.workbenchFeatures;
+    if (this.workbenchMaxTabsWrites === 0) {
+      this.applyWorkbenchMaxTabs(snap.workbenchMaxTabs);
+    }
     if (this.supportsReadingFeature(READING_FEATURE_CORE) && !snap.readingFeatures.includes(READING_FEATURE_CORE)) {
       this.clearReadingSession();
     }
@@ -605,13 +612,61 @@ export class AppStore {
     }
   }
 
+  private updateWorkbenchTabs(tabs: string[]): void {
+    this.workbenchOpenTabs = tabs;
+    this.workbenchTabUsage = this.workbenchTabUsage.filter((key: string): boolean => tabs.includes(key));
+  }
+
+  private applyWorkbenchMaxTabs(maxTabs: number): void {
+    this.workbenchMaxTabs = normalizeWorkbenchMaxTabs(maxTabs);
+    if (this.workbenchOpenTabs.length > this.workbenchMaxTabs) {
+      this.updateWorkbenchTabs(trimWorkbenchTabs(this.workbenchOpenTabs, this.workbenchMaxTabs,
+        this.workbenchTabUsage, this.workbenchActiveApp || null));
+    }
+  }
+
+  async setWorkbenchMaxTabs(maxTabs: number): Promise<void> {
+    this.applyWorkbenchMaxTabs(maxTabs);
+    this.workbenchMaxTabsWrites++;
+    try {
+      await AppRuntime.getInstance().getPrefs().setWorkbenchMaxTabs(this.workbenchMaxTabs);
+    } finally {
+      this.workbenchMaxTabsWrites--;
+    }
+  }
+
+  resetWorkbenchSettings(): Promise<void> {
+    return this.setWorkbenchMaxTabs(WORKBENCH_DEFAULT_MAX_TABS);
+  }
+
+  get workbenchActiveApp(): string {
+    return this.activeWorkbenchKey;
+  }
+
+  // 兼容标签栏直接赋值切换应用，同步记录使用顺序。
+  set workbenchActiveApp(key: string) {
+    if (key === '') {
+      this.goWorkbenchHome();
+    } else {
+      this.activateWorkbenchApp(key);
+    }
+  }
+
+  activateWorkbenchApp(key: string): void {
+    if (this.workbenchOpenTabs.includes(key)) {
+      this.activeWorkbenchKey = key;
+      this.workbenchTabUsage = touchWorkbenchTab(this.workbenchTabUsage, key);
+    }
+  }
+
   openWorkbenchApp(key: string): void {
     const session = this.ensureWorkbenchSession();
     if (this.getWorkbenchAppByKey(key) === null) {
       return;
     }
-    this.workbenchOpenTabs = openWorkbenchTab(this.workbenchOpenTabs, key);
-    this.workbenchActiveApp = key;
+    this.updateWorkbenchTabs(openWorkbenchTab(this.workbenchOpenTabs, key, this.workbenchMaxTabs,
+      this.workbenchTabUsage));
+    this.activateWorkbenchApp(key);
     session.recent = pushWorkbenchRecent(session.recent, key);
     this.workbenchRecent = session.recent;
     session.restoreFlight.then(() => this.writeWorkbenchJson(session, 'recent', JSON.stringify(session.recent)))
@@ -619,13 +674,14 @@ export class AppStore {
   }
 
   closeWorkbenchApp(key: string): void {
-    this.workbenchActiveApp = nextActiveAfterCloseWorkbenchTab(this.workbenchOpenTabs, key,
+    const next = nextActiveAfterCloseWorkbenchTab(this.workbenchOpenTabs, key,
       this.workbenchActiveApp || null) ?? '';
-    this.workbenchOpenTabs = this.workbenchOpenTabs.filter((item: string): boolean => item !== key);
+    this.updateWorkbenchTabs(this.workbenchOpenTabs.filter((item: string): boolean => item !== key));
+    this.workbenchActiveApp = next;
   }
 
   goWorkbenchHome(): void {
-    this.workbenchActiveApp = '';
+    this.activeWorkbenchKey = '';
   }
 
   getWorkbenchAppState(appKey: string, fieldKey: string, fallback: string = ''): string {
@@ -678,7 +734,8 @@ export class AppStore {
     this.workbenchFavoritesSet = false;
     this.workbenchRecent = [];
     this.workbenchOpenTabs = [];
-    this.workbenchActiveApp = '';
+    this.workbenchTabUsage = [];
+    this.goWorkbenchHome();
     this.workbenchLoading = false;
     this.workbenchLoadError = '';
     this.workbenchPrefsError = '';
@@ -798,7 +855,7 @@ export class AppStore {
     }
     session.loaded = true;
     const visible = this.getVisibleWorkbenchApps().map<string>((app: WorkbenchAppInfo): string => app.key);
-    this.workbenchOpenTabs = this.workbenchOpenTabs.filter((key: string): boolean => visible.includes(key));
+    this.updateWorkbenchTabs(this.workbenchOpenTabs.filter((key: string): boolean => visible.includes(key)));
     if (!visible.includes(this.workbenchActiveApp)) {
       this.goWorkbenchHome();
     }

@@ -1,10 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { WORKBENCH_PROTOCOL_VERSION } from '../main/ets/common/constants';
+import { WORKBENCH_MAX_OPEN_APPS, WORKBENCH_PROTOCOL_VERSION } from '../main/ets/common/constants';
 import {
   appsInWorkbenchCategory, BUILTIN_WORKBENCH_APPS, BUILTIN_WORKBENCH_CATEGORIES, clientSupportsVersion,
   createBuiltinWorkbenchCatalog, moveWorkbenchFavorite, nextActiveAfterCloseWorkbenchTab, normalizeWorkbenchFavorites,
-  openWorkbenchTab, pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS, resolveWorkbenchFavorites, searchWorkbenchApps,
-  toggleWorkbenchFavorite, visibleWorkbenchApps, workbenchCategoryTabs
+  normalizeWorkbenchMaxTabs, openWorkbenchTab, pushWorkbenchRecent, REGISTERED_WORKBENCH_APP_KEYS,
+  resolveWorkbenchFavorites, searchWorkbenchApps, toggleWorkbenchFavorite, touchWorkbenchTab, trimWorkbenchTabs,
+  visibleWorkbenchApps, workbenchCategoryTabs
 } from '../main/ets/common/workbenchCatalog';
 import {
   resolveWorkbenchColor, resolveWorkbenchIconPath, WORKBENCH_COLORS, WORKBENCH_ICON_KEYS, WORKBENCH_ICON_PATHS
@@ -34,7 +35,6 @@ export default function workbenchCatalogTest(): void {
     });
 
     it('registersReadingFromProtocol3214', 0, (): void => {
-      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.14');
       const apps = createBuiltinWorkbenchCatalog().apps;
       const reading = apps[1];
       expect(reading.key).assertEqual('reading');
@@ -111,14 +111,16 @@ export default function workbenchCatalogTest(): void {
     });
 
     it('filtersByRegisteredBuiltinKindAndProtocolVersion', 0, (): void => {
+      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.15');
       expect(clientSupportsVersion('3.2.8', '3.2.8-beta')).assertTrue();
-      expect(clientSupportsVersion('3.2.15', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
+      expect(clientSupportsVersion('3.2.15', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
+      expect(clientSupportsVersion('3.2.16', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
       expect(clientSupportsVersion('3.3.0', '4.0.0')).assertTrue();
       expect(clientSupportsVersion('next', '3.2.8')).assertTrue();
       expect(clientSupportsVersion(undefined, '')).assertTrue();
       const catalog = createBuiltinWorkbenchCatalog();
       catalog.apps[2].kind = 'link';
-      catalog.apps[3].minClientVersion = '3.2.15';
+      catalog.apps[3].minClientVersion = '3.2.16';
       catalog.apps[4].key = 'future-tool';
       expect(visibleWorkbenchApps(catalog.apps.reverse(), REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION)
         .map<string>((app: WorkbenchAppInfo): string => app.key).join(','))
@@ -158,10 +160,56 @@ export default function workbenchCatalogTest(): void {
       expect(pushWorkbenchRecent(['a', 'b', 'c'], 'b').join(',')).assertEqual('b,a,c');
     });
 
-    it('opensClosesAndEvictsTabsInOpeningOrder', 0, (): void => {
+    it('acceptsOnlyIntegerTabLimitsFromOneToSix', 0, (): void => {
+      expect(WORKBENCH_MAX_OPEN_APPS).assertEqual(6);
+      for (let limit = 1; limit <= 6; limit++) {
+        expect(normalizeWorkbenchMaxTabs(limit)).assertEqual(limit);
+      }
+      expect(normalizeWorkbenchMaxTabs(null)).assertEqual(3);
+      expect(normalizeWorkbenchMaxTabs(undefined)).assertEqual(3);
+      expect(normalizeWorkbenchMaxTabs(0)).assertEqual(3);
+      expect(normalizeWorkbenchMaxTabs(7)).assertEqual(3);
+      expect(normalizeWorkbenchMaxTabs(2.5)).assertEqual(3);
+      expect(normalizeWorkbenchMaxTabs(Number.NaN)).assertEqual(3);
+    });
+
+    it('movesTouchedTabsToTheFrontWithoutDuplicates', 0, (): void => {
+      const usage: string[] = ['a', 'b', 'c', 'b'];
+      const touched = touchWorkbenchTab(usage, 'b');
+      expect(touched.join(',')).assertEqual('b,a,c');
+      expect(touchWorkbenchTab(touched, 'd').join(',')).assertEqual('d,b,a,c');
+      expect(usage.join(',')).assertEqual('a,b,c,b');
+    });
+
+    it('trimsLeastRecentlyUsedTabsWithoutReorderingSurvivors', 0, (): void => {
+      const tabs: string[] = ['a', 'b', 'c', 'd', 'e'];
+      const usage: string[] = ['d', 'a', 'c', 'e', 'b'];
+      expect(trimWorkbenchTabs(tabs, 4, usage).join(',')).assertEqual('a,c,d,e');
+      expect(trimWorkbenchTabs(tabs, 2, usage).join(',')).assertEqual('a,d');
+      expect(trimWorkbenchTabs(tabs, 2, usage, 'b').join(',')).assertEqual('b,d');
+      expect(trimWorkbenchTabs(tabs, 0, usage, 'b').join(',')).assertEqual('b');
+      expect(tabs.join(',')).assertEqual('a,b,c,d,e');
+    });
+
+    it('evictsUntrackedTabsFirstInOpeningOrder', 0, (): void => {
+      const tabs: string[] = ['a', 'b', 'c', 'd'];
+      const usage: string[] = ['c', 'a'];
+      expect(trimWorkbenchTabs(tabs, 3, usage).join(',')).assertEqual('a,c,d');
+      expect(trimWorkbenchTabs(tabs, 2, usage).join(',')).assertEqual('a,c');
+      expect(trimWorkbenchTabs(tabs, 2, usage, 'b').join(',')).assertEqual('b,c');
+    });
+
+    it('opensTabsWithDefaultOrCustomLimitsAndProtectsTheNewTab', 0, (): void => {
+      const tabs: string[] = ['a', 'b', 'c'];
+      expect(openWorkbenchTab(tabs, 'b', 1) === tabs).assertTrue();
+      expect(openWorkbenchTab(tabs, 'd').join(',')).assertEqual('b,c,d');
+      expect(openWorkbenchTab(tabs, 'd', 3, ['a', 'c', 'b']).join(',')).assertEqual('a,c,d');
+      expect(openWorkbenchTab(tabs, 'd', 1, ['a', 'c', 'b']).join(',')).assertEqual('d');
+      expect(openWorkbenchTab(tabs, 'd', 6).join(',')).assertEqual('a,b,c,d');
+    });
+
+    it('selectsTheAdjacentTabWhenClosingTheActiveApp', 0, (): void => {
       const tabs = ['a', 'b', 'c', 'd', 'e', 'f'];
-      expect(openWorkbenchTab(tabs, 'c').join(',')).assertEqual('a,b,c,d,e,f');
-      expect(openWorkbenchTab(tabs, 'g').join(',')).assertEqual('b,c,d,e,f,g');
       expect(nextActiveAfterCloseWorkbenchTab(tabs, 'b', 'b')).assertEqual('c');
       expect(nextActiveAfterCloseWorkbenchTab(tabs, 'f', 'f')).assertEqual('e');
       expect(nextActiveAfterCloseWorkbenchTab(tabs, 'a', 'c')).assertEqual('c');

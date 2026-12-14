@@ -1,5 +1,6 @@
 import {
-  WORKBENCH_APP_KIND_BUILTIN, WORKBENCH_MAX_FAVORITES, WORKBENCH_MAX_OPEN_APPS, WORKBENCH_MAX_RECENT
+  WORKBENCH_APP_KIND_BUILTIN, WORKBENCH_DEFAULT_MAX_TABS, WORKBENCH_MAX_FAVORITES, WORKBENCH_MAX_RECENT,
+  WORKBENCH_MAX_TABS_LIMIT, WORKBENCH_MIN_TABS
 } from './constants';
 import { WorkbenchAppInfo, WorkbenchCatalog, WorkbenchCategory, WorkbenchCategoryTab } from '../models/workbenchModels';
 
@@ -257,8 +258,47 @@ export function pushWorkbenchRecent(recent: string[], key: string): string[] {
   return [key].concat(recent.filter((item: string): boolean => item !== key)).slice(0, WORKBENCH_MAX_RECENT);
 }
 
-export function openWorkbenchTab(open: string[], key: string): string[] {
-  return open.includes(key) ? open : open.concat(key).slice(-WORKBENCH_MAX_OPEN_APPS);
+export function normalizeWorkbenchMaxTabs(value: number | null | undefined): number {
+  return typeof value === 'number' && Number.isInteger(value) &&
+    value >= WORKBENCH_MIN_TABS && value <= WORKBENCH_MAX_TABS_LIMIT ? value : WORKBENCH_DEFAULT_MAX_TABS;
+}
+
+export function touchWorkbenchTab(usage: string[], key: string): string[] {
+  return Array.from(new Set<string>([key].concat(usage)));
+}
+
+export function trimWorkbenchTabs(open: string[], max: number, usage: string[], keep: string | null = null): string[] {
+  const limit = Math.max(WORKBENCH_MIN_TABS, max);
+  if (open.length <= limit) {
+    return open;
+  }
+  const tabs = open.slice();
+  while (tabs.length > limit) {
+    let oldestIndex = -1;
+    let oldestRank = -1;
+    for (let i = 0; i < tabs.length; i++) {
+      if (tabs[i] === keep) {
+        continue;
+      }
+      const index = usage.indexOf(tabs[i]);
+      const rank = index < 0 ? Number.MAX_SAFE_INTEGER : index;
+      // 按打开顺序扫描，同一排名只淘汰最先打开的标签。
+      if (rank > oldestRank) {
+        oldestIndex = i;
+        oldestRank = rank;
+      }
+    }
+    if (oldestIndex < 0) {
+      break;
+    }
+    tabs.splice(oldestIndex, 1);
+  }
+  return tabs;
+}
+
+export function openWorkbenchTab(open: string[], key: string, max: number = WORKBENCH_DEFAULT_MAX_TABS,
+  usage: string[] = []): string[] {
+  return open.includes(key) ? open : trimWorkbenchTabs(open.concat(key), max, usage, key);
 }
 
 export function nextActiveAfterCloseWorkbenchTab(open: string[], closing: string, active: string | null): string | null {

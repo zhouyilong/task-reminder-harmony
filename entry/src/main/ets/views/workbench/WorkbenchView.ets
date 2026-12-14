@@ -6,6 +6,7 @@ import {
 } from '../../common/workbenchCatalog';
 import { WorkbenchAppIcon } from '../../components/WorkbenchAppIcon';
 import { WorkbenchFavoritesSheet } from '../../components/WorkbenchFavoritesSheet';
+import { WorkbenchSettingsSheet } from '../../components/WorkbenchSettingsSheet';
 import { WorkbenchAppInfo, WorkbenchCategoryTab } from '../../models/workbenchModels';
 import { AppStore } from '../../stores/AppStore';
 import { InventoryAppView } from './apps/inventory/InventoryAppView';
@@ -24,12 +25,15 @@ interface WorkbenchTabMeta {
   removed: boolean;
 }
 
+type WorkbenchSheetKind = 'none' | 'favorites' | 'settings';
+
 @ComponentV2
 export struct WorkbenchView {
   @Local store: AppStore = AppStore.obtain();
   @Local selectedCategory: string = WORKBENCH_ALL_CATEGORY;
   @Local query: string = '';
-  @Local showFavoritesSheet: boolean = false;
+  @Local activeSheet: WorkbenchSheetKind = 'none';
+  @Local sheetOpen: boolean = false;
 
   aboutToAppear(): void {
     this.store.loadWorkbench().catch(() => {});
@@ -77,13 +81,38 @@ export struct WorkbenchView {
       !this.store.supportsWorkbenchFeature(WORKBENCH_FEATURE_CATALOG);
   }
 
+  private openSheet(kind: WorkbenchSheetKind): void {
+    this.activeSheet = kind;
+    this.sheetOpen = kind !== 'none';
+  }
+
+  private closeSheet(): void {
+    this.sheetOpen = false;
+    this.activeSheet = 'none';
+  }
+
+  private getSheetDetents(): [SheetSize, SheetSize] {
+    if (this.activeSheet === 'settings') {
+      return [SheetSize.MEDIUM, SheetSize.LARGE];
+    }
+    return [SheetSize.LARGE, SheetSize.MEDIUM];
+  }
+
   @Builder
-  private buildFavoritesSheet() {
-    WorkbenchFavoritesSheet({
-      onClose: () => {
-        this.showFavoritesSheet = false;
-      }
-    })
+  private buildActiveSheet() {
+    if (this.activeSheet === 'favorites') {
+      WorkbenchFavoritesSheet({
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === 'settings') {
+      WorkbenchSettingsSheet({
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    }
   }
 
   @Builder
@@ -138,7 +167,7 @@ export struct WorkbenchView {
                   .maxLines(1)
               }
               .onClick(() => {
-                this.store.workbenchActiveApp = key;
+                this.store.activateWorkbenchApp(key);
               })
 
               Text('×')
@@ -258,18 +287,33 @@ export struct WorkbenchView {
 
         Blank()
 
-        Button('管理常用')
-          .type(ButtonType.Capsule)
-          .height(34)
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.brand_text'))
-          .backgroundColor($r('app.color.brand_soft'))
-          .border({ width: 1, color: $r('app.color.brand_border') })
-          .padding({ left: 14, right: 14 })
-          .onClick(() => {
-            this.showFavoritesSheet = true;
-          })
+        Row({ space: 8 }) {
+          Button('设置')
+            .type(ButtonType.Capsule)
+            .height(34)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.bg_surface'))
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .padding({ left: 14, right: 14 })
+            .onClick(() => {
+              this.openSheet('settings');
+            })
+
+          Button('管理常用')
+            .type(ButtonType.Capsule)
+            .height(34)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+            .backgroundColor($r('app.color.brand_soft'))
+            .border({ width: 1, color: $r('app.color.brand_border') })
+            .padding({ left: 14, right: 14 })
+            .onClick(() => {
+              this.openSheet('favorites');
+            })
+        }
       }
       .width('100%')
       .padding({
@@ -426,7 +470,7 @@ export struct WorkbenchView {
                 .padding({ top: 10, bottom: 10, left: 4, right: 4 })
                 .alignItems(HorizontalAlign.Center)
                 .onClick(() => {
-                  this.showFavoritesSheet = true;
+                  this.openSheet('favorites');
                 })
               }
               .width('100%')
@@ -654,12 +698,12 @@ export struct WorkbenchView {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
-    .bindSheet(this.showFavoritesSheet!!, this.buildFavoritesSheet(), {
-      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+    .bindSheet(this.sheetOpen!!, this.buildActiveSheet(), {
+      detents: this.getSheetDetents(),
       dragBar: true,
       backgroundColor: $r('app.color.bg_surface'),
       onDisappear: () => {
-        this.showFavoritesSheet = false;
+        this.closeSheet();
       }
     })
   }

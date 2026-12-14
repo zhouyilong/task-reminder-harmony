@@ -279,7 +279,7 @@ export function readingPlanProgress(
     if (deficit > 0) {
       behindDays = Math.ceil(deficit / daily);
     } else {
-      aheadDays = Math.floor(-deficit / daily);
+      aheadDays = Math.floor(Math.max(0, -deficit) / daily);
     }
   }
   if (targetDays !== null) {
