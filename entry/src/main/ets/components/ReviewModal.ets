@@ -16,65 +16,24 @@ interface ReviewPresetOption {
 const WEEKDAY_SHORT: string[] = ['一', '二', '三', '四', '五', '六', '日'];
 
 @ComponentV2
-export struct ReviewModal {
-  @Local store: AppStore = AppStore.obtain();
-  @Event onClose: () => void = () => {};
-  @Event onGoToday: () => void = () => {};
-  @Event onGoQuadrant: () => void = () => {};
-  @Event onOpenSettings: () => void = () => {};
-  @Event onOpenTask: (taskId: string) => void = () => {};
+struct ReviewMetricTile {
+  @Require @Param label: string;
+  @Require @Param value: string;
+  @Require @Param subtitle: string;
+  @Require @Param valueColor: Resource;
 
-  private getPresetOptions(): ReviewPresetOption[] {
-    const ref = now();
-    return [
-      { label: '今日', request: { scope: 'day', key: formatDate(ref) } },
-      { label: '昨日', request: { scope: 'day', key: formatDate(addDays(ref, -1)) } },
-      { label: '上周', request: { scope: 'week', key: weekMondayOf(addDays(ref, -7)) } }
-    ];
-  }
-
-  private isPresetActive(opt: ReviewPresetOption): boolean {
-    const req = this.store.activeReviewRequest;
-    return req !== null && req.scope === opt.request.scope && req.key === opt.request.key;
-  }
-
-  private formatRate(rate: number | null): string {
-    if (rate === null) {
-      return '--';
-    }
-    return `${Math.round(rate * 100)}%`;
-  }
-
-  private getMaxBucketCount(buckets: ReviewDayBucket[]): number {
-    let maxVal = 1;
-    for (let i = 0; i < buckets.length; i++) {
-      if (buckets[i].completions > maxVal) {
-        maxVal = buckets[i].completions;
-      }
-    }
-    return maxVal;
-  }
-
-  private getBucketHeight(count: number, maxVal: number): number {
-    if (count <= 0) {
-      return 6;
-    }
-    return Math.max(12, Math.round((count / maxVal) * 68));
-  }
-
-  @Builder
-  private buildMetricTile(label: string, value: string, subtitle: string, valueColor: Resource) {
+  build() {
     Column({ space: 4 }) {
-      Text(label)
+      Text(this.label)
         .fontSize(11)
         .fontColor($r('app.color.text_muted'))
-      Text(value)
+      Text(this.value)
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor(valueColor)
+        .fontColor(this.valueColor)
         .maxLines(1)
-      if (subtitle.length > 0) {
-        Text(subtitle)
+      if (this.subtitle.length > 0) {
+        Text(this.subtitle)
           .fontSize(10)
           .fontColor($r('app.color.text_faint'))
           .maxLines(1)
@@ -87,28 +46,65 @@ export struct ReviewModal {
     .borderRadius(12)
     .alignItems(HorizontalAlign.Start)
   }
+}
 
-  @Builder
-  private buildSectionHeader(title: string, badge: string, accentColor: Resource) {
+@ComponentV2
+struct ReviewSectionHeader {
+  @Require @Param title: string;
+  @Require @Param badge: string;
+  @Require @Param accentColor: Resource;
+
+  build() {
     Row({ space: 6 }) {
-      Text(title)
+      Text(this.title)
         .fontSize(14)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_title'))
-      if (badge.length > 0) {
-        Text(badge)
+      if (this.badge.length > 0) {
+        Text(this.badge)
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor(accentColor)
+          .fontColor(this.accentColor)
       }
     }
     .width('100%')
   }
+}
 
-  @Builder
-  private buildReviewContent(request: ReviewRequest, data: ReviewData) {
+@ComponentV2
+struct ReviewContentView {
+  @Require @Param request: ReviewRequest;
+  @Require @Param data: ReviewData;
+  @Event onOpenTask: (taskId: string) => void = () => {};
+
+  @Computed
+  get maxBucketCount(): number {
+    let maxVal = 1;
+    for (let i = 0; i < this.data.buckets.length; i++) {
+      if (this.data.buckets[i].completions > maxVal) {
+        maxVal = this.data.buckets[i].completions;
+      }
+    }
+    return maxVal;
+  }
+
+  private formatRate(rate: number | null): string {
+    if (rate === null) {
+      return '--';
+    }
+    return `${Math.round(rate * 100)}%`;
+  }
+
+  private getBucketHeight(count: number, maxVal: number): number {
+    if (count <= 0) {
+      return 6;
+    }
+    return Math.max(12, Math.round((count / maxVal) * 68));
+  }
+
+  build() {
     Column({ space: 14 }) {
-      if (isReviewEmpty(data)) {
+      if (isReviewEmpty(this.data)) {
         Column({ space: 8 }) {
           Text('这一阶段还没有任务、提醒或专注记录')
             .fontSize(14)
@@ -125,44 +121,50 @@ export struct ReviewModal {
       } else {
         // 4 格核心指标
         Row({ space: 8 }) {
-          this.buildMetricTile(
-            '已完成',
-            `${data.completedTotal + data.recurringDone}`,
-            data.recurringDone > 0 ? `待办 ${data.completedTotal} · 循环 ${data.recurringDone}` : `待办 ${data.completedTotal}`,
-            $r('app.color.semantic_success')
-          );
-          this.buildMetricTile(
-            '提醒处理率',
-            this.formatRate(data.handledRate),
-            data.reminderTotal > 0 ? `共 ${data.reminderTotal} 条提醒` : '暂无提醒',
-            $r('app.color.brand_primary')
-          );
+          ReviewMetricTile({
+            label: '已完成',
+            value: `${this.data.completedTotal + this.data.recurringDone}`,
+            subtitle: this.data.recurringDone > 0
+              ? `待办 ${this.data.completedTotal} · 循环 ${this.data.recurringDone}`
+              : `待办 ${this.data.completedTotal}`,
+            valueColor: $r('app.color.semantic_success')
+          })
+          ReviewMetricTile({
+            label: '提醒处理率',
+            value: this.formatRate(this.data.handledRate),
+            subtitle: this.data.reminderTotal > 0 ? `共 ${this.data.reminderTotal} 条提醒` : '暂无提醒',
+            valueColor: $r('app.color.brand_primary')
+          })
         }
         .width('100%')
 
         Row({ space: 8 }) {
-          this.buildMetricTile(
-            '逾期未完成',
-            `${data.overdueTotal}`,
-            data.overdueTotal > 0 ? '点击下方可直接处理' : '全部按时推进',
-            data.overdueTotal > 0 ? $r('app.color.semantic_danger') : $r('app.color.text_muted')
-          );
-          this.buildMetricTile(
-            '专注时长',
-            data.focusSeconds >= 60 ? formatFocusDuration(data.focusSeconds) : '0 分钟',
-            data.pomodoros > 0 ? `完成 ${data.pomodoros} 个番茄` : '跨端同步汇总',
-            $r('app.color.semantic_violet')
-          );
+          ReviewMetricTile({
+            label: '逾期未完成',
+            value: `${this.data.overdueTotal}`,
+            subtitle: this.data.overdueTotal > 0 ? '点击下方可直接处理' : '全部按时推进',
+            valueColor: this.data.overdueTotal > 0 ? $r('app.color.semantic_danger') : $r('app.color.text_muted')
+          })
+          ReviewMetricTile({
+            label: '专注时长',
+            value: this.data.focusSeconds >= 60 ? formatFocusDuration(this.data.focusSeconds) : '0 分钟',
+            subtitle: this.data.pomodoros > 0 ? `完成 ${this.data.pomodoros} 个番茄` : '跨端同步汇总',
+            valueColor: $r('app.color.semantic_violet')
+          })
         }
         .width('100%')
 
         // 周回顾：按天完成柱状图
-        if (request.scope === 'week' && data.buckets.length === 7) {
+        if (this.request.scope === 'week' && this.data.buckets.length === 7) {
           Column({ space: 10 }) {
-            this.buildSectionHeader('按天完成分布', '周一至周日', $r('app.color.brand_text'));
+            ReviewSectionHeader({
+              title: '按天完成分布',
+              badge: '周一至周日',
+              accentColor: $r('app.color.brand_text')
+            })
 
             Row({ space: 6 }) {
-              ForEach(data.buckets, (bucket: ReviewDayBucket, idx: number) => {
+              ForEach(this.data.buckets, (bucket: ReviewDayBucket, idx: number) => {
                 Column({ space: 4 }) {
                   Text(`${bucket.completions}`)
                     .fontSize(10)
@@ -170,7 +172,7 @@ export struct ReviewModal {
 
                   Column()
                     .width('65%')
-                    .height(this.getBucketHeight(bucket.completions, this.getMaxBucketCount(data.buckets)))
+                    .height(this.getBucketHeight(bucket.completions, this.maxBucketCount))
                     .borderRadius(6)
                     .backgroundColor(bucket.completions > 0
                       ? $r('app.color.brand_primary')
@@ -184,7 +186,7 @@ export struct ReviewModal {
                 .height(106)
                 .justifyContent(FlexAlign.End)
                 .alignItems(HorizontalAlign.Center)
-              }, (bucket: ReviewDayBucket) => bucket.date)
+              }, (bucket: ReviewDayBucket) => `${bucket.date}:${bucket.completions}:${this.maxBucketCount}`)
             }
             .width('100%')
             .padding({ top: 6, bottom: 4 })
@@ -196,12 +198,16 @@ export struct ReviewModal {
         }
 
         // 周回顾：提醒最多的标签
-        if (request.scope === 'week' && data.topTags.length > 0) {
+        if (this.request.scope === 'week' && this.data.topTags.length > 0) {
           Column({ space: 8 }) {
-            this.buildSectionHeader('提醒最多的标签', `Top ${data.topTags.length}`, $r('app.color.brand_text'));
+            ReviewSectionHeader({
+              title: '提醒最多的标签',
+              badge: `Top ${this.data.topTags.length}`,
+              accentColor: $r('app.color.brand_text')
+            })
 
             Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(data.topTags, (item: ReviewTagSummary) => {
+              ForEach(this.data.topTags, (item: ReviewTagSummary) => {
                 Text(`#${item.tag} · ${item.total}次 (${Math.round(item.handledRate * 100)}%)`)
                   .fontSize(11)
                   .fontColor($r('app.color.brand_text'))
@@ -209,7 +215,7 @@ export struct ReviewModal {
                   .padding({ left: 9, right: 9, top: 4, bottom: 4 })
                   .borderRadius(999)
                   .margin({ right: 6, bottom: 6 })
-              }, (item: ReviewTagSummary) => item.tag)
+              }, (item: ReviewTagSummary) => `${item.tag}:${item.total}:${item.handled}`)
             }
             .width('100%')
           }
@@ -217,11 +223,15 @@ export struct ReviewModal {
         }
 
         // 专注排行 Top 3
-        if (data.topFocus.length > 0) {
+        if (this.data.topFocus.length > 0) {
           Column({ space: 8 }) {
-            this.buildSectionHeader('专注投入最多', `Top ${data.topFocus.length}`, $r('app.color.semantic_violet_text'));
+            ReviewSectionHeader({
+              title: '专注投入最多',
+              badge: `Top ${this.data.topFocus.length}`,
+              accentColor: $r('app.color.semantic_violet_text')
+            })
 
-            ForEach(data.topFocus, (item: ReviewFocusTop, idx: number) => {
+            ForEach(this.data.topFocus, (item: ReviewFocusTop, idx: number) => {
               Row({ space: 8 }) {
                 Text(`${idx + 1}`)
                   .fontSize(11)
@@ -243,21 +253,23 @@ export struct ReviewModal {
               .padding({ left: 10, right: 10, top: 7, bottom: 7 })
               .backgroundColor($r('app.color.bg_muted'))
               .borderRadius(10)
-            }, (item: ReviewFocusTop, idx: number) => `${idx}:${item.title}`)
+            }, (item: ReviewFocusTop, idx: number) => `${idx}:${item.title}:${item.seconds}`)
           }
           .width('100%')
         }
 
         // 完成了什么
-        if (data.completedTotal > 0 || data.recurringDone > 0) {
+        if (this.data.completedTotal > 0 || this.data.recurringDone > 0) {
           Column({ space: 6 }) {
-            this.buildSectionHeader(
-              '完成了什么',
-              data.recurringDone > 0 ? `含 ${data.recurringDone} 次循环提醒` : `${data.completedTotal} 项待办`,
-              $r('app.color.semantic_success_text')
-            );
+            ReviewSectionHeader({
+              title: '完成了什么',
+              badge: this.data.recurringDone > 0
+                ? `含 ${this.data.recurringDone} 次循环提醒`
+                : `${this.data.completedTotal} 项待办`,
+              accentColor: $r('app.color.semantic_success_text')
+            })
 
-            ForEach(data.completed, (task: SyncTaskRow) => {
+            ForEach(this.data.completed, (task: SyncTaskRow) => {
               Row({ space: 8 }) {
                 Text('✓')
                   .fontSize(12)
@@ -277,10 +289,10 @@ export struct ReviewModal {
               .onClick(() => {
                 this.onOpenTask(task.id);
               })
-            }, (task: SyncTaskRow) => task.id)
+            }, (task: SyncTaskRow) => `${task.id}:${task.description}:${task.completedAt ?? ''}`)
 
-            if (data.completedTotal > data.completed.length) {
-              Text(`还有 ${data.completedTotal - data.completed.length} 项已完成待办`)
+            if (this.data.completedTotal > this.data.completed.length) {
+              Text(`还有 ${this.data.completedTotal - this.data.completed.length} 项已完成待办`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_faint'))
                 .padding({ left: 4 })
@@ -290,11 +302,15 @@ export struct ReviewModal {
         }
 
         // 逾期未完成
-        if (data.overdueTotal > 0) {
+        if (this.data.overdueTotal > 0) {
           Column({ space: 6 }) {
-            this.buildSectionHeader('逾期未完成', `${data.overdueTotal} 项`, $r('app.color.semantic_danger_text'));
+            ReviewSectionHeader({
+              title: '逾期未完成',
+              badge: `${this.data.overdueTotal} 项`,
+              accentColor: $r('app.color.semantic_danger_text')
+            })
 
-            ForEach(data.overdue, (task: SyncTaskRow) => {
+            ForEach(this.data.overdue, (task: SyncTaskRow) => {
               Row({ space: 8 }) {
                 Circle()
                   .width(7)
@@ -317,10 +333,10 @@ export struct ReviewModal {
               .onClick(() => {
                 this.onOpenTask(task.id);
               })
-            }, (task: SyncTaskRow) => task.id)
+            }, (task: SyncTaskRow) => `${task.id}:${task.description}:${task.dueAt ?? task.reminderTime ?? ''}`)
 
-            if (data.overdueTotal > data.overdue.length) {
-              Text(`还有 ${data.overdueTotal - data.overdue.length} 项逾期待办`)
+            if (this.data.overdueTotal > this.data.overdue.length) {
+              Text(`还有 ${this.data.overdueTotal - this.data.overdue.length} 项逾期待办`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_faint'))
                 .padding({ left: 4 })
@@ -330,11 +346,15 @@ export struct ReviewModal {
         }
 
         // 下一阶段要做什么
-        if (data.planTotal > 0) {
+        if (this.data.planTotal > 0) {
           Column({ space: 6 }) {
-            this.buildSectionHeader(data.planLabel, `${data.planTotal} 项`, $r('app.color.brand_text'));
+            ReviewSectionHeader({
+              title: this.data.planLabel,
+              badge: `${this.data.planTotal} 项`,
+              accentColor: $r('app.color.brand_text')
+            })
 
-            ForEach(data.plan, (item: ReviewPlanItem) => {
+            ForEach(this.data.plan, (item: ReviewPlanItem) => {
               Row({ space: 8 }) {
                 Text(item.kind === 'recurring' ? '循' : '办')
                   .fontSize(10)
@@ -366,10 +386,10 @@ export struct ReviewModal {
                   this.onOpenTask(item.task.id);
                 }
               })
-            }, (item: ReviewPlanItem) => item.key)
+            }, (item: ReviewPlanItem) => `${item.key}:${item.time}:${item.title}`)
 
-            if (data.planTotal > data.plan.length) {
-              Text(`还有 ${data.planTotal - data.plan.length} 项安排`)
+            if (this.data.planTotal > this.data.plan.length) {
+              Text(`还有 ${this.data.planTotal - this.data.plan.length} 项安排`)
                 .fontSize(11)
                 .fontColor($r('app.color.text_faint'))
                 .padding({ left: 4 })
@@ -381,9 +401,34 @@ export struct ReviewModal {
     }
     .width('100%')
   }
+}
+
+@ComponentV2
+export struct ReviewModal {
+  @Local store: AppStore = AppStore.obtain();
+  @Event onClose: () => void = () => {};
+  @Event onGoToday: () => void = () => {};
+  @Event onGoQuadrant: () => void = () => {};
+  @Event onOpenSettings: () => void = () => {};
+  @Event onOpenTask: (taskId: string) => void = () => {};
+  private readonly scroller: Scroller = new Scroller();
+
+  private getPresetOptions(): ReviewPresetOption[] {
+    const ref = now();
+    return [
+      { label: '今日', request: { scope: 'day', key: formatDate(ref) } },
+      { label: '昨日', request: { scope: 'day', key: formatDate(addDays(ref, -1)) } },
+      { label: '上周', request: { scope: 'week', key: weekMondayOf(addDays(ref, -7)) } }
+    ];
+  }
+
+  private isPresetActive(opt: ReviewPresetOption): boolean {
+    const req = this.store.activeReviewRequest;
+    return req !== null && req.scope === opt.request.scope && req.key === opt.request.key;
+  }
 
   build() {
-    if (this.store.activeReviewRequest !== null && this.store.getActiveReviewData() !== null) {
+    if (this.store.activeReviewRequest !== null && this.store.activeReviewData !== null) {
       Stack({ alignContent: Alignment.Center }) {
         Column()
           .width('100%')
@@ -431,6 +476,7 @@ export struct ReviewModal {
                 .borderRadius(999)
                 .onClick(() => {
                   this.store.openReview(opt.request);
+                  this.scroller.scrollEdge(Edge.Top);
                 })
             }, (opt: ReviewPresetOption) => `${opt.request.scope}:${opt.request.key}`)
           }
@@ -439,12 +485,15 @@ export struct ReviewModal {
 
           Divider().color($r('app.color.border_subtle'))
 
-          Scroll() {
+          Scroll(this.scroller) {
             Column() {
-              this.buildReviewContent(
-                this.store.activeReviewRequest as ReviewRequest,
-                this.store.getActiveReviewData() as ReviewData
-              );
+              ReviewContentView({
+                request: this.store.activeReviewRequest as ReviewRequest,
+                data: this.store.activeReviewData as ReviewData,
+                onOpenTask: (taskId: string) => {
+                  this.onOpenTask(taskId);
+                }
+              })
             }
             .width('100%')
             .padding({ left: 18, right: 18, top: 14, bottom: 16 })

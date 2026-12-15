@@ -142,5 +142,61 @@ export default function reviewTest(): void {
       expect(data.topFocus[0].title).assertEqual('现有任务标题');
       expect(data.planLabel).assertEqual('本周要做什么');
     });
+
+    it('switchesBetweenTodayYesterdayAndLastWeekDistinctly', 0, (): void => {
+      const ref = new Date(2026, 11, 14, 15, 30);
+      const todayDone = createDefaultTaskRow('today-done', '2026-12-14T08:00:00');
+      todayDone.status = TaskStatus.COMPLETED;
+      todayDone.completedAt = '2026-12-14T10:00:00';
+      todayDone.description = '今日完成任务';
+
+      const yesterdayDone = createDefaultTaskRow('yesterday-done', '2026-12-13T08:00:00');
+      yesterdayDone.status = TaskStatus.COMPLETED;
+      yesterdayDone.completedAt = '2026-12-13T11:00:00';
+      yesterdayDone.description = '昨日完成任务';
+
+      const lastWeekDone = createDefaultTaskRow('week-done', '2026-12-09T08:00:00');
+      lastWeekDone.status = TaskStatus.COMPLETED;
+      lastWeekDone.completedAt = '2026-12-09T14:00:00';
+      lastWeekDone.description = '上周完成任务';
+
+      const tomorrowPlan = createDefaultTaskRow('tomorrow-plan', '2026-12-14T08:00:00');
+      tomorrowPlan.dueAt = '2026-12-15T10:00:00';
+      tomorrowPlan.description = '明日安排';
+
+      const todayPlan = createDefaultTaskRow('today-plan', '2026-12-13T08:00:00');
+      todayPlan.dueAt = '2026-12-14T18:00:00';
+      todayPlan.description = '今日安排';
+
+      const input: ReviewBuildInput = {
+        now: ref,
+        tasks: [todayDone, yesterdayDone, lastWeekDone, tomorrowPlan, todayPlan],
+        recurringTasks: [],
+        records: [],
+        sessions: []
+      };
+
+      const todayData = buildReviewData({ scope: 'day', key: '2026-12-14' }, input);
+      const yesterdayData = buildReviewData({ scope: 'day', key: '2026-12-13' }, input);
+      const lastWeekData = buildReviewData({ scope: 'week', key: '2026-12-07' }, input);
+
+      expect(todayData.completedTotal).assertEqual(1);
+      expect(todayData.completed[0].id).assertEqual('today-done');
+      expect(todayData.planLabel).assertEqual('明天要做什么');
+      expect(todayData.plan[0].title).assertEqual('明日安排');
+      expect(todayData.buckets.length).assertEqual(0);
+
+      expect(yesterdayData.completedTotal).assertEqual(1);
+      expect(yesterdayData.completed[0].id).assertEqual('yesterday-done');
+      expect(yesterdayData.planLabel).assertEqual('今天要做什么');
+      expect(yesterdayData.plan[0].title).assertEqual('今日安排');
+      expect(yesterdayData.buckets.length).assertEqual(0);
+
+      expect(lastWeekData.completedTotal).assertEqual(2);
+      expect(lastWeekData.planLabel).assertEqual('本周要做什么');
+      expect(lastWeekData.buckets.length).assertEqual(7);
+      expect(lastWeekData.buckets[2].completions).assertEqual(1);
+      expect(lastWeekData.buckets[6].completions).assertEqual(1);
+    });
   });
 }

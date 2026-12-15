@@ -1217,9 +1217,14 @@ export class AppStore {
     return summarizeFocus(this.timeSessions, titles, refDate);
   }
 
-  getActiveReviewData(): ReviewData | null {
+  @Computed
+  get activeReviewData(): ReviewData | null {
     const request = this.activeReviewRequest;
     return request === null ? null : this.buildReview(request, now());
+  }
+
+  getActiveReviewData(): ReviewData | null {
+    return this.activeReviewData;
   }
 
   async moveTaskQuadrant(task: SyncTaskRow, target: QuadrantKey): Promise<boolean> {
