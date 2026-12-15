@@ -131,15 +131,30 @@ export enum ChatMessageType {
   TEXT = 'text',
   IMAGE = 'image',
   FILE = 'file',
-  SYSTEM = 'system'
+  SYSTEM = 'system',
+  CALL = 'call'
 }
 
 export type ChatMessageTypeValue = string;
 
 export function isKnownChatMessageType(value: ChatMessageTypeValue): boolean {
-  return value === ChatMessageType.TEXT ||
-    value === ChatMessageType.SYSTEM || isAttachmentMessageType(value);
+  return value === ChatMessageType.TEXT || value === ChatMessageType.SYSTEM ||
+    value === ChatMessageType.CALL || isAttachmentMessageType(value);
 }
+
+// 可以收藏、置顶的消息：文字、图片与文件。
+export function isOrdinaryChatMessageType(value: ChatMessageTypeValue): boolean {
+  return value === ChatMessageType.TEXT || isAttachmentMessageType(value);
+}
+
+export enum ChatCallResult {
+  COMPLETED = 'completed',
+  DECLINED = 'declined',
+  CANCELLED = 'cancelled',
+  MISSED = 'missed'
+}
+
+export type ChatCallResultValue = string;
 
 export function isAttachmentMessageType(value: ChatMessageTypeValue): boolean {
   return value === ChatMessageType.IMAGE || value === ChatMessageType.FILE;

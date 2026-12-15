@@ -245,6 +245,10 @@
       "value": "#2EFFFFFF"
     },
     {
+      "name": "chat_snow",
+      "value": "#9DBBE8"
+    },
+    {
       "name": "chat_card_on_brand_bg",
       "value": "#24FFFFFF"
     },
@@ -327,6 +331,30 @@
     {
       "name": "reading_heat_4",
       "value": "#168F52"
+    },
+    {
+      "name": "call_bg",
+      "value": "#0E1422"
+    },
+    {
+      "name": "call_text",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "call_text_muted",
+      "value": "#B3FFFFFF"
+    },
+    {
+      "name": "call_button_bg",
+      "value": "#29FFFFFF"
+    },
+    {
+      "name": "call_button_active_bg",
+      "value": "#F2FFFFFF"
+    },
+    {
+      "name": "call_button_active_icon",
+      "value": "#0E1422"
     }
   ]
 }

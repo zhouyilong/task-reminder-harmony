@@ -1,5 +1,5 @@
 import {
-  ChatConversationChangeValue, ChatConversationKindValue, ChatMemberRoleValue, ChatMessageTypeValue
+  ChatCallResultValue, ChatConversationChangeValue, ChatConversationKindValue, ChatMemberRoleValue, ChatMessageTypeValue
 } from './kinds';
 
 export interface AvatarState {
@@ -107,6 +107,83 @@ export interface ChatMessage {
   recalledAt: string | null;
   recalledBy: string | null;
   attachment?: ChatAttachment | null;
+  call?: ChatCallRecord | null;
+}
+
+export interface ChatCallRecord {
+  result: ChatCallResultValue;
+  durationSeconds: number;
+}
+
+// 一通语音通话，只在服务端内存里。ringSeconds 是按服务端时间算好的剩余响铃秒数。
+export interface ChatCall {
+  id: string;
+  conversationId: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string | null;
+  calleeId: string;
+  calleeName: string;
+  calleeAvatar?: string | null;
+  state: string;
+  ringSeconds: number;
+}
+
+export interface ChatIceServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface ChatCallSession {
+  call: ChatCall;
+  iceServers: ChatIceServer[];
+}
+
+export interface ChatCallSignalRequest {
+  kind: string;
+  data: string;
+}
+
+export interface ChatPinnedMessage {
+  message: ChatMessage;
+  pinnedBy?: string | null;
+  pinnedByName: string;
+  pinnedAt: string;
+  canUnpin: boolean;
+}
+
+// 收藏保存的是收藏时的内容快照，原消息被清理或本人删除后仍可查看。
+export interface ChatFavorite {
+  id: number;
+  messageId: number;
+  conversationId: string;
+  conversationKind: ChatConversationKindValue;
+  conversationName: string;
+  senderId?: string | null;
+  senderName: string;
+  msgType: ChatMessageTypeValue;
+  content: string;
+  attachment?: ChatAttachment | null;
+  messageAt: string;
+  favoritedAt: string;
+}
+
+export interface ChatFavoritePage {
+  items: ChatFavorite[];
+  hasMore: boolean;
+}
+
+export interface ChatFavoriteQuery {
+  q?: string;
+  kind?: string;
+  beforeId?: number;
+  limit?: number;
+}
+
+export interface AddChatFavoriteRequest {
+  conversationId: string;
+  messageId: number;
 }
 
 export type PendingChatStatus = 'queued' | 'sending' | 'failed';
@@ -139,6 +216,7 @@ export interface ChatConversationSummary {
   muted: boolean;
   myRole: ChatMemberRoleValue;
   createdAt: string;
+  pinnedAt?: string | null;
 }
 
 export interface ChatConversationDetail {
@@ -181,6 +259,7 @@ export interface CreateGroupChatRequest {
 export interface UpdateChatConversationRequest {
   name?: string | null;
   muted?: boolean | null;
+  pinned?: boolean | null;
 }
 
 export interface AddChatMembersRequest {
@@ -224,4 +303,11 @@ export interface ChatEventPayload {
   userName?: string;
   lastReadMsgId?: number;
   online?: boolean;
+  favorited?: boolean;
+  call?: ChatCall;
+  callId?: string;
+  kind?: string;
+  data?: string;
+  result?: string;
+  durationSeconds?: number;
 }

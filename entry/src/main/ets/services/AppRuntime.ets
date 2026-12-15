@@ -10,6 +10,7 @@ import {
   ChatNotificationTracker, dedupeNotificationKeys, fitNotificationPictureSize, matchAllChatNotifications,
   matchChatNotificationByMessageId, matchChatNotificationsForConversation, shouldAttachNotificationPicture
 } from '../common/chatNotification';
+import { isMissedCallFor } from '../common/chatCall';
 import { INVENTORY_TODO_TAG, SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
 import { inventoryTodoDue, inventoryTodoId, todayYmd, unicodePrefix } from '../common/inventoryLogic';
 import { Logger } from '../common/logger';
@@ -969,7 +970,8 @@ export class AppRuntime {
     const message = event.message;
     const settings = this.prefs.getSnapshot();
     if (!this.foreground || this.account !== account || event.type !== 'message_created' ||
-      message === undefined || (message.msgType !== ChatMessageType.TEXT && !isAttachmentMessageType(message.msgType)) ||
+      message === undefined || (message.msgType !== ChatMessageType.TEXT && !isAttachmentMessageType(message.msgType) &&
+        !isMissedCallFor(message, settings.activeUserId)) ||
       message.recalledAt !== null || message.senderId === settings.activeUserId ||
       event.muted || !settings.chatNotificationEnabled ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd))) {
@@ -999,7 +1001,8 @@ export class AppRuntime {
     }
     const title = event.conversationName || '轻醒 · 聊天';
     const text = message.msgType === ChatMessageType.IMAGE ? '发来一张图片' :
-      message.msgType === ChatMessageType.FILE ? '发来一个文件' : '收到一条新消息';
+      message.msgType === ChatMessageType.FILE ? '发来一个文件' :
+        message.msgType === ChatMessageType.CALL ? '未接来电' : '收到一条新消息';
     const content: notificationManager.NotificationContent = {
       notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
       normal: { title: title, text: text }

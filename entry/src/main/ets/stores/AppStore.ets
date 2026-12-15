@@ -3,14 +3,16 @@ import { AppStorageV2 } from '@kit.ArkUI';
 import { AvatarCropState, AvatarImageSize } from '../common/avatarCrop';
 import {
   calculateUploadProgress, canFallbackToOriginal, canForwardChatMessage, chatDownloadKey, ChatFileDownload, chatFileDownload,
-  formatChatDraftPreview, formatTypingText, isSha256Hex, normalizeChatFileLimits
+  formatChatDraftPreview, formatTypingText, isSha256Hex, normalizeChatFileLimits, sortChatConversations
 } from '../common/chatFiles';
 import {
   addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages,
   recallChatReply, removePendingChatById, setPendingChatStatus, updatePendingChatAttachment, updatePendingChatUploadProgress
 } from '../common/chatHistory';
 import {
-  AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
+  AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_CALLS, CHAT_FEATURE_CONVERSATION_PIN, CHAT_FEATURE_FAVORITES,
+  CHAT_FEATURE_FILES,
+  CHAT_FEATURE_HIDE, CHAT_FEATURE_PINS, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
   INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
@@ -46,8 +48,9 @@ import { RecurringUpdatePatch } from '../data/rdb/RecurringDao';
 import { TaskDao, TaskUpdatePatch } from '../data/rdb/TaskDao';
 import {
   ChatAttachment, ChatAttachmentPreparation, ChatContact, ChatConversationDetail, ChatConversationSummary,
-  ChatEventPayload, ChatFileLimits, ChatMessage, ChatMessagePage, ChatReplyPreview, ChatSearchPage, ChatUploadedFile,
-  PendingChatAttachment, PendingChatMessage, SendChatMessageRequest
+  ChatEventPayload, ChatFavorite, ChatFavoritePage, ChatFavoriteQuery, ChatFileLimits, ChatMessage, ChatMessagePage,
+  ChatPinnedMessage, ChatReplyPreview, ChatSearchPage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage,
+  SendChatMessageRequest
 } from '../models/chatModels';
 import { ReadingDailyReminderRequest, ReadingEventPayload } from '../models/readingModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
@@ -65,6 +68,7 @@ import { EncodedAvatar } from '../services/chat/ChatAvatarManager';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
+import { CallStore } from './CallStore';
 import { ReadingStore } from './ReadingStore';
 import { InventoryStore } from './InventoryStore';
 
@@ -126,6 +130,11 @@ export interface RouteParamId {
   id: string;
 }
 
+export interface ChatThreadRouteParam {
+  id: string;
+  messageId?: number;
+}
+
 export interface ChatContactsRouteParam {
   mode: string;
 }
@@ -181,6 +190,7 @@ export class AppStore {
   @Trace quietEnd: string = '07:00';
   @Trace chatNotificationEnabled: boolean = true;
   @Trace chatSoundEnabled: boolean = true;
+  @Trace chatEffectsEnabled: boolean = true;
 
   @Trace syncStatus: SyncStatusCodeValue = SyncStatusCode.LOCAL;
   @Trace serverSeq: number = 0;
@@ -228,6 +238,11 @@ export class AppStore {
   @Trace chatUnreadTotal: number = 0;
   @Trace chatDraftRevision: number = 0;
   @Trace activeTypingText: string = '';
+  @Trace activePins: ChatPinnedMessage[] = [];
+  // 刚到达或刚发出的消息（不含历史与补拉），会话页据此触发特效。
+  @Trace liveChatMessage: ChatMessage | null = null;
+  // 收藏有变化（含其他设备）时递增，收藏页据此刷新。
+  @Trace chatFavoritesVersion: number = 0;
   @Trace myAvatar: string | null = null;
   @Trace avatarCacheRevision: number = 0;
   @Trace avatarMapRevision: number = 0;
@@ -276,6 +291,7 @@ export class AppStore {
   private chatSessionRevision = 0;
   private activeConversationToken = 0;
   private chatPollTimer = -1;
+  private pinsRevision = 0;
   private chatPollWindow = -1;
   private conversationListRevision = 0;
   private chatWindowRevision = 0;
@@ -294,6 +310,12 @@ export class AppStore {
 
   async init(context: common.UIAbilityContext): Promise<void> {
     this.appContext = context;
+    CallStore.obtain().init(context, {
+      currentUserId: (): string => this.userId,
+      shouldRing: (muted: boolean): boolean =>
+        !muted && !(this.quietEnabled && isQuietTime(this.quietStart, this.quietEnd)),
+      showToast: (message: string): void => this.showToast(message)
+    });
     const runtime = AppRuntime.getInstance();
     const callbacks: RuntimeCallbacks = {
       onSyncStatusChange: (status: SyncStatusCode, seq: number): void => {
@@ -366,6 +388,11 @@ export class AppStore {
       onChatReconnect: (): void => {
         this.refreshConversations().catch(() => {});
         this.revalidateActiveChat().catch(() => {});
+        this.loadActivePins(this.activeConversationId).catch(() => {});
+        this.chatFavoritesVersion++;
+        if (this.canChatCall) {
+          CallStore.obtain().checkRinging().catch(() => {});
+        }
         this.retryFailedPendingChatMessages();
       },
       onChatAccountClosed: (): void => {
@@ -481,6 +508,7 @@ export class AppStore {
     this.quietEnd = snap.quietEnd;
     this.chatNotificationEnabled = snap.chatNotificationEnabled;
     this.chatSoundEnabled = snap.chatSoundEnabled;
+    this.chatEffectsEnabled = snap.chatEffectsEnabled;
     this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
     if (this.loggedIn && this.supportsReadingFeature(READING_FEATURE_CORE)) {
@@ -1608,6 +1636,11 @@ export class AppStore {
     this.chatSoundEnabled = soundEnabled;
   }
 
+  async setChatEffectsEnabled(enabled: boolean): Promise<void> {
+    await AppRuntime.getInstance().getPrefs().setChatEffectsEnabled(enabled);
+    this.chatEffectsEnabled = enabled;
+  }
+
   async requestNotificationAndReconcile(): Promise<void> {
     if (!this.loggedIn) {
       return;
@@ -1662,7 +1695,7 @@ export class AppStore {
         }
         this.applyConversationVisibility(conversation);
       }
-      this.conversations = list;
+      this.conversations = sortChatConversations(list);
       this.updateActiveTypingText();
       AppRuntime.getInstance().reconcileChatReadWatermarks(list).catch(() => {});
       this.recomputeUnreadTotal();
@@ -1705,6 +1738,79 @@ export class AppStore {
     return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_TYPING);
   }
 
+  @Computed
+  get canPinChatMessage(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_PINS);
+  }
+
+  @Computed
+  get canPinChatConversation(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_CONVERSATION_PIN);
+  }
+
+  @Computed
+  get canFavoriteChat(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_FAVORITES);
+  }
+
+  // 服务端配置了中继才会声明 chat.calls。
+  @Computed
+  get canChatCall(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_CALLS);
+  }
+
+  async loadActivePins(conversationId: string): Promise<void> {
+    if (!this.canPinChatMessage || conversationId !== this.activeConversationId) {
+      return;
+    }
+    const session = this.chatSessionRevision;
+    const revision = ++this.pinsRevision;
+    const pins = await AppRuntime.getInstance().getChatService().listPins(conversationId);
+    if (session === this.chatSessionRevision && revision === this.pinsRevision &&
+      conversationId === this.activeConversationId) {
+      this.activePins = pins;
+    }
+  }
+
+  async setChatPin(conversationId: string, messageId: number, pinned: boolean): Promise<void> {
+    await AppRuntime.getInstance().getChatService().setPin(conversationId, messageId, pinned);
+    await this.loadActivePins(conversationId);
+  }
+
+  async setConversationPinned(conversationId: string, pinned: boolean): Promise<void> {
+    await this.updateConversationPreference(conversationId, pinned, undefined);
+  }
+
+  async setConversationMuted(conversationId: string, muted: boolean): Promise<void> {
+    await this.updateConversationPreference(conversationId, undefined, muted);
+  }
+
+  private async updateConversationPreference(conversationId: string, pinned: boolean | undefined,
+    muted: boolean | undefined): Promise<void> {
+    const session = this.chatSessionRevision;
+    const summary = await AppRuntime.getInstance().getChatService().updateConversation(conversationId,
+      { pinned: pinned, muted: muted });
+    if (session === this.chatSessionRevision) {
+      this.applyConversationVisibility(summary);
+      this.upsertConversation(summary);
+    }
+  }
+
+  listChatFavorites(query: ChatFavoriteQuery): Promise<ChatFavoritePage> {
+    return AppRuntime.getInstance().getChatService().listFavorites(query);
+  }
+
+  async addChatFavorite(conversationId: string, messageId: number): Promise<ChatFavorite> {
+    const favorite = await AppRuntime.getInstance().getChatService().addFavorite(conversationId, messageId);
+    this.chatFavoritesVersion++;
+    return favorite;
+  }
+
+  async removeChatFavorite(favoriteId: number): Promise<void> {
+    await AppRuntime.getInstance().getChatService().removeFavorite(favoriteId);
+    this.chatFavoritesVersion++;
+  }
+
   getChatDraft(conversationId: string): string {
     return this.chatDrafts.get(conversationId) ?? '';
   }
@@ -1742,6 +1848,7 @@ export class AppStore {
     this.activePendingMessages = this.pendingChat.get(conversationId) ?? [];
     AppRuntime.getInstance().setActiveChatConversation(conversationId, 0);
     this.startChatPolling();
+    this.loadActivePins(conversationId).catch(() => {});
     await this.backToLatestChat(conversationId);
   }
 
@@ -1760,6 +1867,9 @@ export class AppStore {
     this.activeConversationId = '';
     this.activeMessages = [];
     this.activePendingMessages = [];
+    this.pinsRevision++;
+    this.activePins = [];
+    this.liveChatMessage = null;
     this.activeHasOlder = false;
     this.activeHasNewer = false;
     this.activeBeforeId = 0;
@@ -1816,6 +1926,7 @@ export class AppStore {
   }
 
   private clearChatSession(): void {
+    CallStore.obtain().reset();
     this.chatSessionRevision++;
     this.myAvatar = null;
     this.userAvatars.clear();
@@ -2119,12 +2230,13 @@ export class AppStore {
     }
   }
 
+  // favoriteId > 0 时从收藏取：收藏是快照，不要求原消息仍对本人可见。
   async resolveChatBubbleHash(conversationId: string, messageId: number, attachment: ChatAttachment,
-    preferThumbnail: boolean): Promise<string> {
+    preferThumbnail: boolean, favoriteId: number = 0): Promise<string> {
     if (!attachment.available) {
       throw new ApiError(404, 'chat_file_unavailable', '图片已被清理');
     }
-    this.requireVisibleChatAttachment(conversationId, messageId);
+    this.requireVisibleChatAttachment(conversationId, messageId, favoriteId);
     const target = chatFileDownload(attachment, preferThumbnail);
     const cachedThumbnail = target.thumbnail && this.getCachedChatFilePath(target.sha256) !== null;
     if (!cachedThumbnail && this.getCachedChatFilePath(attachment.sha256) !== null) {
@@ -2133,7 +2245,7 @@ export class AppStore {
     if (target.thumbnail && (cachedThumbnail || !this.isChatFileDownloading(attachment.sha256))) {
       const session = this.chatSessionRevision;
       try {
-        await this.downloadChatFile(conversationId, messageId, target, cachedThumbnail);
+        await this.downloadChatFile(conversationId, messageId, target, cachedThumbnail, favoriteId);
         return target.sha256;
       } catch (error) {
         if (session !== this.chatSessionRevision || !(error instanceof ApiError) ||
@@ -2142,34 +2254,35 @@ export class AppStore {
         }
       }
     }
-    await this.ensureChatAttachmentFile(conversationId, messageId, attachment);
+    await this.ensureChatAttachmentFile(conversationId, messageId, attachment, favoriteId);
     return attachment.sha256;
   }
 
-  async ensureChatAttachmentFile(conversationId: string, messageId: number, attachment: ChatAttachment): Promise<string> {
-    return this.downloadChatFile(conversationId, messageId, chatFileDownload(attachment));
+  async ensureChatAttachmentFile(conversationId: string, messageId: number, attachment: ChatAttachment,
+    favoriteId: number = 0): Promise<string> {
+    return this.downloadChatFile(conversationId, messageId, chatFileDownload(attachment), false, favoriteId);
   }
 
   private async downloadChatFile(conversationId: string, messageId: number, target: ChatFileDownload,
-    cached: boolean = false): Promise<string> {
+    cached: boolean = false, favoriteId: number = 0): Promise<string> {
     if (!this.loggedIn || !this.chatEnabled) {
       throw new ApiError(0, 'chat_files_unavailable', '聊天会话已关闭');
     }
     if (!isSha256Hex(target.sha256)) {
       throw new ApiError(0, 'invalid_chat_file', '附件信息无效');
     }
-    this.requireVisibleChatAttachment(conversationId, messageId);
+    this.requireVisibleChatAttachment(conversationId, messageId, favoriteId);
     const session = this.chatSessionRevision;
     const key = chatDownloadKey(target);
     this.chatDownloads.set(key, (this.chatDownloads.get(key) ?? 0) + 1);
     this.downloadingChatHashes = Array.from(this.chatDownloads.keys());
     try {
       const files = AppRuntime.getInstance().getChatFileManager();
-      const path = await files.ensureDownloadedFile(conversationId, messageId, target);
+      const path = await files.ensureDownloadedFile(conversationId, messageId, target, favoriteId);
       if (session !== this.chatSessionRevision) {
         throw new ApiError(0, 'session_changed', '会话已切换');
       }
-      this.requireVisibleChatAttachment(conversationId, messageId);
+      this.requireVisibleChatAttachment(conversationId, messageId, favoriteId);
       return path;
     } finally {
       if (session === this.chatSessionRevision) {
@@ -2193,7 +2306,10 @@ export class AppStore {
       message.recalledAt === null && message.attachment?.available === true);
   }
 
-  private requireVisibleChatAttachment(conversationId: string, messageId: number): void {
+  private requireVisibleChatAttachment(conversationId: string, messageId: number, favoriteId: number = 0): void {
+    if (favoriteId > 0) {
+      return;
+    }
     if (!this.isChatIdVisible(conversationId, messageId) || this.chatRecalls.has(messageId)) {
       throw new ApiError(404, 'chat_file_unavailable', '附件已不可用');
     }
@@ -2404,6 +2520,7 @@ export class AppStore {
         this.removePendingChatMessage(conversationId, clientMsgId);
         this.receiveChatMessage(message);
         this.updateConversationLastMessage(message);
+        this.noteLiveChatMessage(message);
       }
     } catch (error) {
       const queue = this.pendingChat.get(conversationId);
@@ -2761,6 +2878,7 @@ export class AppStore {
             this.removeChatTyper(message.conversationId, message.senderId);
           }
           this.updateConversationLastMessage(message, event.muted);
+          this.noteLiveChatMessage(message);
           if (this.receiveChatMessage(message)) {
             const runtime = AppRuntime.getInstance();
             runtime.clearChatNotifications(message.conversationId, message.id).catch(() => {});
@@ -2791,6 +2909,28 @@ export class AppStore {
       case 'presence_changed':
         this.scheduleChatListRefresh();
         break;
+      case 'pins_changed':
+        if (conversationId !== undefined && conversationId === this.activeConversationId) {
+          this.loadActivePins(conversationId).catch(() => {});
+        }
+        break;
+      case 'favorites_changed':
+        this.chatFavoritesVersion++;
+        break;
+      case 'call_incoming':
+      case 'call_accepted':
+      case 'call_signal':
+      case 'call_ended':
+        if (this.canChatCall) {
+          CallStore.obtain().handleEvent(event);
+        }
+        break;
+    }
+  }
+
+  private noteLiveChatMessage(message: ChatMessage): void {
+    if (message.conversationId === this.activeConversationId && this.isChatMessageVisible(message)) {
+      this.liveChatMessage = message;
     }
   }
 
@@ -2907,9 +3047,7 @@ export class AppStore {
   private upsertConversation(conversation: ChatConversationSummary): void {
     const list = this.conversations.filter((item: ChatConversationSummary): boolean => item.id !== conversation.id);
     list.push(conversation);
-    this.conversations = list.sort((left: ChatConversationSummary, right: ChatConversationSummary): number =>
-      (parseUtcIso(right.lastMessageAt ?? right.createdAt)?.getTime() ?? 0) -
-      (parseUtcIso(left.lastMessageAt ?? left.createdAt)?.getTime() ?? 0) || left.id.localeCompare(right.id));
+    this.conversations = sortChatConversations(list);
     this.recomputeUnreadTotal();
     this.updateActiveTypingText();
   }

@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>call</title>
+</head>
+<body>
+<audio id="remote" autoplay playsinline></audio>
+<script>
+// 语音通话的 WebRTC 部分：只在应用的隐藏 Web 组件里运行。
+// 通话状态、计时与服务端信令都在 ArkTS（common/callSession.ets），这里只执行指令并经 harmonyCall 回报结果。
+'use strict';
+(function () {
+  var CANDIDATE_BATCH_MS = 150;
+  var audio = document.getElementById('remote');
+  var stream = null;
+  var peer = null;
+  var closed = false;
+  var remoteCandidates = [];
+  var localCandidates = [];
+  var candidateTimer = 0;
+  var work = Promise.resolve();
+  var ringContext = null;
+  var ringTimer = 0;
+
+  function emit(method) {
+    var host = window.harmonyCall;
+    if (!host || typeof host[method] !== 'function') {
+      return;
+    }
+    try {
+      host[method].apply(host, Array.prototype.slice.call(arguments, 1));
+    } catch (error) {
+      // 宿主已经销毁。
+    }
+  }
+
+  function log(message) {
+    emit('log', String(message));
+  }
+
+  function send(kind, value) {
+    emit('signal', kind, JSON.stringify(value));
+  }
+
+  // 信令按到达顺序逐个处理。
+  function run(task) {
+    work = work.then(function () {
+      return peer ? task() : undefined;
+    }).catch(function (error) {
+      log('处理信令失败：' + (error && error.message));
+    });
+  }
+
+  function offer(iceRestart) {
+    return peer.createOffer({ iceRestart: !!iceRestart }).then(function (description) {
+      return peer.setLocalDescription(description);
+    }).then(function () {
+      send('offer', peer.localDescription);
+    });
+  }
+
+  function addCandidates(list) {
+    return list.reduce(function (chain, candidate) {
+      return chain.then(function () {
+        return peer.addIceCandidate(candidate).catch(function () {
+          // 忽略无效的候选地址。
+        });
+      });
+    }, Promise.resolve());
+  }
+
+  function flushCandidates() {
+    candidateTimer = 0;
+    var list = localCandidates.splice(0);
+    if (list.length && !closed) {
+      send('candidates', list);
+    }
+  }
+
+  function tone(frequency, start, duration, volume) {
+    var oscillator = ringContext.createOscillator();
+    var gain = ringContext.createGain();
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.02);
+    gain.gain.setValueAtTime(volume, start + duration - 0.03);
+    gain.gain.linearRampToValueAtTime(0, start + duration);
+    oscillator.connect(gain);
+    gain.connect(ringContext.destination);
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.05);
+  }
+
+  // incoming：来电铃声；outgoing：等待对方接听的回铃音（450Hz，响 1 秒停 4 秒）；none：停止。
+  function ring(mode) {
+    clearInterval(ringTimer);
+    ringTimer = 0;
+    if (mode !== 'incoming' && mode !== 'outgoing') {
+      if (ringContext) {
+        ringContext.close().catch(function () {});
+        ringContext = null;
+      }
+      return;
+    }
+    try {
+      ringContext = ringContext || new AudioContext();
+      ringContext.resume().catch(function () {});
+    } catch (error) {
+      log('无法播放铃声：' + (error && error.message));
+      return;
+    }
+    var play = mode === 'incoming' ? function () {
+      var at = ringContext.currentTime + 0.05;
+      tone(880, at, 0.35, 0.25);
+      tone(660, at + 0.45, 0.35, 0.25);
+    } : function () {
+      tone(450, ringContext.currentTime + 0.05, 1, 0.12);
+    };
+    play();
+    ringTimer = setInterval(play, mode === 'incoming' ? 2500 : 5000);
+  }
+
+  window.callPeer = {
+    openMicrophone: function () {
+      closed = false;
+      if (stream) {
+        emit('micReady');
+        return;
+      }
+      navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false
+      }).then(function (media) {
+        if (closed) {
+          media.getTracks().forEach(function (track) { track.stop(); });
+          return;
+        }
+        stream = media;
+        emit('micReady');
+      }).catch(function (error) {
+        emit('micError', (error && error.name) || 'Error');
+      });
+    },
+
+    connect: function (iceServersJson, caller) {
+      if (peer || !stream || closed) {
+        return;
+      }
+      peer = new RTCPeerConnection({ iceServers: JSON.parse(iceServersJson) });
+      peer.ontrack = function (event) {
+        audio.srcObject = event.streams[0] || new MediaStream([event.track]);
+        audio.play().catch(function () {});
+      };
+      peer.onicecandidate = function (event) {
+        if (!event.candidate) {
+          return;
+        }
+        localCandidates.push(event.candidate.toJSON());
+        if (!candidateTimer) {
+          candidateTimer = setTimeout(flushCandidates, CANDIDATE_BATCH_MS);
+        }
+      };
+      peer.onconnectionstatechange = function () {
+        if (peer) {
+          emit('connectionState', peer.connectionState);
+        }
+      };
+      stream.getTracks().forEach(function (track) { peer.addTrack(track, stream); });
+      // 只由呼叫方发起协商，双方不会同时发出 offer。
+      if (caller) {
+        run(function () { return offer(false); });
+      }
+    },
+
+    remote: function (kind, data) {
+      run(function () {
+        if (kind === 'candidates') {
+          var list = JSON.parse(data);
+          if (peer.remoteDescription) {
+            return addCandidates(list);
+          }
+          remoteCandidates = remoteCandidates.concat(list);
+          return undefined;
+        }
+        if (kind !== 'offer' && kind !== 'answer') {
+          return undefined;
+        }
+        return peer.setRemoteDescription(JSON.parse(data)).then(function () {
+          return addCandidates(remoteCandidates.splice(0));
+        }).then(function () {
+          if (kind !== 'offer') {
+            return undefined;
+          }
+          return peer.createAnswer().then(function (description) {
+            return peer.setLocalDescription(description);
+          }).then(function () {
+            send('answer', peer.localDescription);
+          });
+        });
+      });
+    },
+
+    restartIce: function () {
+      run(function () { return offer(true); });
+    },
+
+    setMuted: function (muted) {
+      if (stream) {
+        stream.getAudioTracks().forEach(function (track) { track.enabled = !muted; });
+      }
+    },
+
+    ring: ring,
+
+    close: function () {
+      closed = true;
+      ring('none');
+      clearTimeout(candidateTimer);
+      candidateTimer = 0;
+      localCandidates = [];
+      remoteCandidates = [];
+      if (peer) {
+        peer.ontrack = null;
+        peer.onicecandidate = null;
+        peer.onconnectionstatechange = null;
+        peer.close();
+        peer = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        stream = null;
+      }
+      audio.srcObject = null;
+    }
+  };
+})();
+</script>
+</body>
+</html>

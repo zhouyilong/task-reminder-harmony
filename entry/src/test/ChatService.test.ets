@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { AVATAR_MAX_BYTES } from '../main/ets/common/constants';
-import { AvatarState, ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatMember,
-  ChatEventPayload, ChatFileLookupRequest, ChatMessage, ChatMessagePage, ChatUploadedFile,
-  SendChatMessageRequest } from '../main/ets/models/chatModels';
+import { AddChatFavoriteRequest, AvatarState, ChatAttachment, ChatCall, ChatCallSession, ChatCallSignalRequest,
+  ChatContact, ChatConversationDetail,
+  ChatConversationSummary, ChatMember, ChatEventPayload, ChatFavorite, ChatFavoritePage, ChatFileLookupRequest,
+  ChatMessage, ChatMessagePage, ChatPinnedMessage, ChatUploadedFile, SendChatMessageRequest,
+  UpdateChatConversationRequest } from '../main/ets/models/chatModels';
 import { ChatService } from '../main/ets/services/chat/ChatService';
 import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../main/ets/services/http/ApiClient';
 
@@ -39,7 +41,7 @@ async function expectChatError<T>(request: Promise<T>, code: string): Promise<vo
 class ChatTestApiClient extends ApiClient {
   readonly paths: string[] = [];
   readonly sentIds: string[] = [];
-  response: Object = [];
+  response: Object | null = [];
   postBody: Object | undefined = undefined;
   postOptions: ApiRequestOptions | undefined = undefined;
   fileFields: rcp.MultipartFormFields | undefined = undefined;
@@ -61,6 +63,19 @@ class ChatTestApiClient extends ApiClient {
 
   async deleteJson<T>(path: string): Promise<T> {
     this.paths.push('DELETE ' + path);
+    return this.takeResponse<T>();
+  }
+
+  async putJson<T>(path: string, _body: Object): Promise<T> {
+    this.paths.push('PUT ' + path);
+    return this.takeResponse<T>();
+  }
+
+  patchBody: Object | undefined = undefined;
+
+  async patchJson<T>(path: string, body: Object): Promise<T> {
+    this.paths.push('PATCH ' + path);
+    this.patchBody = body;
     return this.takeResponse<T>();
   }
 
@@ -469,6 +484,139 @@ export default function chatServiceTest(): void {
       expect(api.paths[0]).assertEqual('/chat/conversations/chat-test/messages?afterId=10&limit=100');
       expect(received.join(',')).assertEqual('12');
       expect(chat.recordEvent(event)).assertFalse();
+    });
+
+    it('acceptsCallRecordsAndConversationPins', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const call = chatServiceMessage(40);
+      call.msgType = 'call';
+      call.call = { result: 'missed', durationSeconds: 0 };
+      const page: ChatMessagePage = { messages: [call], hasMore: false, hasNewer: false };
+      api.response = page;
+      expect((await chat.listMessages(TEST_CONVERSATION)).messages[0].call?.result).assertEqual('missed');
+      call.call = { result: 'completed', durationSeconds: -1 };
+      await expectChatError(chat.listMessages(TEST_CONVERSATION), 'invalid_response');
+      call.call = null;
+      expect((await chat.listMessages(TEST_CONVERSATION)).messages.length).assertEqual(1);
+
+      const pinned = avatarConversation();
+      pinned.pinnedAt = '2026-12-15T08:00:00Z';
+      api.response = pinned;
+      const updated = await chat.updateConversation(TEST_CONVERSATION, { pinned: true });
+      expect(updated.pinnedAt).assertEqual('2026-12-15T08:00:00Z');
+      expect((api.patchBody as UpdateChatConversationRequest).pinned).assertTrue();
+      await chat.updateConversation(TEST_CONVERSATION, { muted: true });
+      expect((api.patchBody as UpdateChatConversationRequest).pinned === undefined).assertTrue();
+      pinned.pinnedAt = 'yesterday';
+      await expectChatError(chat.updateConversation(TEST_CONVERSATION, { pinned: true }), 'invalid_response');
+    });
+
+    it('listsAndTogglesPinnedMessages', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const pin: ChatPinnedMessage = {
+        message: chatServiceMessage(8), pinnedBy: null, pinnedByName: '甲', pinnedAt: '2026-12-15T08:00:00Z',
+        canUnpin: true
+      };
+      api.response = [pin];
+      expect((await chat.listPins(TEST_CONVERSATION))[0].message.id).assertEqual(8);
+      expect(api.paths[0]).assertEqual('/chat/conversations/chat-test/pins');
+      pin.message.conversationId = 'other';
+      await expectChatError(chat.listPins(TEST_CONVERSATION), 'invalid_response');
+      await chat.setPin(TEST_CONVERSATION, 8, true);
+      await chat.setPin(TEST_CONVERSATION, 8, false);
+      expect(api.paths.slice(-2).join(','))
+        .assertEqual('PUT /chat/conversations/chat-test/messages/8/pin,DELETE /chat/conversations/chat-test/messages/8/pin');
+      await expectChatError(chat.setPin(TEST_CONVERSATION, 0, true), 'invalid_message_id');
+    });
+
+    it('pagesFavoritesAndRoutesFavoriteFiles', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const favorite: ChatFavorite = {
+        id: 5, messageId: 9, conversationId: TEST_CONVERSATION, conversationKind: 'group', conversationName: '测试群',
+        senderId: 'u', senderName: '甲', msgType: 'file', content: '报告.zip',
+        attachment: { id: 'f', name: '报告.zip', size: 0, mime: '', sha256: '', available: false },
+        messageAt: '2026-12-15T08:00:00Z', favoritedAt: '2026-12-15T09:00:00Z'
+      };
+      const page: ChatFavoritePage = { items: [favorite], hasMore: true };
+      api.response = page;
+      expect((await chat.listFavorites({ q: ' 报告  周报 ', kind: 'file', beforeId: 20, limit: 500 })).hasMore)
+        .assertTrue();
+      expect(api.paths[0]).assertEqual('/chat/favorites?q=' + encodeURIComponent('报告 周报') +
+        '&kind=file&beforeId=20&limit=100');
+      await chat.listFavorites({ kind: 'call' });
+      expect(api.paths[1]).assertEqual('/chat/favorites?limit=30');
+      favorite.messageAt = 'bad';
+      await expectChatError(chat.listFavorites(), 'invalid_response');
+      favorite.messageAt = '2026-12-15T08:00:00Z';
+
+      api.response = favorite;
+      expect((await chat.addFavorite(TEST_CONVERSATION, 9)).id).assertEqual(5);
+      expect((api.postBody as AddChatFavoriteRequest).messageId).assertEqual(9);
+      await expectChatError(chat.addFavorite(TEST_CONVERSATION, 10), 'invalid_response');
+      await chat.removeFavorite(5);
+      expect(api.paths[api.paths.length - 1]).assertEqual('DELETE /chat/favorites/5');
+      const binary: BinaryHttpResponse = { data: new ArrayBuffer(3), contentType: 'image/jpeg', contentSha256: '' };
+      api.response = binary;
+      await chat.downloadFavoriteFile(5, true);
+      expect(api.paths[api.paths.length - 1]).assertEqual('/chat/favorites/5/file?thumbnail=true');
+      await expectChatError(chat.downloadFavoriteFile(0), 'invalid_favorite_id');
+    });
+
+    it('routesCallSignalingAndValidatesSessions', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const call: ChatCall = {
+        id: 'call-1', conversationId: TEST_CONVERSATION, callerId: 'a', callerName: '甲', callerAvatar: null,
+        calleeId: 'b', calleeName: '乙', state: 'ringing', ringSeconds: 45
+      };
+      const session: ChatCallSession = { call: call, iceServers: [{ urls: ['turn:t:3478'], username: 'u', credential: 'c' }] };
+      api.response = session;
+      expect((await chat.startCall(TEST_CONVERSATION)).iceServers.length).assertEqual(1);
+      expect((await chat.acceptCall('call-1')).call.id).assertEqual('call-1');
+      await chat.signalCall('call-1', 'offer', '{}');
+      expect((api.postBody as ChatCallSignalRequest).kind).assertEqual('offer');
+      await chat.hangUpCall('call-1');
+      expect(await chat.pingCall('call-1')).assertTrue();
+      expect(api.paths.join(',')).assertEqual('/chat/conversations/chat-test/calls,/chat/calls/call-1/accept,' +
+        '/chat/calls/call-1/signal,/chat/calls/call-1/hangup,/chat/calls/call-1/ping');
+      api.failures = 1;
+      api.failureStatus = 404;
+      api.failureCode = 'not_found';
+      expect(await chat.pingCall('call-1')).assertFalse();
+      await expectChatError(chat.signalCall('call-1', 'bye', '{}'), 'invalid_call_signal');
+      await expectChatError(chat.signalCall('call-1', 'offer', 'x'.repeat(64 * 1024 + 1)), 'invalid_call_signal');
+      session.iceServers = [{ urls: [] }];
+      session.call.ringSeconds = Number.NaN;
+      await expectChatError(chat.startCall(TEST_CONVERSATION), 'invalid_response');
+      api.response = null;
+      expect(await chat.ringingCall()).assertNull();
+    });
+
+    it('validatesCallEvents', 0, (): void => {
+      const chat = new ChatService(new ChatTestApiClient(), 0);
+      const incoming = '{"type":"call_incoming","muted":false,"call":{"id":"c1","conversationId":"d","callerId":"a",' +
+        '"callerName":"甲","calleeId":"b","calleeName":"乙","state":"ringing","ringSeconds":44}}';
+      expect(chat.parseEvent(incoming)?.call?.id).assertEqual('c1');
+      expect(chat.parseEvent(incoming.replace('"muted":false,', ''))).assertNull();
+      expect(chat.parseEvent('{"type":"call_accepted","callId":"c1"}')?.callId).assertEqual('c1');
+      expect(chat.parseEvent('{"type":"call_accepted"}')).assertNull();
+      expect(chat.parseEvent('{"type":"call_signal","callId":"c1","kind":"offer","data":"{}"}')?.kind).assertEqual('offer');
+      expect(chat.parseEvent('{"type":"call_signal","callId":"c1","kind":"offer"}')).assertNull();
+      expect(chat.parseEvent('{"type":"call_ended","callId":"c1","result":"missed","durationSeconds":0}')?.result)
+        .assertEqual('missed');
+      expect(chat.parseEvent('{"type":"call_ended","callId":"c1","result":"missed","durationSeconds":-1}')).assertNull();
+    });
+
+    it('validatesPinAndFavoriteEvents', 0, (): void => {
+      const chat = new ChatService(new ChatTestApiClient(), 0);
+      expect(chat.parseEvent('{"type":"pins_changed","conversationId":"c"}')?.conversationId).assertEqual('c');
+      expect(chat.parseEvent('{"type":"pins_changed","conversationId":""}')).assertNull();
+      expect(chat.parseEvent('{"type":"favorites_changed","messageId":3,"favorited":false}')?.favorited).assertFalse();
+      expect(chat.parseEvent('{"type":"favorites_changed","messageId":0,"favorited":true}')).assertNull();
+      expect(chat.parseEvent('{"type":"favorites_changed","messageId":3}')).assertNull();
     });
   });
 }

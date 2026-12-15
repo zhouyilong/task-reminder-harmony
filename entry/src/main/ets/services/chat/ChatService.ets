@@ -1,11 +1,15 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { chatThumbnailHash, isSha256Hex, normalizeFileName } from '../../common/chatFiles';
-import { AVATAR_MAX_BYTES, MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
+import {
+  AVATAR_MAX_BYTES, CHAT_FAVORITE_PAGE, MAX_CALL_SIGNAL_BYTES, MAX_CLIENT_MSG_ID_CHARS
+} from '../../common/constants';
 import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
 import {
-  AvatarState, ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload,
-  ChatFileLookupRequest, ChatMember, ChatMessage,
+  AddChatFavoriteRequest, AvatarState, ChatAttachment, ChatCall, ChatCallRecord, ChatCallSession,
+  ChatCallSignalRequest, ChatContact, ChatConversationDetail, ChatIceServer,
+  ChatConversationSummary, ChatEventPayload, ChatFavorite, ChatFavoritePage, ChatFavoriteQuery,
+  ChatFileLookupRequest, ChatMember, ChatMessage, ChatPinnedMessage,
   ChatMessagePage, ChatReplyPreview, ChatSearchPage, ClearChatResponse, CreateGroupChatRequest,
   HideChatMessagesRequest, HideChatMessagesResponse, MarkChatReadRequest, MarkChatReadResponse, OpenDirectChatRequest,
   ChatUploadedFile, SendChatMessageRequest, TransferProgressCallback, UpdateChatConversationRequest
@@ -19,6 +23,7 @@ const TYPING_REQUEST: ApiRequestOptions = { retryUnauthorized: false };
 const DEFAULT_SEARCH_LIMIT = 20;
 const CHAT_MAX_RETRIES = 2;
 const CHAT_RETRY_DELAY_MS = 250;
+const MAX_FAVORITE_PAGE = 100;
 
 export interface ChatMessageQuery {
   beforeId?: number;
@@ -122,6 +127,9 @@ export class ChatService {
       name: typeof update.name === 'string' ? this.groupName(update.name) : update.name,
       muted: update.muted
     };
+    if (typeof update.pinned === 'boolean') {
+      request.pinned = update.pinned;
+    }
     const result = await this.withNetworkRetry<ChatConversationSummary>(() =>
       this.api.patchJson<ChatConversationSummary>(this.path(conversationId), request));
     return this.validateConversation(result);
@@ -252,6 +260,128 @@ export class ChatService {
     return this.validateMessage(message, conversationId);
   }
 
+  async listPins(conversationId: string): Promise<ChatPinnedMessage[]> {
+    const pins = await this.withNetworkRetry<ChatPinnedMessage[]>(() =>
+      this.api.getJson<ChatPinnedMessage[]>(this.path(conversationId) + '/pins'));
+    if (!Array.isArray(pins) || pins.some((pin: ChatPinnedMessage): boolean => !pin ||
+      !this.validMessage(pin.message) || pin.message.conversationId !== conversationId ||
+      (pin.pinnedBy !== undefined && !this.nullableText(pin.pinnedBy)) || typeof pin.pinnedByName !== 'string' ||
+      typeof pin.pinnedAt !== 'string' || parseUtcIso(pin.pinnedAt) === null || typeof pin.canUnpin !== 'boolean')) {
+      throw this.invalidResponse();
+    }
+    return pins;
+  }
+
+  async setPin(conversationId: string, messageId: number, pinned: boolean): Promise<void> {
+    if (!this.validId(messageId)) {
+      throw new ApiError(0, 'invalid_message_id', '消息标识无效');
+    }
+    const path = this.path(conversationId) + `/messages/${messageId}/pin`;
+    const empty: Record<string, string> = {};
+    await this.withNetworkRetry<void>(() => pinned ? this.api.putJson<void>(path, empty) :
+      this.api.deleteJson<void>(path));
+  }
+
+  async listFavorites(query: ChatFavoriteQuery = {}): Promise<ChatFavoritePage> {
+    const parameters: string[] = [];
+    const keyword = query.q?.trim() ?? '';
+    if (keyword.length > 0) {
+      const normalized = normalizeChatSearch(keyword);
+      if (normalized === null) {
+        throw new ApiError(0, 'invalid_search', '搜索内容须包含 1 至 5 个关键词，合计最多 100 字');
+      }
+      parameters.push('q=' + encodeURIComponent(normalized));
+    }
+    if (query.kind === ChatMessageType.TEXT || query.kind === ChatMessageType.IMAGE ||
+      query.kind === ChatMessageType.FILE) {
+      parameters.push('kind=' + query.kind);
+    }
+    if (query.beforeId !== undefined && this.validId(query.beforeId)) {
+      parameters.push('beforeId=' + query.beforeId.toString());
+    }
+    const limit = query.limit !== undefined && Number.isFinite(query.limit) ?
+      Math.max(1, Math.min(MAX_FAVORITE_PAGE, Math.trunc(query.limit))) : CHAT_FAVORITE_PAGE;
+    parameters.push('limit=' + limit.toString());
+    const page = await this.withNetworkRetry<ChatFavoritePage>(() =>
+      this.api.getJson<ChatFavoritePage>('/chat/favorites?' + parameters.join('&')));
+    if (!page || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean' ||
+      page.items.some((item: ChatFavorite): boolean => !this.validFavorite(item))) {
+      throw this.invalidResponse();
+    }
+    return page;
+  }
+
+  async addFavorite(conversationId: string, messageId: number): Promise<ChatFavorite> {
+    if (!this.validId(messageId)) {
+      throw new ApiError(0, 'invalid_message_id', '消息标识无效');
+    }
+    const request: AddChatFavoriteRequest = { conversationId: conversationId, messageId: messageId };
+    const favorite = await this.withNetworkRetry<ChatFavorite>(() =>
+      this.api.postJson<ChatFavorite>('/chat/favorites', request));
+    if (!this.validFavorite(favorite) || favorite.messageId !== messageId) {
+      throw this.invalidResponse();
+    }
+    return favorite;
+  }
+
+  async removeFavorite(favoriteId: number): Promise<void> {
+    await this.withNetworkRetry<void>(() => this.api.deleteJson<void>(this.favoritePath(favoriteId)));
+  }
+
+  async downloadFavoriteFile(favoriteId: number, thumbnail: boolean = false): Promise<BinaryHttpResponse> {
+    const path = this.favoritePath(favoriteId) + '/file';
+    return this.api.getBinary(thumbnail ? path + '?thumbnail=true' : path);
+  }
+
+  async downloadFavoriteFileToPath(favoriteId: number, localPath: string): Promise<BinaryHttpHeaders> {
+    return this.api.getBinaryToFile(this.favoritePath(favoriteId) + '/file', localPath);
+  }
+
+  async startCall(conversationId: string): Promise<ChatCallSession> {
+    return this.validateCallSession(await this.api.postJson<ChatCallSession>(this.path(conversationId) + '/calls'));
+  }
+
+  async ringingCall(): Promise<ChatCall | null> {
+    const call = await this.withNetworkRetry<ChatCall | null>(() =>
+      this.api.getJson<ChatCall | null>('/chat/calls/ringing'));
+    if (call === null || call === undefined) {
+      return null;
+    }
+    if (!this.validCall(call)) {
+      throw this.invalidResponse();
+    }
+    return call;
+  }
+
+  async acceptCall(callId: string): Promise<ChatCallSession> {
+    return this.validateCallSession(await this.api.postJson<ChatCallSession>(this.callPath(callId) + '/accept'));
+  }
+
+  async signalCall(callId: string, kind: string, data: string): Promise<void> {
+    if ((kind !== 'offer' && kind !== 'answer' && kind !== 'candidates') || data.length > MAX_CALL_SIGNAL_BYTES) {
+      throw new ApiError(0, 'invalid_call_signal', '无效的通话信令');
+    }
+    const request: ChatCallSignalRequest = { kind: kind, data: data };
+    await this.api.postJson<void>(this.callPath(callId) + '/signal', request);
+  }
+
+  // 服务端已经没有这通电话时返回 false。
+  async pingCall(callId: string): Promise<boolean> {
+    try {
+      await this.api.postJson<void>(this.callPath(callId) + '/ping');
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.statusCode === 404) {
+        return false;
+      }
+      throw error as Error;
+    }
+  }
+
+  async hangUpCall(callId: string): Promise<void> {
+    await this.withNetworkRetry<void>(() => this.api.postJson<void>(this.callPath(callId) + '/hangup'));
+  }
+
   async markRead(conversationId: string, lastReadMsgId: number): Promise<MarkChatReadResponse> {
     const request: MarkChatReadRequest = { lastReadMsgId: lastReadMsgId };
     const result = await this.withNetworkRetry<MarkChatReadResponse>(() =>
@@ -361,6 +491,22 @@ export class ChatService {
             typeof event.lastReadMsgId === 'number' && this.validId(event.lastReadMsgId, true) ? event : null;
         case 'presence_changed':
           return typeof event.userId === 'string' && typeof event.online === 'boolean' ? event : null;
+        case 'pins_changed':
+          return typeof event.conversationId === 'string' && event.conversationId.length > 0 ? event : null;
+        case 'favorites_changed':
+          return typeof event.messageId === 'number' && this.validId(event.messageId) &&
+            typeof event.favorited === 'boolean' ? event : null;
+        case 'call_incoming':
+          return event.call !== undefined && this.validCall(event.call) && typeof event.muted === 'boolean' ?
+            event : null;
+        case 'call_accepted':
+          return this.validCallId(event.callId) ? event : null;
+        case 'call_signal':
+          return this.validCallId(event.callId) && typeof event.kind === 'string' &&
+            typeof event.data === 'string' ? event : null;
+        case 'call_ended':
+          return this.validCallId(event.callId) && typeof event.result === 'string' &&
+            typeof event.durationSeconds === 'number' && this.validId(event.durationSeconds, true) ? event : null;
         default:
           return event;
       }
@@ -442,7 +588,8 @@ export class ChatService {
       !this.validId(conversation.lastReadMsgId, true) || typeof conversation.muted !== 'boolean' ||
       typeof conversation.myRole !== 'string' || typeof conversation.createdAt !== 'string' ||
       parseUtcIso(conversation.createdAt) === null ||
-      !this.nullableUtc(conversation.lastMessageAt)) {
+      !this.nullableUtc(conversation.lastMessageAt) ||
+      (conversation.pinnedAt !== undefined && !this.nullableUtc(conversation.pinnedAt))) {
       throw this.invalidResponse();
     }
     return conversation;
@@ -464,7 +611,60 @@ export class ChatService {
       this.nullableText(message.clientMsgId) && typeof message.createdAt === 'string' &&
       parseUtcIso(message.createdAt) !== null &&
       this.nullableUtc(message.recalledAt) && this.nullableText(message.recalledBy) &&
-      (message.attachment === null || message.attachment === undefined || this.validAttachment(message.attachment));
+      (message.attachment === null || message.attachment === undefined || this.validAttachment(message.attachment)) &&
+      (message.call === null || message.call === undefined || this.validCallRecord(message.call));
+  }
+
+  private validCallId(callId?: string): boolean {
+    return typeof callId === 'string' && callId.length > 0 && callId.length <= 64;
+  }
+
+  private validCall(call: ChatCall): boolean {
+    return !!call && this.validCallId(call.id) && typeof call.conversationId === 'string' &&
+      typeof call.callerId === 'string' && typeof call.callerName === 'string' && this.validAvatar(call.callerAvatar) &&
+      typeof call.calleeId === 'string' && typeof call.calleeName === 'string' && this.validAvatar(call.calleeAvatar) &&
+      typeof call.state === 'string' && typeof call.ringSeconds === 'number' && Number.isFinite(call.ringSeconds);
+  }
+
+  private validateCallSession(session: ChatCallSession): ChatCallSession {
+    if (!session || !this.validCall(session.call) || !Array.isArray(session.iceServers) ||
+      session.iceServers.some((server: ChatIceServer): boolean => !server || !Array.isArray(server.urls) ||
+        server.urls.some((url: string): boolean => typeof url !== 'string') ||
+        (server.username !== undefined && typeof server.username !== 'string') ||
+        (server.credential !== undefined && typeof server.credential !== 'string'))) {
+      throw this.invalidResponse();
+    }
+    return session;
+  }
+
+  private callPath(callId: string): string {
+    if (!this.validCallId(callId)) {
+      throw new ApiError(0, 'invalid_call_id', '通话标识无效');
+    }
+    return '/chat/calls/' + encodeURIComponent(callId);
+  }
+
+  private validCallRecord(call: ChatCallRecord): boolean {
+    return typeof call.result === 'string' && this.validId(call.durationSeconds, true);
+  }
+
+  private validFavorite(item: ChatFavorite): boolean {
+    return !!item && this.validId(item.id) && this.validId(item.messageId) &&
+      typeof item.conversationId === 'string' && typeof item.conversationKind === 'string' &&
+      typeof item.conversationName === 'string' &&
+      (item.senderId === undefined || this.nullableText(item.senderId)) && typeof item.senderName === 'string' &&
+      typeof item.msgType === 'string' && typeof item.content === 'string' &&
+      (item.attachment === null || item.attachment === undefined || this.validFavoriteAttachment(item.attachment)) &&
+      typeof item.messageAt === 'string' && parseUtcIso(item.messageAt) !== null &&
+      typeof item.favoritedAt === 'string' && parseUtcIso(item.favoritedAt) !== null;
+  }
+
+  // 收藏引用的文件被管理员删除后，服务端只给出 ID 与文件名，并标记为不可用。
+  private validFavoriteAttachment(attachment: ChatAttachment): boolean {
+    if (attachment.available === false) {
+      return typeof attachment.id === 'string' && typeof attachment.name === 'string';
+    }
+    return this.validAttachment(attachment);
   }
 
   private validAttachment(attachment: ChatAttachment): boolean {
@@ -546,6 +746,13 @@ export class ChatService {
       throw new ApiError(0, 'invalid_message_id', '消息标识无效');
     }
     return this.path(conversationId) + `/messages/${messageId}/file`;
+  }
+
+  private favoritePath(favoriteId: number): string {
+    if (!this.validId(favoriteId)) {
+      throw new ApiError(0, 'invalid_favorite_id', '收藏标识无效');
+    }
+    return `/chat/favorites/${favoriteId}`;
   }
 
   private path(conversationId: string): string {

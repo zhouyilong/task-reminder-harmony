@@ -1,9 +1,11 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { NOTIFY_TARGET_KEY } from '../common/constants';
 import { Logger } from '../common/logger';
 import { AppRuntime } from '../services/AppRuntime';
+import { restoreStatusBar } from '../services/call/statusBar';
 import { AppStore } from '../stores/AppStore';
+import { CallStore } from '../stores/CallStore';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
@@ -57,6 +59,13 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     this.mainWindow = null;
     Logger.info('EntryAbility', 'onWindowStageDestroy');
+  }
+
+  // 系统或应用内切换深浅色后，按新主题重设被通话界面改过的状态栏文字颜色。
+  onConfigurationUpdate(_config: Configuration): void {
+    if (this.mainWindow !== null && !CallStore.obtain().visible) {
+      restoreStatusBar(this.mainWindow);
+    }
   }
 
   onForeground(): void {

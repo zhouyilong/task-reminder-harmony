@@ -648,6 +648,32 @@ export struct MineView {
             }
 
             if (this.store.chatEnabled) {
+              Column() {
+                Row() {
+                  Column({ space: 2 }) {
+                    Text('聊天特效')
+                      .fontSize(15)
+                      .fontColor($r('app.color.text_title'))
+                    Text('消息里提到“下雪”等词时会话里飘雪，只在本机生效')
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.store.chatEffectsEnabled })
+                    .selectedColor($r('app.color.brand_primary'))
+                    .onChange((isOn: boolean) => {
+                      this.store.setChatEffectsEnabled(isOn).catch(() => {});
+                    })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+
+                Divider().color($r('app.color.border_subtle')).margin({ left: 16, right: 16 })
+              }
+            }
+
+            if (this.store.chatEnabled) {
               MineSettingRow({
                 label: '聊天文件缓存',
                 subtitle: '清理本机已缓存的聊天图片与文件，释放存储空间',

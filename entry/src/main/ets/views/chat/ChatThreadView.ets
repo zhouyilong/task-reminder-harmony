@@ -4,8 +4,11 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { AvatarCropState } from '../../common/avatarCrop';
+import { callResultText } from '../../common/chatCall';
+import { snowLevel } from '../../common/chatEffects';
 import {
-  canForwardChatMessage, filterForwardConversations, formatChatMessageSummary, formatFileSize, toChatReplyPreview
+  canForwardChatMessage, canPinOrFavoriteChatMessage, filterForwardConversations, formatChatMessageSummary,
+  formatFileSize, toChatReplyPreview
 } from '../../common/chatFiles';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
@@ -17,14 +20,16 @@ import {
   PendingChatMessageBubble
 } from '../../components/ChatAttachmentViews';
 import { ChatEmojiPicker } from '../../components/ChatEmojiPicker';
+import { ChatSnowOverlay, ChatSnowRequest } from '../../components/ChatSnowOverlay';
 import {
-  ChatAttachment, ChatConversationDetail, ChatConversationSummary, ChatMember, ChatMessage, ChatReplyPreview,
-  ChatSearchPage, PendingChatMessage
+  ChatAttachment, ChatConversationDetail, ChatConversationSummary, ChatMember, ChatMessage, ChatPinnedMessage,
+  ChatReplyPreview, ChatSearchPage, PendingChatMessage
 } from '../../models/chatModels';
 import {
-  ChatConversationKind, ChatMemberRole, ChatMessageType, isAttachmentMessageType
+  ChatCallResult, ChatConversationKind, ChatMemberRole, ChatMessageType, isAttachmentMessageType
 } from '../../models/kinds';
 import { AppStore } from '../../stores/AppStore';
+import { CallStore } from '../../stores/CallStore';
 
 interface HighlightPart {
   text: string;
@@ -37,7 +42,14 @@ type InputPanelMode = 'none' | 'emoji' | 'attach';
 export struct ChatThreadView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Require @Param conversationId: string;
+  // 从收藏打开时要定位的原消息。
+  @Param focusMessageId: number = 0;
   @Local store: AppStore = AppStore.obtain();
+  @Local pinsExpanded: boolean = false;
+  @Local snowRequest: ChatSnowRequest | null = null;
+  private snowSerial: number = 0;
+  private effectMessageId: number = 0;
+  private focusHandled: boolean = false;
 
   @Local inputText: string = '';
   @Local replyTarget: ChatMessage | null = null;
@@ -117,6 +129,33 @@ export struct ChatThreadView {
     }
   }
 
+  // 置顶条出现或消失会改变列表高度，原本停在底部时保持最新消息可见。
+  @Monitor('store.activePins')
+  onActivePinsChanged(): void {
+    if (this.initialScrolled && this.atBottom && !this.store.activeHasNewer) {
+      setTimeout(() => {
+        this.scroller.scrollEdge(Edge.Bottom);
+      }, 60);
+    }
+  }
+
+  // 自己发的消息会从请求结果与实时事件各来一次，按消息 ID 只算一次。
+  @Monitor('store.liveChatMessage')
+  onLiveChatMessage(): void {
+    const message = this.store.liveChatMessage;
+    if (message === null || message.conversationId !== this.conversationId || message.id <= this.effectMessageId) {
+      return;
+    }
+    this.effectMessageId = message.id;
+    if (!this.store.chatEffectsEnabled || message.msgType !== ChatMessageType.TEXT || message.recalledAt !== null) {
+      return;
+    }
+    const level = snowLevel(message.content);
+    if (level > 0) {
+      this.snowRequest = { serial: ++this.snowSerial, level: level };
+    }
+  }
+
   // 软键盘高度（px），键盘弹出时输入区不再叠加底部小白条避让
   @Local keyboardHeightPx: number = 0;
   private chatWindow: window.Window | null = null;
@@ -173,6 +212,12 @@ export struct ChatThreadView {
       const messages = this.store.activeMessages;
       this.lastKnownMessageId = messages.length > 0 ? messages[messages.length - 1].id : 0;
       this.scrollToBottomAfterRender();
+      if (this.focusMessageId > 0 && !this.focusHandled) {
+        this.focusHandled = true;
+        setTimeout(() => {
+          this.locateMessage(this.focusMessageId);
+        }, 300);
+      }
     }).catch(() => {
       this.initialScrolled = true;
       this.store.showToast('加载消息失败');
@@ -616,14 +661,9 @@ export struct ChatThreadView {
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_title'))
           .layoutWeight(1)
-        Text('关闭')
-          .fontSize(14)
-          .fontColor($r('app.color.brand_primary'))
-          .onClick(() => {
-            this.showConversationInfo = false;
-          })
       }
       .width('100%')
+      .padding({ right: 40 })
 
       // 会话概览与群头像设置
       Row({ space: 14 }) {
@@ -779,6 +819,20 @@ export struct ChatThreadView {
         .onClick(() => {
           this.loadAndScrollToBottom();
         })
+      if (this.store.canPinChatConversation) {
+        MenuItem({ content: this.getConversation()?.pinnedAt ? '取消置顶会话' : '置顶会话' })
+          .onClick(() => {
+            this.togglePinnedConversation();
+          })
+      }
+      MenuItem({ content: this.getConversation()?.muted === true ? '关闭免打扰' : '开启免打扰' })
+        .onClick(() => {
+          this.toggleMutedConversation();
+        })
+      MenuItem({ content: this.store.chatEffectsEnabled ? '关闭聊天特效' : '开启聊天特效' })
+        .onClick(() => {
+          this.store.setChatEffectsEnabled(!this.store.chatEffectsEnabled).catch(() => {});
+        })
       if (this.store.canHideChat) {
         MenuItem({ content: '清空聊天记录' })
           .onClick(() => {
@@ -921,6 +975,169 @@ export struct ChatThreadView {
       }).catch(() => {});
     } catch (error) {
       this.store.showToast('复制失败');
+    }
+  }
+
+  private findPin(messageId: number): ChatPinnedMessage | null {
+    return this.store.activePins.find((pin: ChatPinnedMessage): boolean => pin.message.id === messageId) ?? null;
+  }
+
+  private setMessagePinned(messageId: number, pinned: boolean): void {
+    this.store.setChatPin(this.conversationId, messageId, pinned).then(() => {
+      this.store.showToast(pinned ? '已置顶，会话成员都能看到' : '已取消置顶');
+    }).catch((error: Error) => {
+      this.store.showToast(`${pinned ? '置顶' : '取消置顶'}失败：${error.message || '请稍后重试'}`);
+    });
+  }
+
+  private favoriteMessage(message: ChatMessage): void {
+    this.store.addChatFavorite(this.conversationId, message.id).then(() => {
+      this.store.showToast('已收藏');
+    }).catch((error: Error) => {
+      this.store.showToast(`收藏失败：${error.message || '请稍后重试'}`);
+    });
+  }
+
+  private togglePinnedConversation(): void {
+    const pinned = Boolean(this.getConversation()?.pinnedAt);
+    this.store.setConversationPinned(this.conversationId, !pinned).then(() => {
+      this.store.showToast(pinned ? '已取消置顶会话' : '已置顶会话，只对你自己生效');
+    }).catch((error: Error) => {
+      this.store.showToast(error.message || '操作失败');
+    });
+  }
+
+  private toggleMutedConversation(): void {
+    const muted = this.getConversation()?.muted === true;
+    this.store.setConversationMuted(this.conversationId, !muted).then(() => {
+      this.store.showToast(muted ? '已关闭免打扰' : '已开启免打扰');
+    }).catch((error: Error) => {
+      this.store.showToast(error.message || '操作失败');
+    });
+  }
+
+  // 对方打来但没有接通（未接、对方取消、自己拒绝）用醒目的颜色，与桌面端一致。
+  private callTextColor(msg: ChatMessage, isMine: boolean): ResourceColor {
+    if (isMine) {
+      return $r('app.color.text_on_brand');
+    }
+    return msg.call?.result === ChatCallResult.COMPLETED ? $r('app.color.text_primary') :
+      $r('app.color.semantic_danger_text');
+  }
+
+  private canCall(): boolean {
+    const conversation = this.getConversation();
+    return this.store.canChatCall && conversation !== null && conversation.kind === ChatConversationKind.DIRECT &&
+      conversation.peer !== null;
+  }
+
+  private startCall(): void {
+    const conversation = this.getConversation();
+    if (conversation === null || !this.canCall()) {
+      return;
+    }
+    if (!this.store.sseConnected) {
+      this.store.showToast('连接恢复后才能通话');
+      return;
+    }
+    this.inputController.stopEditing();
+    CallStore.obtain().startOutgoing({
+      conversationId: conversation.id,
+      peerName: conversation.name,
+      peerAvatar: this.store.getConversationAvatarHash(conversation)
+    }).catch(() => {});
+  }
+
+  private pinSummary(pin: ChatPinnedMessage): string {
+    return `${pin.message.senderName}：${formatChatMessageSummary(pin.message.msgType, pin.message.content)}`;
+  }
+
+  @Builder
+  private buildPinBar() {
+    if (this.store.canPinChatMessage && this.store.activePins.length > 0) {
+      Column() {
+        Row({ space: 8 }) {
+          Text('置顶')
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+            .backgroundColor($r('app.color.brand_soft'))
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(999)
+          Text(this.pinSummary(this.store.activePins[0]))
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .onClick(() => {
+              this.pinsExpanded = false;
+              this.locateMessage(this.store.activePins[0].message.id);
+            })
+          if (this.store.activePins.length > 1) {
+            Text(this.pinsExpanded ? '收起' : `共 ${this.store.activePins.length} 条`)
+              .fontSize(12)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => {
+                this.pinsExpanded = !this.pinsExpanded;
+              })
+          } else if (this.store.activePins[0].canUnpin) {
+            Text('取消置顶')
+              .fontSize(12)
+              .fontColor($r('app.color.brand_primary'))
+              .onClick(() => {
+                this.setMessagePinned(this.store.activePins[0].message.id, false);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+
+        if (this.pinsExpanded && this.store.activePins.length > 1) {
+          List() {
+            ForEach(this.store.activePins, (pin: ChatPinnedMessage) => {
+              ListItem() {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(this.pinSummary(pin))
+                      .fontSize(13)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(`${pin.pinnedByName} 置顶于 ${formatChatTimestamp(pin.pinnedAt)}`)
+                      .fontSize(11)
+                      .fontColor($r('app.color.text_faint'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                  .onClick(() => {
+                    this.pinsExpanded = false;
+                    this.locateMessage(pin.message.id);
+                  })
+                  if (pin.canUnpin) {
+                    Text('取消置顶')
+                      .fontSize(12)
+                      .fontColor($r('app.color.brand_primary'))
+                      .onClick(() => {
+                        this.setMessagePinned(pin.message.id, false);
+                      })
+                  }
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+              }
+            }, (pin: ChatPinnedMessage) => `${pin.message.id}:${pin.canUnpin ? '1' : '0'}`)
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 260 })
+          .divider({ strokeWidth: 1, color: $r('app.color.border_subtle'), startMargin: 16, endMargin: 16 })
+          .scrollBar(BarState.Off)
+          .border({ width: { top: 1 }, color: $r('app.color.border_subtle') })
+        }
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.bg_elevated'))
+      .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
     }
   }
 
@@ -1144,6 +1361,21 @@ export struct ChatThreadView {
             this.saveAttachmentFile(convId, msgId, attachment).catch(() => {});
           }
         })
+      } else if (msg.msgType === ChatMessageType.CALL) {
+        Row({ space: 6 }) {
+          Image($r('app.media.ic_chat_call'))
+            .width(16)
+            .height(16)
+            .fillColor(this.callTextColor(msg, isMine))
+          Text(callResultText(msg.call, isMine, msg.content))
+            .fontSize(15)
+            .lineHeight(22)
+            .fontColor(this.callTextColor(msg, isMine))
+        }
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.startCall();
+        })
       } else if (isAttachmentMessageType(msg.msgType)) {
         Text(msg.msgType === ChatMessageType.IMAGE ? '图片已被清理' : `文件已被清理（${msg.content}）`)
           .fontSize(13)
@@ -1281,6 +1513,16 @@ export struct ChatThreadView {
               this.openConversationInfo();
             })
 
+            if (this.canCall()) {
+              Image($r('app.media.ic_chat_call'))
+                .width(22)
+                .height(22)
+                .fillColor($r('app.color.brand_primary'))
+                .margin({ right: 2 })
+                .onClick(() => {
+                  this.startCall();
+                })
+            }
             if (this.store.canSearchChat) {
               Text('搜索')
                 .fontSize(13)
@@ -1322,7 +1564,9 @@ export struct ChatThreadView {
             .border({ width: { bottom: 1 }, color: $r('app.color.semantic_warning_border') })
           }
 
-          // 长按消息快捷操作栏（文本：转为待办 / 引用 / 复制 / 删除 / 撤回；图片与文件：引用 / 删除 / 撤回）
+          this.buildPinBar()
+
+          // 长按消息快捷操作栏（文本：转为待办 / 引用 / 转发 / 收藏 / 置顶 / 复制 / 删除 / 撤回；图片与文件不能转为待办与复制）
           if (this.actionMessage !== null) {
             Row({ space: 8 }) {
               Scroll() {
@@ -1365,6 +1609,48 @@ export struct ChatThreadView {
                         this.forwardKeyword = '';
                         this.actionMessage = null;
                       })
+                  }
+
+                  if (this.store.canFavoriteChat && canPinOrFavoriteChatMessage(this.actionMessage)) {
+                    Button('收藏')
+                      .type(ButtonType.Capsule)
+                      .height(32)
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_primary'))
+                      .backgroundColor($r('app.color.bg_muted'))
+                      .onClick(() => {
+                        const message = this.actionMessage!;
+                        this.actionMessage = null;
+                        this.favoriteMessage(message);
+                      })
+                  }
+
+                  if (this.store.canPinChatMessage && canPinOrFavoriteChatMessage(this.actionMessage)) {
+                    if (this.findPin(this.actionMessage.id) === null) {
+                      Button('置顶')
+                        .type(ButtonType.Capsule)
+                        .height(32)
+                        .fontSize(12)
+                        .fontColor($r('app.color.text_primary'))
+                        .backgroundColor($r('app.color.bg_muted'))
+                        .onClick(() => {
+                          const id = this.actionMessage!.id;
+                          this.actionMessage = null;
+                          this.setMessagePinned(id, true);
+                        })
+                    } else if (this.findPin(this.actionMessage.id)?.canUnpin === true) {
+                      Button('取消置顶')
+                        .type(ButtonType.Capsule)
+                        .height(32)
+                        .fontSize(12)
+                        .fontColor($r('app.color.text_primary'))
+                        .backgroundColor($r('app.color.bg_muted'))
+                        .onClick(() => {
+                          const id = this.actionMessage!.id;
+                          this.actionMessage = null;
+                          this.setMessagePinned(id, false);
+                        })
+                    }
                   }
 
                   if (this.actionMessage.msgType === ChatMessageType.TEXT) {
@@ -1562,6 +1848,8 @@ export struct ChatThreadView {
               }
               this.store.loadOlderChat(this.conversationId).catch(() => {});
             })
+
+            ChatSnowOverlay({ request: this.snowRequest, effectsEnabled: this.store.chatEffectsEnabled })
 
             if (!this.atBottom && !this.store.activeHasNewer) {
               Text(this.unseenNewCount > 0 ? `↓ ${this.unseenNewCount} 条新消息` : '↓ 回到底部')
@@ -1787,6 +2075,10 @@ export struct ChatThreadView {
       }
       if (this.actionMessage !== null) {
         this.actionMessage = null;
+        return true;
+      }
+      if (this.pinsExpanded) {
+        this.pinsExpanded = false;
         return true;
       }
       return false;

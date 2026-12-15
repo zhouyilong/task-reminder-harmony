@@ -1,14 +1,18 @@
 import {
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_REMINDER_OFFSETS
 } from '../common/constants';
+import { common } from '@kit.AbilityKit';
+import { CallOverlay } from '../components/CallOverlay';
+import { CallStore } from '../stores/CallStore';
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
 import { ReviewModal } from '../components/ReviewModal';
 import { NotificationTarget } from '../common/notificationTarget';
 import { isNoteTask } from '../models/syncModels';
-import { AppStore, ChatContactsRouteParam, RouteParamId } from '../stores/AppStore';
+import { AppStore, ChatContactsRouteParam, ChatThreadRouteParam, RouteParamId } from '../stores/AppStore';
 import { ForcePasswordView } from '../views/auth/ForcePasswordView';
 import { LoginView } from '../views/auth/LoginView';
 import { QrLoginConfirmRouteParam, QrLoginConfirmView } from '../views/auth/QrLoginConfirmView';
+import { ChatFavoritesView } from '../views/chat/ChatFavoritesView';
 import { ChatListView } from '../views/chat/ChatListView';
 import { ChatThreadView } from '../views/chat/ChatThreadView';
 import { AuthSessionsView } from '../views/mine/AuthSessionsView';
@@ -39,6 +43,7 @@ interface TabDescriptor {
 struct Index {
   @Provider('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local call: CallStore = CallStore.obtain();
 
   @Monitor('store.pendingTarget', 'store.initialized', 'store.loggedIn', 'store.mustChangePassword')
   onPendingTargetChange(): void {
@@ -47,6 +52,21 @@ struct Index {
 
   aboutToAppear(): void {
     this.openPendingTarget();
+  }
+
+  // 通话界面盖在所有页面上：返回手势不去动下面的页面，通话中退到后台继续通话。
+  private onCallBack(): void {
+    if (this.call.busy) {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      context?.moveAbilityToBackground().catch(() => {});
+    } else {
+      this.call.dismiss();
+    }
+  }
+
+  @Builder
+  private buildCallCover() {
+    CallOverlay()
   }
 
   // 通知点击跳转：登录并初始化完成后才消费，避免冷启动时丢失目标
@@ -164,7 +184,12 @@ struct Index {
         initialIsNote: (param as StickyRouteParam).isNote === true
       });
     } else if (name === 'ChatThreadPage') {
-      ChatThreadView({ conversationId: (param as RouteParamId).id });
+      ChatThreadView({
+        conversationId: (param as ChatThreadRouteParam).id,
+        focusMessageId: (param as ChatThreadRouteParam).messageId ?? 0
+      });
+    } else if (name === 'ChatFavoritesPage') {
+      ChatFavoritesView();
     } else if (name === 'ChatContactsPage') {
       ChatContactsView({ mode: (param as ChatContactsRouteParam).mode });
     } else if (name === 'GlobalSearchPage') {
@@ -379,7 +404,7 @@ struct Index {
       if (this.store.toastMessage.length > 0) {
         Text(this.store.toastMessage)
           .fontSize(13)
-          .fontColor($r('app.color.text_on_brand'))
+          .fontColor($r('app.color.bg_base'))
           .backgroundColor($r('app.color.text_title'))
           .padding({ left: 16, right: 16, top: 9, bottom: 9 })
           .borderRadius(999)
@@ -391,5 +416,14 @@ struct Index {
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
     .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    // 语音通话界面：来电时在任何页面上弹出，返回手势由 onCallBack 处理。
+    .bindContentCover(this.call.visible && this.store.loggedIn, this.buildCallCover(), {
+      modalTransition: ModalTransition.DEFAULT,
+      onWillDismiss: (action: DismissContentCoverAction) => {
+        if (action.reason === DismissReason.PRESS_BACK) {
+          this.onCallBack();
+        }
+      }
+    })
   }
 }

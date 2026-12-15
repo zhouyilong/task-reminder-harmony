@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "轻醒"
+    },
+    {
+      "name": "reason_microphone",
+      "value": "用于与同事进行一对一语音通话"
     }
   ]
 }

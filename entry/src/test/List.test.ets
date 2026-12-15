@@ -1,5 +1,8 @@
 import recurringWindowTest from './RecurringWindow.test';
 import chatFilesTest from './ChatFiles.test';
+import chatCallTest from './ChatCall.test';
+import chatEffectsTest from './ChatEffects.test';
+import callSessionTest from './CallSession.test';
 import emojiTest from './Emoji.test';
 import chatHistoryTest from './ChatHistory.test';
 import chatNotificationTest from './ChatNotification.test';
@@ -39,6 +42,9 @@ export default function testsuite(): void {
   normalizeTest();
   notificationTargetTest();
   chatFilesTest();
+  chatCallTest();
+  chatEffectsTest();
+  callSessionTest();
   chatThumbnailTest();
   chatHistoryTest();
   chatNotificationTest();

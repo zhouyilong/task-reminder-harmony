@@ -36,11 +36,22 @@ export interface ChatFileCacheStats {
   totalBytes: number;
 }
 
-interface ChatFileDownloadFlight {
+// 文件从哪里取：会话里的消息，或本人的收藏（favoriteId > 0 时走收藏接口）。
+export interface ChatFileRoute {
   conversationId: string;
   messageId: number;
+  favoriteId: number;
+}
+
+interface ChatFileDownloadFlight {
+  route: ChatFileRoute;
   size?: number;
   result: Promise<string>;
+}
+
+function sameChatFileRoute(left: ChatFileRoute, right: ChatFileRoute): boolean {
+  return left.conversationId === right.conversationId && left.messageId === right.messageId &&
+    left.favoriteId === right.favoriteId;
 }
 
 export class ChatFileManager {
@@ -163,7 +174,9 @@ export class ChatFileManager {
     return uploaded;
   }
 
-  async ensureDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload): Promise<string> {
+  async ensureDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload,
+    favoriteId: number = 0): Promise<string> {
+    const route: ChatFileRoute = { conversationId: conversationId, messageId: messageId, favoriteId: favoriteId };
     this.requireInitialized();
     const sha256 = target.sha256;
     if (!isSha256Hex(sha256) || (!target.thumbnail &&
@@ -183,16 +196,15 @@ export class ChatFileManager {
       } catch (error) {
         this.requireDownloadRevision(session, generation);
         if (error instanceof ApiError && error.statusCode === 404 && target.available &&
-          (existing.conversationId !== conversationId || existing.messageId !== messageId)) {
+          !sameChatFileRoute(existing.route, route)) {
           // An identical file can still be available through a different message.
-          return this.ensureDownloadedFile(conversationId, messageId, target);
+          return this.ensureDownloadedFile(conversationId, messageId, target, favoriteId);
         }
         throw error as Error;
       }
     }
     const flight: ChatFileDownloadFlight = {
-      conversationId: conversationId, messageId: messageId, size: target.size,
-      result: this.downloadFile(conversationId, messageId, target)
+      route: route, size: target.size, result: this.downloadFile(route, target)
     };
     this.downloads.set(key, flight);
     try {
@@ -250,7 +262,7 @@ export class ChatFileManager {
     });
   }
 
-  private async downloadFile(conversationId: string, messageId: number, target: ChatFileDownload): Promise<string> {
+  private async downloadFile(route: ChatFileRoute, target: ChatFileDownload): Promise<string> {
     const session = this.session;
     const generation = this.cacheGeneration;
     const sha256 = target.sha256;
@@ -268,7 +280,7 @@ export class ChatFileManager {
     const temporary = this.temporaryPath();
     try {
       this.requireDownloadRevision(session, generation);
-      await this.writeDownloadedFile(conversationId, messageId, target, temporary);
+      await this.writeDownloadedFile(route, target, temporary);
       await this.withCacheLock<void>(async () => {
         this.requireDownloadRevision(session, generation);
         await this.commitCacheFile(temporary, sha256);
@@ -283,10 +295,11 @@ export class ChatFileManager {
     }
   }
 
-  private async writeDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload,
-    temporary: string): Promise<void> {
+  private async writeDownloadedFile(route: ChatFileRoute, target: ChatFileDownload, temporary: string): Promise<void> {
     if (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
-      const headers = await this.chat.downloadMessageFileToPath(conversationId, messageId, temporary);
+      const headers = route.favoriteId > 0 ?
+        await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary) :
+        await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary);
       const size = (await fileIo.stat(temporary)).size;
       if (size !== target.size || !this.headerMatches(headers.contentSha256, target.sha256) ||
         await this.hashFile(temporary) !== target.sha256) {
@@ -294,7 +307,9 @@ export class ChatFileManager {
       }
       return;
     }
-    const response = await this.chat.downloadMessageFile(conversationId, messageId, target.thumbnail);
+    const response = route.favoriteId > 0 ?
+      await this.chat.downloadFavoriteFile(route.favoriteId, target.thumbnail) :
+      await this.chat.downloadMessageFile(route.conversationId, route.messageId, target.thumbnail);
     if ((target.size !== undefined && response.data.byteLength !== target.size) ||
       (target.thumbnail && detectImageMime(new Uint8Array(response.data)) !== 'image/jpeg') ||
       !this.headerMatches(response.contentSha256, target.sha256)) {

@@ -154,6 +154,38 @@ export struct ChatListView {
     this.navPathStack.pushPathByName('ChatThreadPage', param);
   }
 
+  private togglePinned(conv: ChatConversationSummary): void {
+    const pinned = Boolean(conv.pinnedAt);
+    this.store.setConversationPinned(conv.id, !pinned).catch((error: Error) => {
+      this.store.showToast(error.message || (pinned ? '取消置顶失败' : '置顶失败'));
+    });
+  }
+
+  private toggleMuted(conv: ChatConversationSummary): void {
+    const muted = conv.muted;
+    this.store.setConversationMuted(conv.id, !muted).then(() => {
+      this.store.showToast(muted ? '已关闭免打扰' : '已开启免打扰');
+    }).catch((error: Error) => {
+      this.store.showToast(error.message || '操作失败');
+    });
+  }
+
+  @Builder
+  private buildConversationMenu(conv: ChatConversationSummary) {
+    Menu() {
+      if (this.store.canPinChatConversation) {
+        MenuItem({ content: conv.pinnedAt ? '取消置顶' : '置顶会话' })
+          .onClick(() => {
+            this.togglePinned(conv);
+          })
+      }
+      MenuItem({ content: conv.muted ? '关闭免打扰' : '开启免打扰' })
+        .onClick(() => {
+          this.toggleMuted(conv);
+        })
+    }
+  }
+
   build() {
     Column() {
       // 顶部应用栏
@@ -194,6 +226,20 @@ export struct ChatListView {
           : $r('app.color.bg_muted'))
 
         Blank()
+
+        if (this.store.canFavoriteChat) {
+          Button('藏')
+            .type(ButtonType.Circle)
+            .width(34)
+            .height(34)
+            .fontSize(13)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.bg_surface'))
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .onClick(() => {
+              this.navPathStack.pushPathByName('ChatFavoritesPage', null);
+            })
+        }
 
         Button('人')
           .type(ButtonType.Circle)
@@ -357,6 +403,14 @@ export struct ChatListView {
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
                         }
+                        if (conv.pinnedAt) {
+                          Text('置顶')
+                            .fontSize(10)
+                            .fontColor($r('app.color.brand_text'))
+                            .backgroundColor($r('app.color.brand_soft'))
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .borderRadius(999)
+                        }
                         if (conv.muted) {
                           Text('免打扰')
                             .fontSize(10)
@@ -405,9 +459,11 @@ export struct ChatListView {
                   }
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                  .backgroundColor(conv.pinnedAt ? $r('app.color.bg_elevated') : Color.Transparent)
                   .onClick(() => {
                     this.openChat(conv);
                   })
+                  .bindContextMenu(this.buildConversationMenu(conv), ResponseType.LongPress)
 
                   if (index < this.getRegularConversations().length - 1) {
                     Divider()
@@ -416,11 +472,13 @@ export struct ChatListView {
                   }
                 }
               }, (conv: ChatConversationSummary) =>
-                `${conv.id}:${conv.lastMessageAt ?? ''}:${conv.unreadCount}:${this.store.getChatDraftPreview(conv.id)}`)
+                `${conv.id}:${conv.lastMessageAt ?? ''}:${conv.unreadCount}:${conv.pinnedAt ?? ''}:${conv.muted}:` +
+                  this.store.getChatDraftPreview(conv.id))
             }
             .width('100%')
             .backgroundColor($r('app.color.bg_surface'))
             .borderRadius(16)
+            .clip(true)
             .border({ width: 1, color: $r('app.color.border_subtle') })
           }
 

@@ -2,8 +2,11 @@ import {
   ChatAttachment, ChatConversationSummary, ChatFileLimits, ChatMessage, ChatReplyPreview, PendingChatAttachment, PendingChatStatus,
   UploadProgressSnapshot
 } from '../models/chatModels';
-import { ChatMessageType, ChatMessageTypeValue, isAttachmentMessageType } from '../models/kinds';
+import {
+  ChatMessageType, ChatMessageTypeValue, isAttachmentMessageType, isOrdinaryChatMessageType
+} from '../models/kinds';
 import { DEFAULT_CHAT_FILE_MAX_BYTES, DEFAULT_CHAT_IMAGE_MAX_BYTES, MAX_FILE_NAME_CHARS } from './constants';
+import { parseUtcIso } from './time';
 
 export interface CacheFileEntry {
   name: string;
@@ -213,6 +216,21 @@ export function canForwardChatMessage(message: ChatMessage, canSendFiles: boolea
   return isAttachmentMessageType(message.msgType) && canSendFiles && message.attachment?.available === true;
 }
 
+export function canPinOrFavoriteChatMessage(message: ChatMessage): boolean {
+  return message.recalledAt === null && isOrdinaryChatMessageType(message.msgType);
+}
+
+function conversationActivityTime(conversation: ChatConversationSummary): number {
+  return parseUtcIso(conversation.lastMessageAt ?? conversation.createdAt)?.getTime() ?? 0;
+}
+
+// 置顶的在最前（置顶之间仍按最近消息），其余最近有消息的排在前面。
+export function sortChatConversations(conversations: ChatConversationSummary[]): ChatConversationSummary[] {
+  return conversations.slice().sort((left: ChatConversationSummary, right: ChatConversationSummary): number =>
+    Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt)) ||
+    conversationActivityTime(right) - conversationActivityTime(left) || left.id.localeCompare(right.id));
+}
+
 export function formatChatDraftPreview(draft: string): string {
   return draft.replace(/\s+/g, ' ').trim();
 }
@@ -239,6 +257,8 @@ export function formatChatMessageSummary(msgType: ChatMessageTypeValue, content:
       return '[图片]';
     case ChatMessageType.FILE:
       return '[文件] ' + oneLine;
+    case ChatMessageType.CALL:
+      return '[' + oneLine + ']';
     default:
       return '[暂不支持的消息]';
   }

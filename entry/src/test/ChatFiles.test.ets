@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  CacheFileEntry, calculateUploadProgress, canForwardChatMessage, computeFittedImageSize, detectImageMime,
+  CacheFileEntry, calculateUploadProgress, canForwardChatMessage, canPinOrFavoriteChatMessage, computeFittedImageSize,
+  detectImageMime, sortChatConversations,
   filterForwardConversations, formatChatDraftPreview, formatChatMessageSummary, formatFileSize,
   formatPendingAttachmentStatus, formatTypingText, isImageFileName,
   isSha256Hex, normalizeChatFileLimits, normalizeFileName, resolveAttachmentKind, selectCacheFilesToPrune,
@@ -274,6 +275,7 @@ export default function chatFilesTest(): void {
       expect(formatChatMessageSummary('file', ' 报告\t初稿 ')).assertEqual('[文件] 报告 初稿');
       expect(formatChatMessageSummary('system', ' 某人\n加入 ')).assertEqual('某人 加入');
       expect(formatChatMessageSummary('future', '消息')).assertEqual('[暂不支持的消息]');
+      expect(formatChatMessageSummary('call', ' 语音通话 02:05 ')).assertEqual('[语音通话 02:05]');
       const message = chatMessage('file', '报告.zip');
       const preview = toChatReplyPreview(message);
       expect(preview.id).assertEqual(31);
@@ -308,6 +310,36 @@ export default function chatFilesTest(): void {
       expect(selectCacheFilesToPrune(entries, 80, 'keep').join(',')).assertEqual('old,middle');
       expect(selectCacheFilesToPrune(entries, 0, 'keep').join(',')).assertEqual('old,middle,latest');
       expect(entries[0].name).assertEqual('latest');
+    });
+
+    it('sortsPinnedConversationsFirstThenByActivity', 0, (): void => {
+      const quiet = conversation('a-quiet', '安静');
+      const busy = conversation('b-busy', '活跃');
+      busy.lastMessageAt = '2026-12-10T00:00:00Z';
+      const pinnedOld = conversation('c-pinned-old', '置顶旧');
+      pinnedOld.pinnedAt = '2026-12-15T00:00:00Z';
+      const pinnedNew = conversation('d-pinned-new', '置顶新');
+      pinnedNew.pinnedAt = '2026-12-01T00:00:00Z';
+      pinnedNew.lastMessageAt = '2026-12-11T00:00:00Z';
+      const unpinned = conversation('e-unpinned', '取消置顶');
+      unpinned.pinnedAt = null;
+      const source = [quiet, unpinned, busy, pinnedOld, pinnedNew];
+      const sorted = sortChatConversations(source);
+      expect(sorted.map((item: ChatConversationSummary): string => item.id).join(','))
+        .assertEqual('d-pinned-new,c-pinned-old,b-busy,a-quiet,e-unpinned');
+      expect(source[0].id).assertEqual('a-quiet');
+    });
+
+    it('pinsAndFavoritesOnlyOrdinaryUnrecalledMessages', 0, (): void => {
+      expect(canPinOrFavoriteChatMessage(chatMessage('text', '你好'))).assertTrue();
+      expect(canPinOrFavoriteChatMessage(chatMessage('image', 'a.png'))).assertTrue();
+      expect(canPinOrFavoriteChatMessage(chatMessage('file', 'a.zip'))).assertTrue();
+      expect(canPinOrFavoriteChatMessage(chatMessage('system', '加入'))).assertFalse();
+      expect(canPinOrFavoriteChatMessage(chatMessage('call', '语音通话 未接听'))).assertFalse();
+      expect(canPinOrFavoriteChatMessage(chatMessage('future', '?'))).assertFalse();
+      const recalled = chatMessage('text', '');
+      recalled.recalledAt = '2026-12-01T00:01:00Z';
+      expect(canPinOrFavoriteChatMessage(recalled)).assertFalse();
     });
   });
 }

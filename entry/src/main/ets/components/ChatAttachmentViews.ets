@@ -11,6 +11,7 @@ export interface ImagePreviewItem {
   conversationId: string;
   messageId: number;
   attachment: ChatAttachment;
+  favoriteId?: number;
 }
 
 export interface ImagePreviewRequest {
@@ -36,6 +37,7 @@ export struct ChatImageBubble {
   @Require @Param messageId: number;
   @Require @Param attachment: ChatAttachment;
   @Param isMine: boolean = false;
+  @Param favoriteId: number = 0;
   @Event onPreview: (messageId: number) => void = () => {};
 
   @Local store: AppStore = AppStore.obtain();
@@ -65,7 +67,8 @@ export struct ChatImageBubble {
     }
     this.loading = true;
     this.loadError = '';
-    this.store.resolveChatBubbleHash(this.conversationId, this.messageId, this.attachment, !this.thumbnailFailed)
+    this.store.resolveChatBubbleHash(this.conversationId, this.messageId, this.attachment, !this.thumbnailFailed,
+      this.favoriteId)
       .then((hash: string) => {
         this.displayHash = hash;
       })
@@ -259,21 +262,32 @@ export struct ChatImagePreviewModal {
 
   @Local store: AppStore = AppStore.obtain();
 
+  private itemId(entry: ImagePreviewItem): string {
+    return `${entry.conversationId}:${entry.messageId}:${entry.favoriteId ?? 0}`;
+  }
+
   private findItem(id: string): ImagePreviewItem | null {
     for (let i = 0; i < this.preview.items.length; i++) {
       const entry = this.preview.items[i];
-      if (`${entry.conversationId}:${entry.messageId}` === id) {
+      if (this.itemId(entry) === id) {
         return entry;
       }
     }
     return null;
   }
 
+  private isAvailable(entry: ImagePreviewItem): boolean {
+    if ((entry.favoriteId ?? 0) > 0) {
+      return entry.attachment.available;
+    }
+    return this.store.isChatImageAvailable(entry.conversationId, entry.messageId);
+  }
+
   private buildViewerItems(): ImageViewerItem[] {
     return this.preview.items.map((entry: ImagePreviewItem): ImageViewerItem => {
-      const available = this.store.isChatImageAvailable(entry.conversationId, entry.messageId);
+      const available = this.isAvailable(entry);
       return {
-        id: `${entry.conversationId}:${entry.messageId}`,
+        id: this.itemId(entry),
         title: entry.attachment.name,
         subtitle: formatFileSize(entry.attachment.size),
         fileName: entry.attachment.name,
@@ -291,7 +305,7 @@ export struct ChatImagePreviewModal {
       revision: this.store.chatFileCacheRevision,
       resolveLocalPath: (item: ImageViewerItem): string | null => {
         const entry = this.findItem(item.id);
-        if (entry === null || !this.store.isChatImageAvailable(entry.conversationId, entry.messageId)) {
+        if (entry === null || !this.isAvailable(entry)) {
           return null;
         }
         return this.store.getCachedChatFilePath(entry.attachment.sha256);
@@ -313,7 +327,8 @@ export struct ChatImagePreviewModal {
         if (entry === null) {
           return;
         }
-        await this.store.ensureChatAttachmentFile(entry.conversationId, entry.messageId, entry.attachment);
+        await this.store.ensureChatAttachmentFile(entry.conversationId, entry.messageId, entry.attachment,
+          entry.favoriteId ?? 0);
       },
       saveToUri: (localPath: string, destUri: string): Promise<void> => {
         return this.store.saveChatFileToUri(localPath, destUri);
