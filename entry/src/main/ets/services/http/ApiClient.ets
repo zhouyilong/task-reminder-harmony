@@ -24,6 +24,7 @@ export interface BinaryHttpResponse extends BinaryHttpHeaders {
 export interface ApiRequestOptions {
   authenticated?: boolean;
   timeoutMs?: number;
+  maxResponseBytes?: number;
   retryUnauthorized?: boolean;
   offloadLargeJson?: boolean;
   onUploadProgress?: (transferredBytes: number, totalBytes: number) => void;
@@ -102,6 +103,15 @@ export class ApiClient {
     return this.request<T>(http.RequestMethod.PUT, path, body, options);
   }
 
+  putBinaryJson<T>(path: string, data: ArrayBuffer, contentType: string, options?: ApiRequestOptions): Promise<T> {
+    return this.authorizedRequest<T>(async (token: string): Promise<T> => {
+      const request = this.requestOptions(http.RequestMethod.PUT, token, contentType,
+        options?.timeoutMs ?? REQUEST_TIMEOUT_MS);
+      request.extraData = data;
+      return this.parseJson<T>(await this.send(path, request, options));
+    }, options);
+  }
+
   patchJson<T>(path: string, body: Object, options?: ApiRequestOptions): Promise<T> {
     return this.request<T>(http.RequestMethod.PATCH, path, body, options);
   }
@@ -128,7 +138,7 @@ export class ApiClient {
       const requestOptions = this.requestOptions(http.RequestMethod.GET, token, 'application/json',
         options?.timeoutMs ?? FILE_TIMEOUT_MS);
       requestOptions.expectDataType = http.HttpDataType.ARRAY_BUFFER;
-      requestOptions.maxLimit = MAX_BUFFERED_RESPONSE_BYTES;
+      requestOptions.maxLimit = options?.maxResponseBytes ?? MAX_BUFFERED_RESPONSE_BYTES;
       const response = await this.send(path, requestOptions);
       if (!(response.result instanceof ArrayBuffer)) {
         throw new ApiError(response.responseCode, 'invalid_response', '服务器响应类型无效');

@@ -13,6 +13,8 @@ import {
 } from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
 import { ApiError } from '../http/ApiClient';
+import { copyFile, writeAll } from '../fileTransfer';
+import { cacheEntries, ensureDirectory, sha256Hex, unlinkIfPresent } from './chatCache';
 import { ChatService } from './ChatService';
 
 const CHUNK_BYTES = 256 * 1024;
@@ -75,7 +77,7 @@ export class ChatFileManager {
     preferredName?: string): Promise<StagedUploadFile> {
     this.requireInitialized();
     await this.startup;
-    await this.ensureDirectory(this.uploadDir);
+    await ensureDirectory(this.uploadDir);
     const localPath = this.temporaryPath();
     const name = normalizeFileName(preferredName ?? this.nameFromUri(uri));
     const head = new Uint8Array(IMAGE_HEAD_BYTES);
@@ -97,7 +99,7 @@ export class ChatFileManager {
             size += length;
             this.requireSize(preferredKind ?? 'file', size, limits);
             await md.update({ data: bytes });
-            await this.writeAll(dest.fd, buffer, length);
+            await writeAll(dest.fd, buffer, length);
           }
         } finally {
           await fileIo.close(dest);
@@ -219,7 +221,7 @@ export class ChatFileManager {
     if (this.getCachedFilePath(sha256) !== srcPath) {
       throw new ApiError(0, 'invalid_chat_file', '缓存文件不存在');
     }
-    await this.withCacheLock<void>(() => this.copyFile(srcPath, destUri, true));
+    await this.withCacheLock<void>(() => copyFile(srcPath, destUri));
   }
 
   cleanupStagedFile(localPath: string): void {
@@ -231,7 +233,7 @@ export class ChatFileManager {
   async getCacheStats(): Promise<ChatFileCacheStats> {
     this.requireInitialized();
     return this.withCacheLock<ChatFileCacheStats>(async (): Promise<ChatFileCacheStats> => {
-      const entries = await this.cacheEntries();
+      const entries = await cacheEntries(this.cacheDir);
       return { fileCount: entries.length, totalBytes: entries.reduce(
         (sum: number, entry: CacheFileEntry): number => sum + entry.size, 0) };
     });
@@ -242,8 +244,8 @@ export class ChatFileManager {
     this.cacheGeneration++;
     this.downloads.clear();
     await this.withCacheLock<void>(async () => {
-      for (const entry of await this.cacheEntries()) {
-        await this.unlinkIfPresent(this.cacheDir + '/' + entry.name);
+      for (const entry of await cacheEntries(this.cacheDir)) {
+        await unlinkIfPresent(this.cacheDir + '/' + entry.name);
       }
     });
   }
@@ -262,7 +264,7 @@ export class ChatFileManager {
       throw new ApiError(404, 'chat_file_unavailable', '文件已被清理');
     }
     await this.startup;
-    await this.ensureDirectory(this.uploadDir);
+    await ensureDirectory(this.uploadDir);
     const temporary = this.temporaryPath();
     try {
       this.requireDownloadRevision(session, generation);
@@ -298,14 +300,12 @@ export class ChatFileManager {
       !this.headerMatches(response.contentSha256, target.sha256)) {
       throw this.integrityError();
     }
-    const md = cryptoFramework.createMd('SHA256');
-    await md.update({ data: new Uint8Array(response.data) });
-    if (this.toHex((await md.digest()).data) !== target.sha256) {
+    if (await sha256Hex(response.data) !== target.sha256) {
       throw this.integrityError();
     }
     const dest = await fileIo.open(temporary, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE);
     try {
-      await this.writeAll(dest.fd, response.data);
+      await writeAll(dest.fd, response.data);
     } finally {
       await fileIo.close(dest);
     }
@@ -329,7 +329,7 @@ export class ChatFileManager {
         }
         return true;
       }
-      await this.unlinkIfPresent(path);
+      await unlinkIfPresent(path);
     } catch (error) {
       if ((error as BusinessError).code !== NOT_FOUND) {
         Logger.warn('ChatFileManager', '读取聊天文件缓存失败');
@@ -339,10 +339,10 @@ export class ChatFileManager {
   }
 
   private async cacheUploadedFile(attachment: PendingChatAttachment): Promise<void> {
-    await this.ensureDirectory(this.uploadDir);
+    await ensureDirectory(this.uploadDir);
     const temporary = this.temporaryPath();
     try {
-      await this.copyFile(attachment.localPath, temporary, true);
+      await copyFile(attachment.localPath, temporary);
       await this.commitCacheFile(temporary, attachment.sha256);
     } finally {
       await this.removeTemporaryFile(temporary);
@@ -350,39 +350,16 @@ export class ChatFileManager {
   }
 
   private async commitCacheFile(temporary: string, sha256: string): Promise<void> {
-    await this.ensureDirectory(this.cacheDir);
+    await ensureDirectory(this.cacheDir);
     await fileIo.rename(temporary, this.cacheDir + '/' + sha256);
     try {
-      const remove = selectCacheFilesToPrune(await this.cacheEntries(), CHAT_FILE_CACHE_MAX_BYTES, sha256);
+      const remove = selectCacheFilesToPrune(await cacheEntries(this.cacheDir), CHAT_FILE_CACHE_MAX_BYTES, sha256);
       for (const name of remove) {
-        await this.unlinkIfPresent(this.cacheDir + '/' + name);
+        await unlinkIfPresent(this.cacheDir + '/' + name);
       }
     } catch (error) {
       Logger.warn('ChatFileManager', '裁剪聊天文件缓存失败');
     }
-  }
-
-  private async cacheEntries(): Promise<CacheFileEntry[]> {
-    const entries: CacheFileEntry[] = [];
-    if (!await fileIo.access(this.cacheDir)) {
-      return entries;
-    }
-    for (const name of await fileIo.listFile(this.cacheDir)) {
-      if (isSha256Hex(name)) {
-        try {
-          const stat = await fileIo.stat(this.cacheDir + '/' + name);
-          if (stat.isFile()) {
-            const mtimeMs = stat.mtimeNs === undefined ? stat.mtime * 1000 : Number(stat.mtimeNs) / 1000000;
-            entries.push({ name: name, size: stat.size, mtimeMs: mtimeMs });
-          }
-        } catch (error) {
-          if ((error as BusinessError).code !== NOT_FOUND) {
-            throw error as Error;
-          }
-        }
-      }
-    }
-    return entries;
   }
 
   private async hashFile(path: string): Promise<string> {
@@ -397,37 +374,6 @@ export class ChatFileManager {
       return this.toHex((await md.digest()).data);
     } finally {
       await fileIo.close(source);
-    }
-  }
-
-  private async copyFile(src: string, dest: string, create: boolean = false): Promise<void> {
-    const source = await fileIo.open(src, fileIo.OpenMode.READ_ONLY);
-    try {
-      const mode = fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC | (create ? fileIo.OpenMode.CREATE : 0);
-      const target = await fileIo.open(dest, mode);
-      try {
-        const buffer = new ArrayBuffer(CHUNK_BYTES);
-        for (let length = await fileIo.read(source.fd, buffer); length > 0;
-          length = await fileIo.read(source.fd, buffer)) {
-          await this.writeAll(target.fd, buffer, length);
-        }
-      } finally {
-        await fileIo.close(target);
-      }
-    } finally {
-      await fileIo.close(source);
-    }
-  }
-
-  private async writeAll(fd: number, data: ArrayBuffer, length: number = data.byteLength): Promise<void> {
-    let written = 0;
-    while (written < length) {
-      const buffer = written === 0 ? data : data.slice(written, length);
-      const count = await fileIo.write(fd, buffer, { length: length - written });
-      if (count <= 0) {
-        throw new ApiError(0, 'chat_file_write_failed', '写入聊天文件失败');
-      }
-      written += count;
     }
   }
 
@@ -469,33 +415,11 @@ export class ChatFileManager {
     }
   }
 
-  private async ensureDirectory(path: string): Promise<void> {
-    if (!await fileIo.access(path)) {
-      try {
-        await fileIo.mkdir(path, true);
-      } catch (error) {
-        if (!await fileIo.access(path)) {
-          throw error as Error;
-        }
-      }
-    }
-  }
-
   private async removeTemporaryFile(path: string): Promise<void> {
     try {
-      await this.unlinkIfPresent(path);
+      await unlinkIfPresent(path);
     } catch (error) {
       Logger.warn('ChatFileManager', '清理聊天传输临时文件失败');
-    }
-  }
-
-  private async unlinkIfPresent(path: string): Promise<void> {
-    try {
-      await fileIo.unlink(path);
-    } catch (error) {
-      if ((error as BusinessError).code !== NOT_FOUND) {
-        throw error as Error;
-      }
     }
   }
 

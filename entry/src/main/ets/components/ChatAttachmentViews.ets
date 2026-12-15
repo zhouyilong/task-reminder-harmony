@@ -1,12 +1,11 @@
-import { common } from '@kit.AbilityKit';
-import { fileUri, picker } from '@kit.CoreFileKit';
-import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { fileUri } from '@kit.CoreFileKit';
 import { computeFittedImageSize, formatFileSize, formatPendingAttachmentStatus } from '../common/chatFiles';
 import {
   ChatAttachment, ChatAttachmentPreparation, PendingChatAttachment, PendingChatMessage
 } from '../models/chatModels';
 import { ChatMessageType } from '../models/kinds';
 import { AppStore } from '../stores/AppStore';
+import { ImageViewerItem, ImageViewerModal } from './ImageViewerModal';
 
 export interface ImagePreviewItem {
   conversationId: string;
@@ -29,33 +28,6 @@ function fileBadgeLabel(name: string): string {
     return 'FILE';
   }
   return ext.length > 4 ? ext.slice(0, 4) : ext;
-}
-
-function imageExtensionForMime(mime: string, name: string): string {
-  const lower = mime.toLowerCase();
-  if (lower === 'image/png') {
-    return 'png';
-  }
-  if (lower === 'image/gif') {
-    return 'gif';
-  }
-  if (lower === 'image/webp') {
-    return 'webp';
-  }
-  if (lower === 'image/bmp') {
-    return 'bmp';
-  }
-  if (lower === 'image/jpeg') {
-    return 'jpg';
-  }
-  const dot = name.lastIndexOf('.');
-  if (dot > 0 && dot < name.length - 1) {
-    const ext = name.slice(dot + 1).toLowerCase();
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) {
-      return ext === 'jpeg' ? 'jpg' : ext;
-    }
-  }
-  return 'jpg';
 }
 
 @ComponentV2
@@ -286,373 +258,73 @@ export struct ChatImagePreviewModal {
   @Event onClose: () => void = () => {};
 
   @Local store: AppStore = AppStore.obtain();
-  @Local currentIndex: number = 0;
-  @Local scaleValue: number = 1;
-  @Local pinchBaseScale: number = 1;
-  @Local offsetX: number = 0;
-  @Local offsetY: number = 0;
-  @Local panBaseX: number = 0;
-  @Local panBaseY: number = 0;
-  @Local saving: boolean = false;
-  @Local loadError: string = '';
 
-  aboutToAppear(): void {
-    const count = this.preview.items.length;
-    if (count > 0) {
-      this.currentIndex = Math.max(0, Math.min(count - 1, this.preview.initialIndex));
-      this.ensureCurrentLoaded();
-    }
-  }
-
-  // 切图后同一调用栈就会开始下载，需要立即读取新索引。
-  get currentItem(): ImagePreviewItem | null {
-    if (this.preview.items.length === 0) {
-      return null;
-    }
-    const index = Math.max(0, Math.min(this.preview.items.length - 1, this.currentIndex));
-    return this.preview.items[index];
-  }
-
-  private getCurrentLocalPath(): string | null {
-    const item = this.currentItem;
-    if (item === null || !this.store.isChatImageAvailable(item.conversationId, item.messageId)) {
-      return null;
-    }
-    const _rev = this.store.chatFileCacheRevision;
-    if (_rev < 0) {
-      return null;
-    }
-    return this.store.getCachedChatFilePath(item.attachment.sha256);
-  }
-
-  private resetTransform(): void {
-    this.scaleValue = 1;
-    this.offsetX = 0;
-    this.offsetY = 0;
-    this.panBaseX = 0;
-    this.panBaseY = 0;
-  }
-
-  private clampOffsets(x: number, y: number): void {
-    const maxX = Math.max(0, (this.scaleValue - 1) * 190);
-    const maxY = Math.max(0, (this.scaleValue - 1) * 290);
-    this.offsetX = Math.max(-maxX, Math.min(maxX, x));
-    this.offsetY = Math.max(-maxY, Math.min(maxY, y));
-  }
-
-  private switchTo(nextIndex: number): void {
-    if (nextIndex < 0 || nextIndex >= this.preview.items.length || nextIndex === this.currentIndex) {
-      return;
-    }
-    this.currentIndex = nextIndex;
-    this.loadError = '';
-    this.resetTransform();
-    this.ensureCurrentLoaded();
-  }
-
-  private ensureCurrentLoaded(): void {
-    const item = this.currentItem;
-    if (item === null || !this.store.isChatImageAvailable(item.conversationId, item.messageId) ||
-      this.getCurrentLocalPath() !== null) {
-      this.loadError = '';
-      return;
-    }
-    this.loadError = '';
-    const targetId = item.messageId;
-    this.store.ensureChatAttachmentFile(item.conversationId, item.messageId, item.attachment)
-      .then(() => {
-        if (this.currentItem?.messageId === targetId) {
-          this.loadError = '';
-        }
-      })
-      .catch((error: Error) => {
-        if (this.currentItem?.messageId === targetId) {
-          this.loadError = error.message || '图片加载失败';
-        }
-      });
-  }
-
-  private async saveToGallery(): Promise<void> {
-    const item = this.currentItem;
-    const localPath = this.getCurrentLocalPath();
-    if (this.saving || item === null || localPath === null) {
-      return;
-    }
-    const hostContext = this.getUIContext().getHostContext();
-    if (hostContext === undefined) {
-      this.store.showToast('无法获取系统相册上下文');
-      return;
-    }
-    this.saving = true;
-    try {
-      const abilityContext = hostContext as common.UIAbilityContext;
-      const helper = photoAccessHelper.getPhotoAccessHelper(abilityContext);
-      const ext = imageExtensionForMime(item.attachment.mime, item.attachment.name);
-      const assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, ext);
-      await this.store.saveChatFileToUri(localPath, assetUri);
-      this.store.showToast('已保存到系统相册');
-    } catch (error) {
-      this.store.showToast(`保存到相册失败：${(error as Error).message || '请稍后重试'}`);
-    } finally {
-      this.saving = false;
-    }
-  }
-
-  private async saveAsFile(): Promise<void> {
-    const item = this.currentItem;
-    const localPath = this.getCurrentLocalPath();
-    if (this.saving || item === null || localPath === null) {
-      return;
-    }
-    const hostContext = this.getUIContext().getHostContext();
-    if (hostContext === undefined) {
-      return;
-    }
-    this.saving = true;
-    try {
-      const abilityContext = hostContext as common.UIAbilityContext;
-      const documentPicker = new picker.DocumentViewPicker(abilityContext);
-      const saveOptions = new picker.DocumentSaveOptions();
-      saveOptions.newFileNames = [item.attachment.name];
-      const uris = await documentPicker.save(saveOptions);
-      if (uris.length > 0 && uris[0].length > 0) {
-        await this.store.saveChatFileToUri(localPath, uris[0]);
-        this.store.showToast('文件已保存');
+  private findItem(id: string): ImagePreviewItem | null {
+    for (let i = 0; i < this.preview.items.length; i++) {
+      const entry = this.preview.items[i];
+      if (`${entry.conversationId}:${entry.messageId}` === id) {
+        return entry;
       }
-    } catch (error) {
-      this.store.showToast(`保存失败：${(error as Error).message || '请稍后重试'}`);
-    } finally {
-      this.saving = false;
     }
+    return null;
+  }
+
+  private buildViewerItems(): ImageViewerItem[] {
+    return this.preview.items.map((entry: ImagePreviewItem): ImageViewerItem => {
+      const available = this.store.isChatImageAvailable(entry.conversationId, entry.messageId);
+      return {
+        id: `${entry.conversationId}:${entry.messageId}`,
+        title: entry.attachment.name,
+        subtitle: formatFileSize(entry.attachment.size),
+        fileName: entry.attachment.name,
+        mime: entry.attachment.mime,
+        available: available,
+        unavailableText: '图片暂不可用'
+      };
+    });
   }
 
   build() {
-    if (this.currentItem !== null) {
-      Stack({ alignContent: Alignment.Center }) {
-        // 图片画布（支持双指缩放、双击缩放、放大后拖动查看细节、未放大时左右滑动切图）
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.getCurrentLocalPath() !== null) {
-            Image(fileUri.getUriFromPath(this.getCurrentLocalPath()!))
-              .width('100%')
-              .height('100%')
-              .objectFit(ImageFit.Contain)
-              .scale({ x: this.scaleValue, y: this.scaleValue })
-              .translate({ x: this.offsetX, y: this.offsetY })
-          } else if (this.store.isChatFileDownloading(this.currentItem.attachment.sha256)) {
-            Column({ space: 10 }) {
-              LoadingProgress()
-                .width(34)
-                .height(34)
-                .color($r('app.color.text_on_brand'))
-              Text('正在加载图片…')
-                .fontSize(13)
-                .fontColor($r('app.color.text_on_brand'))
-            }
-          } else {
-            Column({ space: 10 }) {
-              Text(this.loadError.length > 0 ? this.loadError : '图片暂不可用')
-                .fontSize(13)
-                .fontColor($r('app.color.text_on_brand'))
-              Button('重新加载')
-                .type(ButtonType.Capsule)
-                .height(34)
-                .fontSize(13)
-                .fontColor($r('app.color.text_on_brand'))
-                .backgroundColor($r('app.color.brand_primary'))
-                .onClick(() => {
-                  this.ensureCurrentLoaded();
-                })
-            }
-          }
+    ImageViewerModal({
+      items: this.buildViewerItems(),
+      initialIndex: this.preview.initialIndex,
+      revision: this.store.chatFileCacheRevision,
+      resolveLocalPath: (item: ImageViewerItem): string | null => {
+        const entry = this.findItem(item.id);
+        if (entry === null || !this.store.isChatImageAvailable(entry.conversationId, entry.messageId)) {
+          return null;
         }
-        .width('100%')
-        .height('100%')
-        .gesture(
-          GestureGroup(GestureMode.Parallel,
-            PinchGesture()
-              .onActionStart(() => {
-                this.pinchBaseScale = this.scaleValue;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                const next = Math.max(1, Math.min(4, this.pinchBaseScale * event.scale));
-                this.scaleValue = next;
-                if (next <= 1.02) {
-                  this.offsetX = 0;
-                  this.offsetY = 0;
-                } else {
-                  this.clampOffsets(this.offsetX, this.offsetY);
-                }
-              })
-              .onActionEnd(() => {
-                if (this.scaleValue <= 1.05) {
-                  this.resetTransform();
-                }
-              }),
-            PanGesture({ fingers: 1, distance: 6 })
-              .onActionStart(() => {
-                this.panBaseX = this.offsetX;
-                this.panBaseY = this.offsetY;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                if (this.scaleValue > 1.05) {
-                  this.clampOffsets(this.panBaseX + event.offsetX, this.panBaseY + event.offsetY);
-                }
-              })
-              .onActionEnd((event: GestureEvent) => {
-                if (this.scaleValue <= 1.05 && this.preview.items.length > 1) {
-                  if (event.offsetX <= -48 && this.currentIndex < this.preview.items.length - 1) {
-                    this.switchTo(this.currentIndex + 1);
-                  } else if (event.offsetX >= 48 && this.currentIndex > 0) {
-                    this.switchTo(this.currentIndex - 1);
-                  }
-                }
-              }),
-            TapGesture({ count: 2 })
-              .onAction(() => {
-                if (this.scaleValue > 1.2) {
-                  this.resetTransform();
-                } else {
-                  this.scaleValue = 2.4;
-                  this.offsetX = 0;
-                  this.offsetY = 0;
-                }
-              })
-          )
-        )
-        .onClick(() => {
-          if (this.scaleValue > 1.05) {
-            this.resetTransform();
-          } else {
-            this.onClose();
-          }
-        })
-
-        // 顶部信息栏与底部操作栏
-        Column() {
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text(this.currentItem.attachment.name)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_on_brand'))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Row({ space: 8 }) {
-                Text(formatFileSize(this.currentItem.attachment.size))
-                  .fontSize(11)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .opacity(0.75)
-                if (this.preview.items.length > 1) {
-                  Text(`${this.currentIndex + 1} / ${this.preview.items.length}`)
-                    .fontSize(11)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.text_on_brand'))
-                    .padding({ left: 7, right: 7, top: 1, bottom: 1 })
-                    .borderRadius(999)
-                    .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-                }
-              }
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Button('关闭')
-              .type(ButtonType.Capsule)
-              .height(32)
-              .fontSize(13)
-              .fontColor($r('app.color.text_on_brand'))
-              .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-              .onClick(() => {
-                this.onClose();
-              })
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 10, bottom: 12 })
-          .backgroundColor($r('app.color.media_viewer_bar_bg'))
-
-          Blank()
-
-          Column({ space: 10 }) {
-            if (this.preview.items.length > 1) {
-              Row({ space: 12 }) {
-                Button('‹ 上一张')
-                  .type(ButtonType.Capsule)
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-                  .enabled(this.currentIndex > 0)
-                  .opacity(this.currentIndex > 0 ? 1 : 0.4)
-                  .onClick(() => {
-                    this.switchTo(this.currentIndex - 1);
-                  })
-
-                Text(this.scaleValue > 1.05 ? '拖动查看细节 · 双击还原' : '左右滑切图 · 双击放大')
-                  .fontSize(11)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .opacity(0.75)
-                  .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-
-                Button('下一张 ›')
-                  .type(ButtonType.Capsule)
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-                  .enabled(this.currentIndex < this.preview.items.length - 1)
-                  .opacity(this.currentIndex < this.preview.items.length - 1 ? 1 : 0.4)
-                  .onClick(() => {
-                    this.switchTo(this.currentIndex + 1);
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-            }
-
-            Row({ space: 12 }) {
-              if (this.getCurrentLocalPath() !== null) {
-                SaveButton({ text: SaveDescription.SAVE_IMAGE, buttonType: ButtonType.Capsule })
-                  .height(38)
-                  .fontSize(13)
-                  .fontColor($r('app.color.text_on_brand'))
-                  .backgroundColor($r('app.color.brand_primary'))
-                  .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-                    if (result === SaveButtonOnClickResult.SUCCESS) {
-                      this.saveToGallery().catch(() => {});
-                    } else {
-                      this.store.showToast('相册保存授权未通过');
-                    }
-                  })
-              }
-
-              Button(this.saving ? '保存中…' : '另存为文件')
-                .type(ButtonType.Capsule)
-                .height(38)
-                .fontSize(13)
-                .fontColor($r('app.color.text_on_brand'))
-                .backgroundColor($r('app.color.chat_card_on_brand_bg'))
-                .enabled(!this.saving && this.getCurrentLocalPath() !== null)
-                .onClick(() => {
-                  this.saveAsFile().catch(() => {});
-                })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 10, bottom: this.store.bottomAvoidVp + 16 })
-          .backgroundColor($r('app.color.media_viewer_bar_bg'))
+        return this.store.getCachedChatFilePath(entry.attachment.sha256);
+      },
+      resolvePlaceholderPath: (item: ImageViewerItem): string | null => {
+        const entry = this.findItem(item.id);
+        const thumbHash = entry?.attachment.thumbnailSha256 ?? null;
+        if (entry === null || thumbHash === null || thumbHash.length === 0) {
+          return null;
         }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
+        return this.store.getCachedChatFilePath(thumbHash);
+      },
+      isDownloading: (item: ImageViewerItem): boolean => {
+        const entry = this.findItem(item.id);
+        return entry !== null && this.store.isChatFileDownloading(entry.attachment.sha256);
+      },
+      ensureLoaded: async (item: ImageViewerItem): Promise<void> => {
+        const entry = this.findItem(item.id);
+        if (entry === null) {
+          return;
+        }
+        await this.store.ensureChatAttachmentFile(entry.conversationId, entry.messageId, entry.attachment);
+      },
+      saveToUri: (localPath: string, destUri: string): Promise<void> => {
+        return this.store.saveChatFileToUri(localPath, destUri);
+      },
+      onClose: () => {
+        this.onClose();
+      },
+      onToast: (message: string) => {
+        this.store.showToast(message);
       }
-      .width('100%')
-      .height('100%')
-      .backgroundColor($r('app.color.media_viewer_bg'))
-      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    }
+    })
   }
 }
 

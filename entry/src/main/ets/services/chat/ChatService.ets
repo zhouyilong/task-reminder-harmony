@@ -1,10 +1,10 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { chatThumbnailHash, isSha256Hex, normalizeFileName } from '../../common/chatFiles';
-import { MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
+import { AVATAR_MAX_BYTES, MAX_CLIENT_MSG_ID_CHARS } from '../../common/constants';
 import { normalizeChatSearch, normalizeGroupName, normalizeMessageContent } from '../../common/normalize';
 import { generateUuidV4, parseUtcIso } from '../../common/time';
 import {
-  ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload,
+  AvatarState, ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatEventPayload,
   ChatFileLookupRequest, ChatMember, ChatMessage,
   ChatMessagePage, ChatReplyPreview, ChatSearchPage, ClearChatResponse, CreateGroupChatRequest,
   HideChatMessagesRequest, HideChatMessagesResponse, MarkChatReadRequest, MarkChatReadResponse, OpenDirectChatRequest,
@@ -47,6 +47,37 @@ export class ChatService {
       throw this.invalidResponse();
     }
     return contacts;
+  }
+
+  async getMyAvatar(): Promise<AvatarState> {
+    return this.validateAvatarState(await this.api.getJson<AvatarState>('/chat/avatar'));
+  }
+
+  async setMyAvatar(data: ArrayBuffer, mime: string): Promise<AvatarState> {
+    this.requireAvatarSize(data);
+    return this.validateAvatarState(await this.api.putBinaryJson<AvatarState>('/chat/avatar', data, mime));
+  }
+
+  async removeMyAvatar(): Promise<AvatarState> {
+    return this.validateAvatarState(await this.api.deleteJson<AvatarState>('/chat/avatar'));
+  }
+
+  async setGroupAvatar(conversationId: string, data: ArrayBuffer, mime: string): Promise<ChatConversationSummary> {
+    this.requireAvatarSize(data);
+    const path = this.path(conversationId) + '/avatar';
+    return this.validateConversation(await this.api.putBinaryJson<ChatConversationSummary>(path, data, mime));
+  }
+
+  async removeGroupAvatar(conversationId: string): Promise<ChatConversationSummary> {
+    const path = this.path(conversationId) + '/avatar';
+    return this.validateConversation(await this.api.deleteJson<ChatConversationSummary>(path));
+  }
+
+  async downloadAvatar(sha256: string): Promise<BinaryHttpResponse> {
+    if (!isSha256Hex(sha256)) {
+      throw new ApiError(0, 'invalid_avatar', '头像标识无效');
+    }
+    return this.api.getBinary('/chat/avatars/' + sha256, { maxResponseBytes: AVATAR_MAX_BYTES });
   }
 
   async listConversations(): Promise<ChatConversationSummary[]> {
@@ -301,6 +332,9 @@ export class ChatService {
         return null;
       }
       switch (event.type) {
+        case 'user_avatar_changed':
+          return typeof event.userId === 'string' && event.userId.trim().length > 0 &&
+            this.validAvatar(event.avatar) ? event : null;
         case 'typing':
           return typeof event.conversationId === 'string' && event.conversationId.trim().length > 0 &&
             typeof event.userId === 'string' && event.userId.trim().length > 0 &&
@@ -399,7 +433,8 @@ export class ChatService {
 
   private validateConversation(conversation: ChatConversationSummary): ChatConversationSummary {
     if (!conversation || typeof conversation.id !== 'string' || typeof conversation.kind !== 'string' ||
-      typeof conversation.name !== 'string' || !this.nullableText(conversation.ownerId) ||
+      !this.validAvatar(conversation.avatar) || typeof conversation.name !== 'string' ||
+      !this.nullableText(conversation.ownerId) ||
       (conversation.peer !== null && !this.validContact(conversation.peer)) ||
       (conversation.lastMessage !== null && (!this.validMessage(conversation.lastMessage) ||
         conversation.lastMessage.conversationId !== conversation.id)) ||
@@ -453,13 +488,33 @@ export class ChatService {
       this.validId(size) && typeof mime === 'string' && mime.trim().length > 0 && isSha256Hex(sha256);
   }
 
+  private validAvatar(avatar?: string | null): boolean {
+    return avatar === undefined || avatar === null || isSha256Hex(avatar);
+  }
+
+  private validateAvatarState(state: AvatarState): AvatarState {
+    if (!state || state.avatar === undefined || !this.validAvatar(state.avatar)) {
+      throw this.invalidResponse();
+    }
+    return state;
+  }
+
+  private requireAvatarSize(data: ArrayBuffer): void {
+    if (data.byteLength === 0 || data.byteLength > AVATAR_MAX_BYTES) {
+      throw new ApiError(0, 'invalid_avatar_size', '头像不能为空且不能超过 256 KB');
+    }
+  }
+
   private validContact(contact: ChatContact): boolean {
-    return !!contact && typeof contact.id === 'string' && typeof contact.username === 'string' &&
-      typeof contact.nickname === 'string' && typeof contact.online === 'boolean' && this.nullableUtc(contact.lastActiveAt);
+    return !!contact && this.validAvatar(contact.avatar) && typeof contact.id === 'string' &&
+      typeof contact.username === 'string' &&
+      typeof contact.nickname === 'string' && typeof contact.online === 'boolean' &&
+      this.nullableUtc(contact.lastActiveAt);
   }
 
   private validMember(member: ChatMember): boolean {
-    return !!member && typeof member.userId === 'string' && typeof member.username === 'string' &&
+    return !!member && this.validAvatar(member.avatar) && typeof member.userId === 'string' &&
+      typeof member.username === 'string' &&
       typeof member.nickname === 'string' && typeof member.role === 'string' &&
       typeof member.online === 'boolean' && typeof member.enabled === 'boolean';
   }

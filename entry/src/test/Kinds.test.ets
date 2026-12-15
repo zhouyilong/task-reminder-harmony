@@ -33,6 +33,8 @@ export default function kindsTest(): void {
       expect(isKnownChatMessageType(parseChatMessageType('sticker'))).assertFalse();
       expect(isAttachmentMessageType('sticker')).assertFalse();
       expect(isKnownChatMemberRole(ChatMemberRole.OWNER)).assertTrue();
+      expect(isKnownChatConversationChange(ChatConversationChange.AVATAR_CHANGED)).assertTrue();
+      expect(parseChatConversationChange('avatar_changed')).assertEqual(ChatConversationChange.AVATAR_CHANGED);
       expect(isKnownChatConversationChange(ChatConversationChange.PREFERENCES)).assertTrue();
       expect(isKnownSyncStatusCode(SyncStatusCode.AUTH_REQUIRED)).assertTrue();
       expect(isKnownThemeMode(ThemeMode.SYSTEM)).assertTrue();

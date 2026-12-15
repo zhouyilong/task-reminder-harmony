@@ -5,7 +5,9 @@ import {
   resolveInventoryLocationIconPath
 } from '../common/inventoryIcons';
 import { InventoryPhoto } from '../models/inventoryModels';
+import { AppStore } from '../stores/AppStore';
 import { InventoryStore } from '../stores/InventoryStore';
+import { ImageViewerItem, ImageViewerModal } from './ImageViewerModal';
 
 export const INVENTORY_UI_ICON_PATHS: Record<string, string> = {
   'home': 'M3 11l9-7 9 7M5 10v10h14V10',
@@ -226,153 +228,72 @@ export struct InventoryPhotoPreviewModal {
   @Require @Param spaceId: string;
   @Require @Param photos: InventoryPhoto[];
   @Param initialIndex: number = 0;
+  @Param title: string = '物品照片';
+  @Param allowSetCover: boolean = false;
+  @Event onSetCover: (index: number) => void = () => {};
   @Event onClose: () => void = () => {};
 
   @Local invStore: InventoryStore = InventoryStore.obtain();
-  @Local activeIndex: number = 0;
-  @Local currentUri: string = '';
-  @Local loading: boolean = false;
-  @Local errorText: string = '';
+  @Local appStore: AppStore = AppStore.obtain();
 
-  aboutToAppear(): void {
-    this.activeIndex = Math.max(0, Math.min(this.initialIndex, Math.max(0, this.photos.length - 1)));
-    this.loadCurrent();
+  private findPhoto(id: string): InventoryPhoto | null {
+    for (let i = 0; i < this.photos.length; i++) {
+      if (this.photos[i].sha256 === id) {
+        return this.photos[i];
+      }
+    }
+    return null;
   }
 
-  @Monitor('activeIndex', 'spaceId', 'photos')
-  onIndexChanged(): void {
-    this.loadCurrent();
-  }
-
-  private loadCurrent(): void {
-    const photo = this.photos[this.activeIndex];
-    if (photo === undefined) {
-      this.currentUri = '';
-      this.loading = false;
-      this.errorText = '';
-      return;
-    }
-    const targetHash = photo.sha256;
-    const cachedFull = this.invStore.getCachedPhotoPath(targetHash);
-    if (cachedFull !== null) {
-      this.currentUri = fileUri.getUriFromPath(cachedFull);
-      this.loading = false;
-      this.errorText = '';
-      return;
-    }
-    const cachedThumb = this.invStore.getCachedPhotoPath(photo.thumb);
-    this.currentUri = cachedThumb !== null ? fileUri.getUriFromPath(cachedThumb) : '';
-    if (!this.invStore.online) {
-      this.loading = false;
-      this.errorText = this.currentUri.length === 0 ? '离线状态，未缓存原图' : '';
-      return;
-    }
-    this.loading = true;
-    this.errorText = '';
-    const idx = this.activeIndex;
-    this.invStore.ensurePhotoPath(this.spaceId, targetHash).then((path: string) => {
-      if (this.activeIndex === idx) {
-        this.currentUri = fileUri.getUriFromPath(path);
-        this.loading = false;
-      }
-    }).catch((err: Error) => {
-      if (this.activeIndex === idx) {
-        this.loading = false;
-        this.errorText = err.message || '加载原图失败';
-      }
+  private buildViewerItems(): ImageViewerItem[] {
+    return this.photos.map((photo: InventoryPhoto, index: number): ImageViewerItem => {
+      const dims = photo.width > 0 && photo.height > 0 ? `${photo.width} × ${photo.height}` : '';
+      return {
+        id: photo.sha256,
+        title: this.photos.length > 1 ? `${this.title} (${index + 1}/${this.photos.length})` : this.title,
+        subtitle: dims,
+        fileName: `${this.title}-${index + 1}`,
+        available: true,
+        unavailableText: '离线状态，未缓存原图'
+      };
     });
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor($r('app.color.media_viewer_bg'))
-        .onClick(() => {
-          this.onClose();
-        })
-
-      if (this.currentUri.length > 0) {
-        Image(this.currentUri)
-          .width('100%')
-          .height('78%')
-          .objectFit(ImageFit.Contain)
-      }
-
-      if (this.loading) {
-        LoadingProgress()
-          .width(36)
-          .height(36)
-          .color($r('app.color.text_on_brand'))
-      } else if (this.errorText.length > 0 && this.currentUri.length === 0) {
-        Text(this.errorText)
-          .fontSize(14)
-          .fontColor($r('app.color.text_on_brand'))
-          .padding(16)
-      }
-
-      // 顶部导航
-      Row() {
-        Text(`${this.activeIndex + 1} / ${this.photos.length}`)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_on_brand'))
-        Blank()
-        Text('关闭')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_on_brand'))
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .backgroundColor($r('app.color.media_viewer_bar_bg'))
-          .borderRadius(999)
-          .onClick(() => {
-            this.onClose();
-          })
-      }
-      .width('100%')
-      .padding({ left: 18, right: 18, top: 48, bottom: 12 })
-      .position({ x: 0, y: 0 })
-
-      // 底部切换按钮（多图时）
-      if (this.photos.length > 1) {
-        Row({ space: 16 }) {
-          Button('上一张')
-            .type(ButtonType.Capsule)
-            .height(36)
-            .fontSize(13)
-            .fontColor($r('app.color.text_on_brand'))
-            .backgroundColor($r('app.color.media_viewer_bar_bg'))
-            .enabled(this.activeIndex > 0)
-            .opacity(this.activeIndex > 0 ? 1 : 0.4)
-            .onClick(() => {
-              if (this.activeIndex > 0) {
-                this.activeIndex--;
-              }
-            })
-
-          Button('下一张')
-            .type(ButtonType.Capsule)
-            .height(36)
-            .fontSize(13)
-            .fontColor($r('app.color.text_on_brand'))
-            .backgroundColor($r('app.color.media_viewer_bar_bg'))
-            .enabled(this.activeIndex < this.photos.length - 1)
-            .opacity(this.activeIndex < this.photos.length - 1 ? 1 : 0.4)
-            .onClick(() => {
-              if (this.activeIndex < this.photos.length - 1) {
-                this.activeIndex++;
-              }
-            })
+    ImageViewerModal({
+      items: this.buildViewerItems(),
+      initialIndex: this.initialIndex,
+      revision: this.invStore.photoCacheRevision,
+      resolveLocalPath: (item: ImageViewerItem): string | null => {
+        return this.invStore.getCachedPhotoPath(item.id);
+      },
+      resolvePlaceholderPath: (item: ImageViewerItem): string | null => {
+        const photo = this.findPhoto(item.id);
+        return photo !== null ? this.invStore.getCachedPhotoPath(photo.thumb) : null;
+      },
+      ensureLoaded: async (item: ImageViewerItem): Promise<void> => {
+        if (!this.invStore.online) {
+          throw new Error('离线状态，未缓存原图');
         }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ bottom: 40 })
-        .position({ x: 0, y: '86%' })
+        await this.invStore.ensurePhotoPath(this.spaceId, item.id);
+      },
+      saveToUri: (localPath: string, destUri: string): Promise<void> => {
+        return this.invStore.savePhotoToUri(localPath, destUri);
+      },
+      resolveMime: (_item: ImageViewerItem, localPath: string): Promise<string> => {
+        return this.invStore.detectPhotoMime(localPath);
+      },
+      extraActionLabel: this.allowSetCover ? '设为封面' : '',
+      extraActionEnabled: (_item: ImageViewerItem, index: number): boolean => this.allowSetCover && index > 0,
+      onExtraAction: (_item: ImageViewerItem, index: number) => {
+        this.onSetCover(index);
+      },
+      onClose: () => {
+        this.onClose();
+      },
+      onToast: (message: string) => {
+        this.appStore.showToast(message);
       }
-    }
-    .width('100%')
-    .height('100%')
-    .zIndex(999)
+    })
   }
 }

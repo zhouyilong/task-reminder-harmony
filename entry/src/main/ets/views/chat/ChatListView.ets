@@ -1,6 +1,10 @@
+import { promptAction } from '@kit.ArkUI';
+import { AvatarCropState } from '../../common/avatarCrop';
 import { formatChatMessageSummary } from '../../common/chatFiles';
 import { PUBLIC_LOBBY_ID } from '../../common/constants';
 import { formatChatTimestamp } from '../../common/time';
+import { AvatarCropSheet, captureAvatarWithCamera, pickAvatarFromGallery } from '../../components/AvatarCropSheet';
+import { ChatAvatar } from '../../components/ChatAvatar';
 import { ChatConversationSummary } from '../../models/chatModels';
 import { ChatConversationKind, ChatMessageType } from '../../models/kinds';
 import { AppStore, ChatContactsRouteParam, RouteParamId } from '../../stores/AppStore';
@@ -10,9 +14,94 @@ export struct ChatListView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
   @Local keyword: string = '';
+  @Local avatarCropUri: string = '';
+  @Local avatarCropOpen: boolean = false;
 
   aboutToAppear(): void {
     this.store.refreshConversations().catch(() => {});
+  }
+
+  private async selectMyAvatarFromGallery(): Promise<void> {
+    try {
+      const uri = await pickAvatarFromGallery();
+      if (uri !== null) {
+        this.avatarCropUri = uri;
+        this.avatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`选择图片失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private async captureMyAvatar(): Promise<void> {
+    try {
+      const uri = await captureAvatarWithCamera(this.getUIContext().getHostContext());
+      if (uri !== null) {
+        this.avatarCropUri = uri;
+        this.avatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`拍照失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private confirmRemoveMyAvatar(): void {
+    this.getUIContext().getPromptAction().showDialog({
+      title: '移除个人头像',
+      message: '移除后将恢复显示昵称首字头像。',
+      buttons: [
+        { text: '取消', color: $r('app.color.text_muted') },
+        { text: '移除', color: $r('app.color.semantic_danger_text') }
+      ]
+    }).then((result: promptAction.ShowDialogSuccessResponse) => {
+      if (result.index === 1) {
+        this.store.removeMyAvatar().then(() => {
+          this.store.showToast('已移除头像');
+        }).catch((error: Error) => {
+          this.store.showToast(error.message || '移除头像失败');
+        });
+      }
+    }).catch(() => {});
+  }
+
+  @Builder
+  private buildMyAvatarMenu() {
+    Menu() {
+      MenuItem({ content: '从相册选择头像' })
+        .onClick(() => {
+          this.selectMyAvatarFromGallery().catch(() => {});
+        })
+      MenuItem({ content: '拍照上传头像' })
+        .onClick(() => {
+          this.captureMyAvatar().catch(() => {});
+        })
+      if (this.store.myAvatar !== null) {
+        MenuItem({ content: '移除个人头像' })
+          .onClick(() => {
+            this.confirmRemoveMyAvatar();
+          })
+      }
+    }
+  }
+
+  @Builder
+  private buildAvatarCropCover() {
+    if (this.avatarCropUri.length > 0) {
+      AvatarCropSheet({
+        title: '设置个人头像',
+        imageUri: this.avatarCropUri,
+        onConfirm: async (uri: string, frame: number, crop: AvatarCropState): Promise<void> => {
+          await this.store.uploadMyAvatar(uri, frame, crop);
+          this.avatarCropOpen = false;
+          this.avatarCropUri = '';
+          this.store.showToast('头像已更新');
+        },
+        onCancel: () => {
+          this.avatarCropOpen = false;
+          this.avatarCropUri = '';
+        }
+      })
+    }
   }
 
   private getLobbyConversation(): ChatConversationSummary | null {
@@ -69,6 +158,18 @@ export struct ChatListView {
     Column() {
       // 顶部应用栏
       Row({ space: 8 }) {
+        if (this.store.canChatAvatars) {
+          Row() {
+            ChatAvatar({
+              avatarHash: this.store.myAvatar,
+              label: this.store.nickname.length > 0 ? this.store.nickname : '我',
+              avatarSize: 34,
+              tone: 'brandSolid'
+            })
+          }
+          .bindMenu(this.buildMyAvatarMenu())
+        }
+
         Text('聊天')
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
@@ -221,20 +322,12 @@ export struct ChatListView {
                 Column() {
                   Row({ space: 12 }) {
                     Stack({ alignContent: Alignment.BottomEnd }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Circle()
-                          .width(44)
-                          .height(44)
-                          .fill(conv.kind === ChatConversationKind.GROUP
-                            ? $r('app.color.brand_soft')
-                            : $r('app.color.semantic_success_soft'))
-                        Text(conv.name.slice(0, 1))
-                          .fontSize(16)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(conv.kind === ChatConversationKind.GROUP
-                            ? $r('app.color.brand_text')
-                            : $r('app.color.semantic_success_text'))
-                      }
+                      ChatAvatar({
+                        avatarHash: this.store.getConversationAvatarHash(conv),
+                        label: conv.name,
+                        avatarSize: 44,
+                        tone: conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success'
+                      })
 
                       if (conv.kind === ChatConversationKind.DIRECT && conv.peer !== null) {
                         Circle()
@@ -347,5 +440,8 @@ export struct ChatListView {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
+    .bindContentCover(this.avatarCropOpen!!, this.buildAvatarCropCover(), {
+      modalTransition: ModalTransition.NONE
+    })
   }
 }

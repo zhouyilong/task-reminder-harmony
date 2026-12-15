@@ -171,6 +171,7 @@ export enum ChatConversationChange {
   MEMBERS_CHANGED = 'members_changed',
   REMOVED = 'removed',
   DISSOLVED = 'dissolved',
+  AVATAR_CHANGED = 'avatar_changed',
   PREFERENCES = 'preferences'
 }
 
@@ -182,6 +183,7 @@ export function isKnownChatConversationChange(value: ChatConversationChangeValue
     value === ChatConversationChange.MEMBERS_CHANGED ||
     value === ChatConversationChange.REMOVED ||
     value === ChatConversationChange.DISSOLVED ||
+    value === ChatConversationChange.AVATAR_CHANGED ||
     value === ChatConversationChange.PREFERENCES;
 }
 

@@ -2,8 +2,11 @@ import { describe, expect, it } from '@ohos/hypium';
 import {
   ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationEntry, chatNotificationLabel,
   ChatNotificationTracker, dedupeNotificationKeys, isChatNotificationGroup, matchAllChatNotifications,
-  matchChatNotificationsForConversation, parseChatNotificationMessageId
+  fitNotificationPictureSize, matchChatNotificationByMessageId, matchChatNotificationsForConversation,
+  parseChatNotificationMessageId, shouldAttachNotificationPicture
 } from '../main/ets/common/chatNotification';
+import { ChatMessage } from '../main/ets/models/chatModels';
+import { ChatMessageType } from '../main/ets/models/kinds';
 import { MIN_REMINDER_NOTIFICATION_ID } from '../main/ets/common/constants';
 import { utf8Length } from '../main/ets/common/jsonFields';
 import { buildTargetUri } from '../main/ets/common/notificationTarget';
@@ -21,6 +24,65 @@ function groupedChatNotification(conversationId: string, messageId: number): Act
 
 export default function chatNotificationTest(): void {
   describe('ChatNotification', () => {
+    it('recallsOnlyOnePublishedMessageAndSuppressesLatePublications', 0, (): void => {
+      const tracker = new ChatNotificationTracker();
+      const revision = tracker.getClearRevision('room');
+      tracker.recordPublished('room', chatNotificationEntry(2));
+      tracker.recordPublished('room', chatNotificationEntry(3));
+      expect(tracker.consumeMessage('room', 3)?.label).assertEqual('chat:3');
+      expect(tracker.consumeMessage('room', 3)).assertNull();
+      expect(tracker.consumeMessage('room', 4)).assertNull();
+      expect(tracker.shouldSuppress('room', 4, revision)).assertTrue();
+      expect(tracker.recordPublished('room', chatNotificationEntry(4), revision)).assertFalse();
+      expect(tracker.shouldSuppress('other', 4)).assertFalse();
+      expect(tracker.shouldSuppress('room', 2, revision)).assertFalse();
+      expect(tracker.consumeConversation('room')[0].messageId).assertEqual(2);
+      tracker.consumeConversation('room', 4);
+      expect(tracker.shouldSuppress('room', 4)).assertTrue();
+      tracker.reset();
+      expect(tracker.shouldSuppress('room', 4)).assertFalse();
+    });
+
+    it('matchesOnlyTheExactMessageInItsConversation', 0, (): void => {
+      const match = groupedChatNotification('a', 8);
+      const legacy: ActiveNotificationMeta = {
+        id: 0, label: 'chat:8', groupName: '', wantUri: buildTargetUri({ kind: 'chat', id: 'a' })
+      };
+      const active = [match, match, groupedChatNotification('b', 8), groupedChatNotification('a', 7), legacy];
+      const keys = matchChatNotificationByMessageId(active, 'a', 8);
+      expect(keys.length).assertEqual(2);
+      expect(keys[0].label).assertEqual('chat:8');
+      expect(keys[1].id).assertEqual(0);
+      expect(matchChatNotificationByMessageId(active, 'b', 7).length).assertEqual(0);
+      expect(matchChatNotificationByMessageId(active, 'a', 0).length).assertEqual(0);
+    });
+
+    it('fitsPicturesWithoutEnlargingSmallImages', 0, (): void => {
+      expect(fitNotificationPictureSize(1000, 500).width).assertEqual(360);
+      expect(fitNotificationPictureSize(1000, 500).height).assertEqual(180);
+      expect(fitNotificationPictureSize(200, 400, 100).width).assertEqual(50);
+      expect(fitNotificationPictureSize(32, 24).width).assertEqual(32);
+      expect(fitNotificationPictureSize(1, 5000).width).assertEqual(1);
+      expect(fitNotificationPictureSize(0, 0).height).assertEqual(1);
+    });
+
+    it('requiresAnAvailableImageAttachment', 0, (): void => {
+      const message: ChatMessage = {
+        id: 4, conversationId: 'a', senderId: 'sender', senderName: '用户', msgType: ChatMessageType.IMAGE,
+        content: 'photo.png', replyToId: null, replyTo: null, clientMsgId: null,
+        createdAt: '2026-12-14T00:00:00Z', recalledAt: null, recalledBy: null
+      };
+      expect(shouldAttachNotificationPicture(message)).assertFalse();
+      message.attachment = {
+        id: 'photo', name: 'photo.png', size: 30, mime: 'image/png', sha256: 'a'.repeat(64), available: false
+      };
+      expect(shouldAttachNotificationPicture(message)).assertFalse();
+      message.attachment.available = true;
+      expect(shouldAttachNotificationPicture(message)).assertTrue();
+      message.msgType = ChatMessageType.FILE;
+      expect(shouldAttachNotificationPicture(message)).assertFalse();
+    });
+
     it('reservesPositiveIdsBelowTheReminderRange', 0, () => {
       const maxChatId = MIN_REMINDER_NOTIFICATION_ID - 1;
       expect(chatNotificationId(1)).assertEqual(1);

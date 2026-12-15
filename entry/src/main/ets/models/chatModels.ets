@@ -2,7 +2,12 @@ import {
   ChatConversationChangeValue, ChatConversationKindValue, ChatMemberRoleValue, ChatMessageTypeValue
 } from './kinds';
 
+export interface AvatarState {
+  avatar: string | null;
+}
+
 export interface ChatContact {
+  avatar?: string | null;
   id: string;
   username: string;
   nickname: string;
@@ -11,6 +16,7 @@ export interface ChatContact {
 }
 
 export interface ChatMember {
+  avatar?: string | null;
   userId: string;
   username: string;
   nickname: string;
@@ -119,6 +125,7 @@ export interface PendingChatMessage {
 }
 
 export interface ChatConversationSummary {
+  avatar?: string | null;
   id: string;
   kind: ChatConversationKindValue;
   name: string;
@@ -200,6 +207,7 @@ export interface MarkChatReadResponse {
 
 // SSE 按 type 携带不同字段，读取事件时先检查 type 和该事件的必需字段。
 export interface ChatEventPayload {
+  avatar?: string | null;
   type: string;
   conversationId?: string;
   conversationKind?: ChatConversationKindValue;

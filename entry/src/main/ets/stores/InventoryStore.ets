@@ -497,6 +497,19 @@ export class InventoryStore {
     return path;
   }
 
+  async savePhotoToUri(localPath: string, destUri: string): Promise<void> {
+    const session = this.requireSession();
+    await AppRuntime.getInstance().getInventoryPhotoManager().copyPhotoToUri(localPath, destUri);
+    this.requireCurrent(session);
+  }
+
+  async detectPhotoMime(localPath: string): Promise<string> {
+    const session = this.requireSession();
+    const mime = await AppRuntime.getInstance().getInventoryPhotoManager().detectCachedPhotoMime(localPath);
+    this.requireCurrent(session);
+    return mime;
+  }
+
   getCachedPhotoPath(sha256: string): string | null {
     return this.session === null ? null : AppRuntime.getInstance().getInventoryPhotoManager().getCachedPhotoPath(sha256);
   }

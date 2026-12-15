@@ -1,3 +1,6 @@
+import { ChatMessage } from '../models/chatModels';
+import { ChatMessageType } from '../models/kinds';
+import { AvatarImageSize } from './avatarCrop';
 import { MIN_REMINDER_NOTIFICATION_ID } from './constants';
 import { utf8Length } from './jsonFields';
 import { buildTargetUri } from './notificationTarget';
@@ -18,6 +21,18 @@ export interface ChatNotificationEntry extends ChatNotificationKey {
 export interface ActiveNotificationMeta extends ChatNotificationKey {
   groupName: string;
   wantUri: string;
+}
+
+export function fitNotificationPictureSize(width: number, height: number, maxEdge: number = 360): AvatarImageSize {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 || !Number.isFinite(maxEdge)) {
+    return { width: 1, height: 1 };
+  }
+  const scale = Math.min(1, Math.max(1, Math.floor(maxEdge)) / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+export function shouldAttachNotificationPicture(message: ChatMessage): boolean {
+  return message.msgType === ChatMessageType.IMAGE && message.attachment?.available === true;
 }
 
 export function chatNotificationId(messageId: number): number {
@@ -97,6 +112,16 @@ export function matchChatNotificationsForConversation(active: ActiveNotification
   return dedupeNotificationKeys(matches);
 }
 
+export function matchChatNotificationByMessageId(active: ActiveNotificationMeta[], conversationId: string,
+  messageId: number): ChatNotificationKey[] {
+  if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+    return [];
+  }
+  const label = chatNotificationLabel(messageId);
+  return matchChatNotificationsForConversation(active.filter((item: ActiveNotificationMeta): boolean =>
+    item.label === label), conversationId);
+}
+
 export function matchAllChatNotifications(active: ActiveNotificationMeta[]): ChatNotificationKey[] {
   const matches = active.filter((notification: ActiveNotificationMeta): boolean =>
     isChatNotificationId(notification.id) &&
@@ -106,6 +131,7 @@ export function matchAllChatNotifications(active: ActiveNotificationMeta[]): Cha
 
 class ChatNotificationState {
   readonly entries = new Map<number, ChatNotificationEntry>();
+  readonly recalledMessageIds = new Set<number>();
   readWatermark = 0;
   clearRevision: number;
 
@@ -137,6 +163,7 @@ export class ChatNotificationTracker {
 
   shouldSuppress(conversationId: string, messageId: number, startRevision?: number): boolean {
     return conversationId.length === 0 || conversationId === this.activeConversationId ||
+      this.states.get(conversationId)?.recalledMessageIds.has(messageId) === true ||
       messageId <= this.getReadWatermark(conversationId) ||
       (startRevision !== undefined && startRevision !== this.getClearRevision(conversationId));
   }
@@ -149,6 +176,19 @@ export class ChatNotificationTracker {
     return true;
   }
 
+  consumeMessage(conversationId: string, messageId: number): ChatNotificationEntry | null {
+    if (!conversationId || !Number.isSafeInteger(messageId) || messageId <= 0) {
+      return null;
+    }
+    const state = this.getState(conversationId);
+    if (messageId > state.readWatermark) {
+      state.recalledMessageIds.add(messageId);
+    }
+    const entry = state.entries.get(messageId);
+    state.entries.delete(messageId);
+    return entry ?? null;
+  }
+
   consumeConversation(conversationId: string, upToMessageId?: number): ChatNotificationEntry[] {
     const state = this.getState(conversationId);
     if (upToMessageId === undefined) {
@@ -158,6 +198,11 @@ export class ChatNotificationTracker {
       return entries;
     }
     state.readWatermark = Math.max(state.readWatermark, upToMessageId);
+    for (const id of state.recalledMessageIds) {
+      if (id <= state.readWatermark) {
+        state.recalledMessageIds.delete(id);
+      }
+    }
     const consumed: ChatNotificationEntry[] = [];
     for (const entry of state.entries.values()) {
       if (entry.messageId <= upToMessageId) {

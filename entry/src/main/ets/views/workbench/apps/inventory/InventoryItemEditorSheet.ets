@@ -25,6 +25,7 @@ import {
 } from '../../../../models/inventoryModels';
 import {
   InventoryCategoryIconBadge,
+  InventoryPhotoPreviewModal,
   InventoryPhotoThumb,
   InventorySvgIcon,
   INVENTORY_UI_ICON_PATHS
@@ -94,6 +95,8 @@ export struct InventoryItemEditorSheet {
   @Local showMore: boolean = false;
   @Local continuousAdd: boolean = false;
   @Local showLocationPicker: boolean = false;
+  @Local photoPreviewOpen: boolean = false;
+  @Local photoPreviewIndex: number = 0;
   @Local uploadingCount: number = 0;
   @Local saving: boolean = false;
   @Local errorMessage: string = '';
@@ -109,6 +112,8 @@ export struct InventoryItemEditorSheet {
 
   private initForm(): void {
     this.showLocationPicker = false;
+    this.photoPreviewOpen = false;
+    this.photoPreviewIndex = 0;
     this.errorMessage = '';
     const item = this.editingItem;
     if (item !== null) {
@@ -526,7 +531,9 @@ export struct InventoryItemEditorSheet {
                       cornerRadius: 10
                     })
                       .onClick(() => {
-                        this.setCoverPhoto(index);
+                        this.clearInputFocus();
+                        this.photoPreviewIndex = index;
+                        this.photoPreviewOpen = true;
                       })
 
                     if (index === 0) {
@@ -537,6 +544,17 @@ export struct InventoryItemEditorSheet {
                         .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                         .borderRadius(6)
                         .position({ x: 4, y: 52 })
+                    } else {
+                      Text('设封面')
+                        .fontSize(9)
+                        .fontColor($r('app.color.text_on_brand'))
+                        .backgroundColor($r('app.color.media_viewer_bar_bg'))
+                        .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .position({ x: 4, y: 52 })
+                        .onClick(() => {
+                          this.setCoverPhoto(index);
+                        })
                     }
 
                     Text('×')
@@ -1094,5 +1112,29 @@ export struct InventoryItemEditorSheet {
     }
     .width('100%')
     .height('100%')
+    .bindContentCover(this.photoPreviewOpen!!, this.buildPhotoPreviewCover(), {
+      modalTransition: ModalTransition.NONE
+    })
+  }
+
+  @Builder
+  private buildPhotoPreviewCover() {
+    if (this.photos.length > 0) {
+      InventoryPhotoPreviewModal({
+        spaceId: this.invStore.currentSpaceId,
+        photos: this.photos,
+        initialIndex: this.photoPreviewIndex,
+        title: this.name.trim().length > 0 ? this.name.trim() : '物品照片',
+        allowSetCover: true,
+        onSetCover: (index: number) => {
+          this.setCoverPhoto(index);
+          this.photoPreviewIndex = 0;
+          this.appStore.showToast('已设为封面');
+        },
+        onClose: () => {
+          this.photoPreviewOpen = false;
+        }
+      })
+    }
   }
 }

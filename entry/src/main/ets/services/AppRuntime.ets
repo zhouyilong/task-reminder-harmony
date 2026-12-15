@@ -1,11 +1,14 @@
 import { common } from '@kit.AbilityKit';
 import { relationalStore } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { chatFileDownload } from '../common/chatFiles';
 import {
   ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationKey, chatNotificationLabel,
-  ChatNotificationTracker, dedupeNotificationKeys, matchAllChatNotifications, matchChatNotificationsForConversation
+  ChatNotificationTracker, dedupeNotificationKeys, fitNotificationPictureSize, matchAllChatNotifications,
+  matchChatNotificationByMessageId, matchChatNotificationsForConversation, shouldAttachNotificationPicture
 } from '../common/chatNotification';
 import { INVENTORY_TODO_TAG, SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
 import { inventoryTodoDue, inventoryTodoId, todayYmd, unicodePrefix } from '../common/inventoryLogic';
@@ -31,6 +34,7 @@ import {
   SyncTimeSessionRow, UserInfo
 } from '../models/syncModels';
 import { AuthService } from './auth/AuthService';
+import { ChatAvatarManager } from './chat/ChatAvatarManager';
 import { ChatFileManager } from './chat/ChatFileManager';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
@@ -125,6 +129,7 @@ export class AppRuntime {
   private readonly inventory = new InventoryService(this.api);
   private readonly inventoryPhotos = new InventoryPhotoManager(this.inventory);
   private readonly inventoryCache = new InventoryCacheManager();
+  private readonly chatAvatars = new ChatAvatarManager(this.chat);
   private readonly chatFiles = new ChatFileManager(this.chat);
   private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
@@ -153,6 +158,7 @@ export class AppRuntime {
       }
       this.context = context;
       this.chatFiles.init(context.cacheDir);
+      this.chatAvatars.init(context.cacheDir);
       this.readingCovers.init(context.cacheDir);
       this.readingCache.init(context.cacheDir);
       this.inventoryPhotos.init(context.cacheDir);
@@ -458,6 +464,10 @@ export class AppRuntime {
     return this.chat;
   }
 
+  getChatAvatarManager(): ChatAvatarManager {
+    return this.chatAvatars;
+  }
+
   getChatFileManager(): ChatFileManager {
     return this.chatFiles;
   }
@@ -468,6 +478,19 @@ export class AppRuntime {
     if (conversationId) {
       this.clearChatNotifications(conversationId).catch(() => {});
     }
+  }
+
+  private async cancelChatNotificationForMessage(conversationId: string, messageId: number): Promise<void> {
+    const account = this.account;
+    const entry = this.chatNotifications.consumeMessage(conversationId, messageId);
+    const keys: ChatNotificationKey[] = entry === null ? [] : [entry];
+    try {
+      const active = await this.listActiveNotificationMeta();
+      keys.push(...matchChatNotificationByMessageId(active, conversationId, messageId));
+    } catch {
+      // 系统列表暂不可用时，仍可取消本次会话已记录的通知。
+    }
+    await this.cancelChatNotificationKeys(keys, account);
   }
 
   async clearChatNotifications(conversationId: string, upToMessageId?: number): Promise<void> {
@@ -651,6 +674,7 @@ export class AppRuntime {
     const account = this.account;
     this.account = null;
     this.chatFiles.resetSession();
+    this.chatAvatars.resetSession();
     this.readingCovers.resetSession();
     this.inventoryPhotos.resetSession();
     this.syncOfflineReason = '';
@@ -757,7 +781,10 @@ export class AppRuntime {
         if (this.account === account && this.prefs.getSnapshot().chatEnabled) {
           const event = this.chat.parseEvent(data);
           if (event !== null && this.chat.recordEvent(event)) {
-            if (event.type === 'conversation_read' && event.userId === settings.activeUserId &&
+            if (event.type === 'message_recalled' && event.conversationId && event.messageId !== undefined &&
+              Number.isSafeInteger(event.messageId) && event.messageId > 0) {
+              this.cancelChatNotificationForMessage(event.conversationId, event.messageId).catch(() => {});
+            } else if (event.type === 'conversation_read' && event.userId === settings.activeUserId &&
               event.conversationId && event.lastReadMsgId !== undefined) {
               this.clearChatNotifications(event.conversationId, event.lastReadMsgId).catch(() => {});
             } else if (event.type === 'conversation_cleared' && event.conversationId &&
@@ -892,12 +919,58 @@ export class AppRuntime {
     this.notify(() => this.callbacks.onRecoveryStatusChange?.(this.syncOfflineReason || this.sseOfflineReason, seconds));
   }
 
+  private async decodeNotificationPicture(message: ChatMessage): Promise<image.PixelMap | null> {
+    const attachment = message.attachment;
+    if (!attachment) {
+      return null;
+    }
+    const target = chatFileDownload(attachment, true);
+    let path = this.chatFiles.getCachedFilePath(target.sha256) ?? this.chatFiles.getCachedFilePath(attachment.sha256);
+    if (path === null) {
+      if (!target.thumbnail && attachment.size > 2 * 1024 * 1024) {
+        return null;
+      }
+      path = await this.chatFiles.ensureDownloadedFile(message.conversationId, message.id, target);
+    }
+    const source = image.createImageSource(path);
+    try {
+      const size = (await source.getImageInfo()).size;
+      const fit = fitNotificationPictureSize(size.width, size.height);
+      const options: image.DecodingOptions = { desiredSize: { width: fit.width, height: fit.height } };
+      return await source.createPixelMap(options);
+    } finally {
+      await source.release().catch(() => {});
+    }
+  }
+
+  private notificationPicture(message: ChatMessage): Promise<image.PixelMap | null> {
+    return new Promise<image.PixelMap | null>((resolve: (value: image.PixelMap | null) => void): void => {
+      let expired = false;
+      const timer = setTimeout(() => {
+        expired = true;
+        resolve(null);
+      }, 2500);
+      this.decodeNotificationPicture(message).then((picture: image.PixelMap | null): void => {
+        clearTimeout(timer);
+        // 超时后仍可能完成解码，此时通知已回退为文本，像素图由此处释放。
+        if (expired) {
+          picture?.release().catch(() => {});
+        } else {
+          resolve(picture);
+        }
+      }).catch(() => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+    });
+  }
+
   private async publishChatNotification(account: AccountRuntime, event: ChatEventPayload): Promise<void> {
     const message = event.message;
     const settings = this.prefs.getSnapshot();
     if (!this.foreground || this.account !== account || event.type !== 'message_created' ||
       message === undefined || (message.msgType !== ChatMessageType.TEXT && !isAttachmentMessageType(message.msgType)) ||
-      message.senderId === settings.activeUserId ||
+      message.recalledAt !== null || message.senderId === settings.activeUserId ||
       event.muted || !settings.chatNotificationEnabled ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd))) {
       return;
@@ -924,11 +997,12 @@ export class AppRuntime {
       this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
       return;
     }
+    const title = event.conversationName || '轻醒 · 聊天';
     const text = message.msgType === ChatMessageType.IMAGE ? '发来一张图片' :
       message.msgType === ChatMessageType.FILE ? '发来一个文件' : '收到一条新消息';
     const content: notificationManager.NotificationContent = {
       notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-      normal: { title: event.conversationName || '轻醒 · 聊天', text: text }
+      normal: { title: title, text: text }
     };
     const request: notificationManager.NotificationRequest = {
       id: id,
@@ -940,7 +1014,31 @@ export class AppRuntime {
         notificationManager.SlotType.CONTENT_INFORMATION,
       content: content
     };
-    await notificationManager.publish(request);
+    const picture = shouldAttachNotificationPicture(message) ? await this.notificationPicture(message) : null;
+    try {
+      if (this.account !== account || !this.foreground ||
+        this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
+        return;
+      }
+      if (picture !== null) {
+        request.content = {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_PICTURE,
+          picture: { title: title, text: text, briefText: text, expandedTitle: title, picture: picture }
+        };
+      }
+      try {
+        await notificationManager.publish(request);
+      } catch (error) {
+        if (picture === null || this.account !== account || !this.foreground ||
+          this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {
+          return;
+        }
+        request.content = content;
+        await notificationManager.publish(request);
+      }
+    } finally {
+      await picture?.release().catch(() => {});
+    }
     if (this.account !== account ||
       !this.chatNotifications.recordPublished(conversationId, { id: id, label: label, messageId: message.id }, clearRev)) {
       await notificationManager.cancel(id, label).catch(() => {});

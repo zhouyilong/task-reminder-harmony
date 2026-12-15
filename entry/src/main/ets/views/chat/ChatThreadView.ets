@@ -3,19 +3,23 @@ import { KeyboardAvoidMode, promptAction, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { AvatarCropState } from '../../common/avatarCrop';
 import {
   canForwardChatMessage, filterForwardConversations, formatChatMessageSummary, formatFileSize, toChatReplyPreview
 } from '../../common/chatFiles';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
 import { formatChatTimestamp, now, parseUtcIso } from '../../common/time';
+import { AvatarCropSheet, captureAvatarWithCamera, pickAvatarFromGallery } from '../../components/AvatarCropSheet';
+import { ChatAvatar } from '../../components/ChatAvatar';
 import {
   ChatFileBubble, ChatImageBubble, ChatImagePreviewModal, ChatUploadStatusBar, ImagePreviewItem, ImagePreviewRequest,
   PendingChatMessageBubble
 } from '../../components/ChatAttachmentViews';
 import { ChatEmojiPicker } from '../../components/ChatEmojiPicker';
 import {
-  ChatAttachment, ChatConversationSummary, ChatMessage, ChatReplyPreview, ChatSearchPage, PendingChatMessage
+  ChatAttachment, ChatConversationDetail, ChatConversationSummary, ChatMember, ChatMessage, ChatReplyPreview,
+  ChatSearchPage, PendingChatMessage
 } from '../../models/chatModels';
 import {
   ChatConversationKind, ChatMemberRole, ChatMessageType, isAttachmentMessageType
@@ -52,6 +56,11 @@ export struct ChatThreadView {
   @Local searchHasMore: boolean = false;
   @Local searching: boolean = false;
   @Local searchDone: boolean = false;
+  @Local showConversationInfo: boolean = false;
+  @Local detailLoading: boolean = false;
+  @Local conversationDetail: ChatConversationDetail | null = null;
+  @Local groupAvatarCropUri: string = '';
+  @Local groupAvatarCropOpen: boolean = false;
   private scroller: Scroller = new Scroller();
   private inputController: TextInputController = new TextInputController();
   // 首次定位到底部之前，忽略列表初始处于顶部时触发的 onReachStart，避免打开即加载更早消息
@@ -129,6 +138,7 @@ export struct ChatThreadView {
     this.inputText = this.store.getChatDraft(this.conversationId);
     this.listenKeyboard();
     this.loadAndScrollToBottom();
+    this.store.refreshMyAvatarAndContacts().catch(() => {});
   }
 
   private updateInputText(value: string): void {
@@ -499,9 +509,272 @@ export struct ChatThreadView {
     }).catch(() => {});
   }
 
+  private isGroupOwner(): boolean {
+    const conv = this.getConversation();
+    return conv !== null && conv.kind === ChatConversationKind.GROUP && conv.myRole === ChatMemberRole.OWNER;
+  }
+
+  private openConversationInfo(): void {
+    this.activePanel = 'none';
+    this.showConversationInfo = true;
+    this.loadConversationDetail();
+  }
+
+  private loadConversationDetail(): void {
+    this.detailLoading = true;
+    const target = this.conversationId;
+    this.store.getConversationDetail(target)
+      .then((detail: ChatConversationDetail) => {
+        if (this.conversationId === target) {
+          this.conversationDetail = detail;
+        }
+      })
+      .catch(() => {
+        if (this.conversationId === target) {
+          this.store.showToast('加载成员信息失败');
+        }
+      })
+      .finally(() => {
+        if (this.conversationId === target) {
+          this.detailLoading = false;
+        }
+      });
+  }
+
+  private async selectGroupAvatarFromGallery(): Promise<void> {
+    try {
+      const uri = await pickAvatarFromGallery();
+      if (uri !== null) {
+        this.showConversationInfo = false;
+        this.groupAvatarCropUri = uri;
+        this.groupAvatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`选择图片失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private async captureGroupAvatar(): Promise<void> {
+    try {
+      const uri = await captureAvatarWithCamera(this.getUIContext().getHostContext());
+      if (uri !== null) {
+        this.showConversationInfo = false;
+        this.groupAvatarCropUri = uri;
+        this.groupAvatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`拍照失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private confirmRemoveGroupAvatar(): void {
+    this.getUIContext().getPromptAction().showDialog({
+      title: '移除群头像',
+      message: '移除后将恢复显示群名称首字头像。',
+      buttons: [
+        { text: '取消', color: $r('app.color.text_muted') },
+        { text: '移除', color: $r('app.color.semantic_danger_text') }
+      ]
+    }).then((result: promptAction.ShowDialogSuccessResponse) => {
+      if (result.index === 1) {
+        this.store.removeGroupAvatar(this.conversationId).then(() => {
+          this.store.showToast('已移除群头像');
+          this.loadConversationDetail();
+        }).catch((error: Error) => {
+          this.store.showToast(error.message || '移除群头像失败');
+        });
+      }
+    }).catch(() => {});
+  }
+
+  @Builder
+  private buildGroupAvatarMenu() {
+    Menu() {
+      MenuItem({ content: '从相册选择' })
+        .onClick(() => {
+          this.selectGroupAvatarFromGallery().catch(() => {});
+        })
+      MenuItem({ content: '拍照上传' })
+        .onClick(() => {
+          this.captureGroupAvatar().catch(() => {});
+        })
+      if ((this.getConversation()?.avatar ?? null) !== null) {
+        MenuItem({ content: '移除群头像' })
+          .onClick(() => {
+            this.confirmRemoveGroupAvatar();
+          })
+      }
+    }
+  }
+
+  @Builder
+  private buildConversationInfoSheet() {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Text(this.getConversation()?.kind === ChatConversationKind.GROUP ? '群信息与成员' : '会话信息')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+          .layoutWeight(1)
+        Text('关闭')
+          .fontSize(14)
+          .fontColor($r('app.color.brand_primary'))
+          .onClick(() => {
+            this.showConversationInfo = false;
+          })
+      }
+      .width('100%')
+
+      // 会话概览与群头像设置
+      Row({ space: 14 }) {
+        if (this.isGroupOwner() && this.store.canChatAvatars) {
+          Row() {
+            ChatAvatar({
+              avatarHash: this.store.getConversationAvatarHash(this.getConversation()),
+              label: this.getConversation()?.name ?? '群',
+              avatarSize: 60,
+              tone: 'brand',
+              editableBadge: true
+            })
+          }
+          .bindMenu(this.buildGroupAvatarMenu())
+        } else {
+          ChatAvatar({
+            avatarHash: this.store.getConversationAvatarHash(this.getConversation()),
+            label: this.getConversation()?.kind === ChatConversationKind.CHANNEL
+              ? '厅'
+              : (this.getConversation()?.name ?? '聊'),
+            avatarSize: 60,
+            tone: this.getConversation()?.kind === ChatConversationKind.CHANNEL
+              ? 'brandSolid'
+              : (this.getConversation()?.kind === ChatConversationKind.GROUP ? 'brand' : 'success')
+          })
+        }
+
+        Column({ space: 4 }) {
+          Text(this.getConversation()?.name ?? '团队聊天')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_title'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(`${this.getConversation()?.memberCount ?? this.conversationDetail?.members.length ?? 0} 位成员`)
+            .fontSize(12)
+            .fontColor($r('app.color.text_muted'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.isGroupOwner() && this.store.canChatAvatars) {
+          Text('群头像')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.brand_text'))
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(999)
+            .backgroundColor($r('app.color.brand_soft'))
+            .bindMenu(this.buildGroupAvatarMenu())
+        }
+      }
+      .width('100%')
+      .padding(14)
+      .backgroundColor($r('app.color.bg_canvas'))
+      .borderRadius(14)
+      .alignItems(VerticalAlign.Center)
+
+      Text('成员列表')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_muted'))
+        .width('100%')
+
+      if (this.detailLoading && this.conversationDetail === null) {
+        Column() {
+          LoadingProgress()
+            .width(28)
+            .height(28)
+            .color($r('app.color.brand_primary'))
+        }
+        .width('100%')
+        .padding({ top: 24, bottom: 24 })
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.conversationDetail !== null) {
+        List({ space: 8 }) {
+          ForEach(this.conversationDetail.members, (member: ChatMember) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  ChatAvatar({
+                    avatarHash: member.enabled
+                      ? (this.store.getUserAvatarHash(member.userId) ?? member.avatar ?? null)
+                      : null,
+                    label: member.nickname,
+                    avatarSize: 38,
+                    tone: member.enabled ? 'brand' : 'muted'
+                  })
+                  Circle()
+                    .width(9)
+                    .height(9)
+                    .fill(member.online ? $r('app.color.semantic_success') : $r('app.color.text_faint'))
+                    .stroke($r('app.color.bg_surface'))
+                    .strokeWidth(1.5)
+                }
+
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    Text(member.nickname)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(member.enabled ? $r('app.color.text_title') : $r('app.color.text_faint'))
+                    if (member.role === ChatMemberRole.OWNER) {
+                      Text('群主')
+                        .fontSize(10)
+                        .fontColor($r('app.color.brand_text'))
+                        .backgroundColor($r('app.color.brand_soft'))
+                        .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                        .borderRadius(999)
+                    }
+                    if (!member.enabled) {
+                      Text('已停用')
+                        .fontSize(10)
+                        .fontColor($r('app.color.text_faint'))
+                        .backgroundColor($r('app.color.bg_muted'))
+                        .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                        .borderRadius(999)
+                    }
+                  }
+                  Text(`@${member.username}`)
+                    .fontSize(12)
+                    .fontColor($r('app.color.text_muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .backgroundColor($r('app.color.bg_canvas'))
+              .borderRadius(12)
+            }
+          }, (m: ChatMember) => `${m.userId}:${m.online}:${m.role}`)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 16, bottom: this.store.bottomAvoidVp + 16 })
+    .backgroundColor($r('app.color.bg_surface'))
+  }
+
   @Builder
   private buildHeaderMenu() {
     Menu() {
+      MenuItem({ content: this.getConversation()?.kind === ChatConversationKind.GROUP ? '群信息与群头像' : '会话成员' })
+        .onClick(() => {
+          this.openConversationInfo();
+        })
       MenuItem({ content: '刷新' })
         .onClick(() => {
           this.loadAndScrollToBottom();
@@ -712,24 +985,14 @@ export struct ChatThreadView {
           (conv: ChatConversationSummary) => {
             ListItem() {
               Row({ space: 12 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  Circle()
-                    .width(40)
-                    .height(40)
-                    .fill(conv.kind === ChatConversationKind.CHANNEL
-                      ? $r('app.color.brand_primary')
-                      : (conv.kind === ChatConversationKind.GROUP
-                        ? $r('app.color.brand_soft')
-                        : $r('app.color.semantic_success_soft')))
-                  Text(conv.kind === ChatConversationKind.CHANNEL ? '厅' : conv.name.slice(0, 1))
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(conv.kind === ChatConversationKind.CHANNEL
-                      ? $r('app.color.text_on_brand')
-                      : (conv.kind === ChatConversationKind.GROUP
-                        ? $r('app.color.brand_text')
-                        : $r('app.color.semantic_success_text')))
-                }
+                ChatAvatar({
+                  avatarHash: this.store.getConversationAvatarHash(conv),
+                  label: conv.kind === ChatConversationKind.CHANNEL ? '厅' : conv.name,
+                  avatarSize: 40,
+                  tone: conv.kind === ChatConversationKind.CHANNEL
+                    ? 'brandSolid'
+                    : (conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success')
+                })
 
                 Column({ space: 2 }) {
                   Row({ space: 6 }) {
@@ -1014,6 +1277,9 @@ export struct ChatThreadView {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Center)
+            .onClick(() => {
+              this.openConversationInfo();
+            })
 
             if (this.store.canSearchChat) {
               Text('搜索')
@@ -1226,15 +1492,13 @@ export struct ChatThreadView {
                     .alignItems(HorizontalAlign.End)
                   } else {
                     Row({ space: 8 }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        Circle()
-                          .width(34)
-                          .height(34)
-                          .fill($r('app.color.brand_soft'))
-                        Text(msg.senderName.slice(0, 1))
-                          .fontSize(13)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor($r('app.color.brand_text'))
+                      Row() {
+                        ChatAvatar({
+                          avatarHash: this.store.getUserAvatarHash(msg.senderId),
+                          label: msg.senderName,
+                          avatarSize: 34,
+                          tone: 'brand'
+                        })
                       }
                       .margin({ top: 2 })
 
@@ -1472,12 +1736,34 @@ export struct ChatThreadView {
             }
           })
         }
+
+        if (this.groupAvatarCropOpen && this.groupAvatarCropUri.length > 0) {
+          AvatarCropSheet({
+            title: '设置群头像',
+            imageUri: this.groupAvatarCropUri,
+            onConfirm: async (uri: string, frame: number, crop: AvatarCropState): Promise<void> => {
+              await this.store.uploadGroupAvatar(this.conversationId, uri, frame, crop);
+              this.groupAvatarCropOpen = false;
+              this.groupAvatarCropUri = '';
+              this.store.showToast('群头像已更新');
+            },
+            onCancel: () => {
+              this.groupAvatarCropOpen = false;
+              this.groupAvatarCropUri = '';
+            }
+          })
+        }
       }
       .width('100%')
       .height('100%')
     }
     .hideTitleBar(true)
     .onBackPressed((): boolean => {
+      if (this.groupAvatarCropOpen) {
+        this.groupAvatarCropOpen = false;
+        this.groupAvatarCropUri = '';
+        return true;
+      }
       if (this.imagePreview !== null) {
         this.imagePreview = null;
         return true;
@@ -1489,6 +1775,10 @@ export struct ChatThreadView {
       }
       if (this.showSearch) {
         this.showSearch = false;
+        return true;
+      }
+      if (this.showConversationInfo) {
+        this.showConversationInfo = false;
         return true;
       }
       if (this.activePanel !== 'none') {
@@ -1508,5 +1798,10 @@ export struct ChatThreadView {
       this.store.stopChatPolling();
     })
     .bindContentCover(this.showSearch, this.buildSearchPanel(), { modalTransition: ModalTransition.NONE })
+    .bindSheet(this.showConversationInfo!!, this.buildConversationInfoSheet(), {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      backgroundColor: $r('app.color.bg_surface')
+    })
   }
 }

@@ -4,6 +4,7 @@ import emojiTest from './Emoji.test';
 import chatHistoryTest from './ChatHistory.test';
 import chatNotificationTest from './ChatNotification.test';
 import chatThumbnailTest from './ChatThumbnail.test';
+import avatarCropTest from './AvatarCrop.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
 import readingLogicTest from './ReadingLogic.test';
@@ -41,6 +42,7 @@ export default function testsuite(): void {
   chatThumbnailTest();
   chatHistoryTest();
   chatNotificationTest();
+  avatarCropTest();
   chatServiceTest();
   emojiTest();
   markdownTest();

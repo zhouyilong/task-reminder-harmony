@@ -1,5 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
+import { AvatarCropState, AvatarImageSize } from '../common/avatarCrop';
 import {
   calculateUploadProgress, canFallbackToOriginal, canForwardChatMessage, chatDownloadKey, ChatFileDownload, chatFileDownload,
   formatChatDraftPreview, formatTypingText, isSha256Hex, normalizeChatFileLimits
@@ -9,7 +10,7 @@ import {
   recallChatReply, removePendingChatById, setPendingChatStatus, updatePendingChatAttachment, updatePendingChatUploadProgress
 } from '../common/chatHistory';
 import {
-  AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
+  AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_FILES, CHAT_FEATURE_HIDE, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
   INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
@@ -60,6 +61,7 @@ import {
 import { WorkbenchAppInfo, WorkbenchCatalog, WorkbenchCatalogSource, WorkbenchCategory, WorkbenchCategoryTab }
   from '../models/workbenchModels';
 import { AppRuntime, RuntimeCallbacks } from '../services/AppRuntime';
+import { EncodedAvatar } from '../services/chat/ChatAvatarManager';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
@@ -226,6 +228,9 @@ export class AppStore {
   @Trace chatUnreadTotal: number = 0;
   @Trace chatDraftRevision: number = 0;
   @Trace activeTypingText: string = '';
+  @Trace myAvatar: string | null = null;
+  @Trace avatarCacheRevision: number = 0;
+  @Trace avatarMapRevision: number = 0;
   @Trace chatFileCacheRevision: number = 0;
   @Trace chatCacheSizeBytes: number = 0;
   @Trace chatCacheFileCount: number = 0;
@@ -264,6 +269,10 @@ export class AppStore {
   private chatListRefreshTimer = -1;
   private chatListRefreshRunning = false;
   private chatListRefreshRequested = false;
+  private readonly userAvatars = new Map<string, string | null>();
+  private readonly avatarVersions = new Map<string, number>();
+  private avatarVersion = 0;
+  private avatarRefresh: Promise<void> | null = null;
   private chatSessionRevision = 0;
   private activeConversationToken = 0;
   private chatPollTimer = -1;
@@ -298,6 +307,7 @@ export class AppStore {
         chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
         inventoryPhotoMaxBytes: number | null, readingFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
+        const hadAvatars = this.canChatAvatars;
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
         this.chatFeatures = chatFeatures;
@@ -322,7 +332,7 @@ export class AppStore {
         if (!this.canChatTyping) {
           this.clearChatTyping();
         }
-        if (becameAvailable && this.loggedIn) {
+        if ((becameAvailable || (!hadAvatars && this.canChatAvatars)) && this.loggedIn) {
           this.refreshConversations().catch(() => {});
         }
       },
@@ -1631,6 +1641,8 @@ export class AppStore {
     }
     const session = this.chatSessionRevision;
     const revision = ++this.conversationListRevision;
+    const avatarVersion = ++this.avatarVersion;
+    this.refreshMyAvatarAndContacts().catch(() => {});
     try {
       const list = await AppRuntime.getInstance().getChatService().listConversations();
       if (session !== this.chatSessionRevision || revision !== this.conversationListRevision ||
@@ -1638,6 +1650,11 @@ export class AppStore {
         return;
       }
       for (const conversation of list) {
+        if (conversation.peer !== null && this.canChatAvatars) {
+          const peer = conversation.peer;
+          this.storeUserAvatar(peer.id, peer.avatar ?? null, avatarVersion);
+          peer.avatar = this.getUserAvatarHash(peer.id);
+        }
         this.applyConversationVisibility(conversation);
       }
       this.conversations = list;
@@ -1795,6 +1812,13 @@ export class AppStore {
 
   private clearChatSession(): void {
     this.chatSessionRevision++;
+    this.myAvatar = null;
+    this.userAvatars.clear();
+    this.avatarVersions.clear();
+    this.avatarVersion = 0;
+    this.avatarRefresh = null;
+    this.avatarMapRevision = 0;
+    this.avatarCacheRevision = 0;
     this.chatPreparationRevision++;
     this.chatAttachmentPreparation = null;
     this.chatDeliveries.clear();
@@ -2200,16 +2224,20 @@ export class AppStore {
   }
 
   async refreshChatCacheStats(): Promise<void> {
-    const stats = await AppRuntime.getInstance().getChatFileManager().getCacheStats();
-    this.chatCacheSizeBytes = stats.totalBytes;
-    this.chatCacheFileCount = stats.fileCount;
+    const runtime = AppRuntime.getInstance();
+    const stats = await runtime.getChatFileManager().getCacheStats();
+    const avatars = await runtime.getChatAvatarManager().getCacheStats();
+    this.chatCacheSizeBytes = stats.totalBytes + avatars.totalBytes;
+    this.chatCacheFileCount = stats.fileCount + avatars.fileCount;
   }
 
   async clearChatFileCache(): Promise<void> {
     try {
-      await AppRuntime.getInstance().getChatFileManager().clearCache();
+      const runtime = AppRuntime.getInstance();
+      await Promise.all([runtime.getChatFileManager().clearCache(), runtime.getChatAvatarManager().clearCache()]);
     } finally {
       this.chatFileCacheRevision++;
+      this.avatarCacheRevision++;
       await this.refreshChatCacheStats().catch(() => {});
     }
   }
@@ -2416,8 +2444,192 @@ export class AppStore {
     }
   }
 
+  @Computed
+  get canChatAvatars(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_AVATARS);
+  }
+
+  getUserAvatarHash(userId: string | null): string | null {
+    const _rev = this.avatarMapRevision;
+    if (!userId) {
+      return null;
+    }
+    return userId === this.userId ? this.myAvatar : this.userAvatars.get(userId) ?? null;
+  }
+
+  getConversationAvatarHash(conv: ChatConversationSummary | null): string | null {
+    if (conv === null || conv.id === 'public-lobby') {
+      return null;
+    }
+    if (conv.kind === ChatConversationKind.DIRECT && conv.peer !== null) {
+      const hash = this.getUserAvatarHash(conv.peer.id);
+      return this.userAvatars.has(conv.peer.id) ? hash : conv.peer.avatar ?? null;
+    }
+    return conv.kind === ChatConversationKind.GROUP ? conv.avatar ?? null : null;
+  }
+
+  getCachedAvatarPath(sha256: string | null): string | null {
+    const _rev = this.avatarCacheRevision;
+    return this.loggedIn && this.canChatAvatars && sha256 !== null ?
+      AppRuntime.getInstance().getChatAvatarManager().getCachedAvatarPath(sha256) : null;
+  }
+
+  async ensureAvatarPath(sha256: string): Promise<string> {
+    const session = this.chatSessionRevision;
+    this.requireAvatarSession(session);
+    const path = await AppRuntime.getInstance().getChatAvatarManager().ensureAvatarPath(sha256);
+    this.requireAvatarSession(session);
+    this.avatarCacheRevision++;
+    return path;
+  }
+
+  getAvatarImageSize(uri: string): Promise<AvatarImageSize> {
+    return AppRuntime.getInstance().getChatAvatarManager().getImageSize(uri);
+  }
+
+  private requireAvatarSession(session: number): void {
+    if (session !== this.chatSessionRevision || !this.loggedIn || !this.canChatAvatars) {
+      throw new ApiError(0, 'avatar_unavailable', '当前会话不可使用聊天头像');
+    }
+  }
+
+  // 使用请求开始时的顺序，防止迟到的通讯录或详情覆盖较新的 SSE 头像。
+  private storeUserAvatar(userId: string, hash: string | null, version: number): void {
+    if (!userId || version < (this.avatarVersions.get(userId) ?? 0)) {
+      return;
+    }
+    this.avatarVersions.set(userId, version);
+    if (userId === this.userId) {
+      this.myAvatar = hash;
+    }
+    if (this.userAvatars.get(userId) !== hash) {
+      this.userAvatars.set(userId, hash);
+      this.avatarMapRevision++;
+    }
+  }
+
   async listChatContacts(): Promise<ChatContact[]> {
-    return AppRuntime.getInstance().getChatService().listContacts();
+    const session = this.chatSessionRevision;
+    const version = ++this.avatarVersion;
+    const contacts = await AppRuntime.getInstance().getChatService().listContacts();
+    if (session === this.chatSessionRevision && this.canChatAvatars) {
+      for (const contact of contacts) {
+        this.storeUserAvatar(contact.id, contact.avatar ?? null, version);
+        contact.avatar = this.getUserAvatarHash(contact.id);
+      }
+    }
+    return contacts;
+  }
+
+  async getConversationDetail(conversationId: string): Promise<ChatConversationDetail> {
+    const session = this.chatSessionRevision;
+    const version = ++this.avatarVersion;
+    const detail = await AppRuntime.getInstance().getChatService().getConversation(conversationId);
+    if (session === this.chatSessionRevision && this.canChatAvatars) {
+      for (const member of detail.members) {
+        this.storeUserAvatar(member.userId, member.avatar ?? null, version);
+        member.avatar = this.getUserAvatarHash(member.userId);
+      }
+    }
+    return detail;
+  }
+
+  private async refreshMyAvatar(): Promise<void> {
+    const session = this.chatSessionRevision;
+    const version = ++this.avatarVersion;
+    const state = await AppRuntime.getInstance().getChatService().getMyAvatar();
+    this.requireAvatarSession(session);
+    this.storeUserAvatar(this.userId, state.avatar, version);
+  }
+
+  async refreshMyAvatarAndContacts(): Promise<void> {
+    if (!this.loggedIn || !this.canChatAvatars) {
+      return;
+    }
+    if (this.avatarRefresh !== null) {
+      return this.avatarRefresh;
+    }
+    const flight: Promise<void> = Promise.all([
+      this.refreshMyAvatar().catch(() => {}),
+      this.listChatContacts().then(() => {}, () => {})
+    ]).then(() => {});
+    this.avatarRefresh = flight;
+    try {
+      await flight;
+    } finally {
+      if (this.avatarRefresh === flight) {
+        this.avatarRefresh = null;
+      }
+    }
+  }
+
+  private async cacheUploadedAvatar(encoded: EncodedAvatar, session: number): Promise<void> {
+    try {
+      await AppRuntime.getInstance().getChatAvatarManager().cacheAvatarBytes(encoded.sha256, encoded.data);
+      this.requireAvatarSession(session);
+      this.avatarCacheRevision++;
+    } catch {
+      this.requireAvatarSession(session);
+      Logger.warn('AppStore', '头像已上传，写入本地缓存失败');
+    }
+  }
+
+  async uploadMyAvatar(uri: string, frame: number, crop: AvatarCropState): Promise<void> {
+    const session = this.chatSessionRevision;
+    this.requireAvatarSession(session);
+    const runtime = AppRuntime.getInstance();
+    const encoded = await runtime.getChatAvatarManager().encodeCroppedAvatar(uri, frame, crop);
+    this.requireAvatarSession(session);
+    const state = await runtime.getChatService().setMyAvatar(encoded.data, encoded.mime);
+    this.requireAvatarSession(session);
+    this.storeUserAvatar(this.userId, state.avatar, ++this.avatarVersion);
+    if (state.avatar === encoded.sha256) {
+      await this.cacheUploadedAvatar(encoded, session);
+    }
+  }
+
+  async removeMyAvatar(): Promise<void> {
+    const session = this.chatSessionRevision;
+    this.requireAvatarSession(session);
+    const state = await AppRuntime.getInstance().getChatService().removeMyAvatar();
+    this.requireAvatarSession(session);
+    this.storeUserAvatar(this.userId, state.avatar, ++this.avatarVersion);
+  }
+
+  async uploadGroupAvatar(conversationId: string, uri: string, frame: number,
+    crop: AvatarCropState): Promise<ChatConversationSummary> {
+    const session = this.chatSessionRevision;
+    this.requireAvatarSession(session);
+    const runtime = AppRuntime.getInstance();
+    const encoded = await runtime.getChatAvatarManager().encodeCroppedAvatar(uri, frame, crop);
+    this.requireAvatarSession(session);
+    const summary = await runtime.getChatService().setGroupAvatar(conversationId, encoded.data, encoded.mime);
+    this.requireAvatarSession(session);
+    this.updateGroupAvatar(summary);
+    if (summary.avatar === encoded.sha256) {
+      await this.cacheUploadedAvatar(encoded, session);
+    }
+    return summary;
+  }
+
+  async removeGroupAvatar(conversationId: string): Promise<ChatConversationSummary> {
+    const session = this.chatSessionRevision;
+    this.requireAvatarSession(session);
+    const summary = await AppRuntime.getInstance().getChatService().removeGroupAvatar(conversationId);
+    this.requireAvatarSession(session);
+    this.updateGroupAvatar(summary);
+    return summary;
+  }
+
+  private updateGroupAvatar(summary: ChatConversationSummary): void {
+    const current = this.getConversationById(summary.id);
+    if (current === null) {
+      this.applyConversationVisibility(summary);
+      this.upsertConversation(summary);
+    } else {
+      current.avatar = summary.avatar ?? null;
+      this.conversations = this.conversations.slice();
+    }
   }
 
   async openDirectChat(peerUserId: string): Promise<ChatConversationSummary> {
@@ -2519,6 +2731,18 @@ export class AppStore {
     }
     const conversationId = event.conversationId;
     switch (event.type) {
+      case 'user_avatar_changed':
+        if (event.userId !== undefined) {
+          const hash = event.avatar ?? null;
+          this.storeUserAvatar(event.userId, hash, ++this.avatarVersion);
+          for (const conversation of this.conversations) {
+            if (conversation.peer !== null && conversation.peer.id === event.userId) {
+              conversation.peer.avatar = hash;
+            }
+          }
+          this.conversations = this.conversations.slice();
+        }
+        break;
       case 'typing':
         if (this.canChatTyping && conversationId !== undefined && event.userId !== undefined &&
           event.userId !== this.userId && event.userName !== undefined) {
@@ -2654,7 +2878,7 @@ export class AppStore {
     }
     const session = this.chatSessionRevision;
     this.conversationReconciliations.add(conversationId);
-    AppRuntime.getInstance().getChatService().getConversation(conversationId).then((detail: ChatConversationDetail): void => {
+    this.getConversationDetail(conversationId).then((detail: ChatConversationDetail): void => {
       if (session !== this.chatSessionRevision || !this.loggedIn || !this.chatEnabled) {
         return;
       }

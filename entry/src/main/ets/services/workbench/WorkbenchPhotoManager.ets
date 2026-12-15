@@ -1,7 +1,8 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { image } from '@kit.ImageKit';
-import { isSha256Hex } from '../../common/chatFiles';
+import { copyFile } from '../fileTransfer';
+import { detectImageMime, isSha256Hex } from '../../common/chatFiles';
 import {
   fitInventoryPhotoWithin, INVENTORY_PHOTO_MAX_EDGE, INVENTORY_PHOTO_TARGET_BYTES, INVENTORY_PHOTO_THUMB_EDGE,
   inventoryPhotoEncodePlan
@@ -114,6 +115,34 @@ export class WorkbenchPhotoManager {
       return stat.isFile() && stat.size > 0 ? path : null;
     } catch (error) {
       return null;
+    }
+  }
+
+  async copyPhotoToUri(srcPath: string, destUri: string): Promise<void> {
+    const operation = this.operation();
+    await this.withCacheLock<void>(async (): Promise<void> => {
+      this.requireCacheOperation(operation);
+      this.requireCachedPath(srcPath);
+      await copyFile(srcPath, destUri);
+    });
+  }
+
+  async detectCachedPhotoMime(srcPath: string): Promise<string> {
+    this.requireCachedPath(srcPath);
+    const file = await fileIo.open(srcPath, fileIo.OpenMode.READ_ONLY);
+    try {
+      const head = new ArrayBuffer(32);
+      const length = await fileIo.read(file.fd, head);
+      return detectImageMime(new Uint8Array(head, 0, length)) ?? JPEG;
+    } finally {
+      await fileIo.close(file);
+    }
+  }
+
+  private requireCachedPath(path: string): void {
+    const hash = path.slice(this.root.length + 1);
+    if (this.getCachedPhotoPath(hash) !== path) {
+      throw new ApiError(0, 'invalid_' + this.options.errorPrefix, '缓存图片不存在');
     }
   }
 

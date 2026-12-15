@@ -1,5 +1,6 @@
 import { FocusDayBucket, FocusRank, FocusSummary, formatFocusDuration } from '../../common/focusStats';
 import { formatRelativeBusinessTime } from '../../common/time';
+import { ChatAvatar } from '../../components/ChatAvatar';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { ChatContact, ChatConversationSummary } from '../../models/chatModels';
 import { ReminderAction, TaskStatus } from '../../models/kinds';
@@ -807,16 +808,12 @@ export struct ChatContactsView {
             ListItem() {
               Row({ space: 12 }) {
                 Stack({ alignContent: Alignment.BottomEnd }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    Circle()
-                      .width(40)
-                      .height(40)
-                      .fill($r('app.color.brand_soft'))
-                    Text(contact.nickname.slice(0, 1))
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor($r('app.color.brand_text'))
-                  }
+                  ChatAvatar({
+                    avatarHash: this.store.getUserAvatarHash(contact.id) ?? contact.avatar ?? null,
+                    label: contact.nickname,
+                    avatarSize: 40,
+                    tone: 'brand'
+                  })
                   Circle()
                     .width(9)
                     .height(9)

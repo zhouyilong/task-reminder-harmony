@@ -59,6 +59,7 @@ export struct InventoryAppView {
 
   @Local previewPhotos: InventoryPhoto[] = [];
   @Local previewIndex: number = 0;
+  @Local previewTitle: string = '物品照片';
 
   private sheetVisibleCount: number = 0;
 
@@ -194,6 +195,8 @@ export struct InventoryAppView {
           this.openEditItem(item);
         },
         onPreviewPhotos: (photos: InventoryPhoto[], index: number) => {
+          const item = this.invStore.items.find((it: InventoryItem): boolean => it.id === this.detailItemId);
+          this.previewTitle = item !== undefined && item.name.trim().length > 0 ? item.name.trim() : '物品照片';
           this.closeSheet();
           this.previewPhotos = photos;
           this.previewIndex = index;
@@ -554,6 +557,7 @@ export struct InventoryAppView {
           spaceId: this.invStore.currentSpaceId,
           photos: this.previewPhotos,
           initialIndex: this.previewIndex,
+          title: this.previewTitle,
           onClose: () => {
             this.previewPhotos = [];
           }

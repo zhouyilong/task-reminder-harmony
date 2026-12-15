@@ -1,6 +1,9 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
+import { AvatarCropState } from '../../common/avatarCrop';
 import { formatFileSize } from '../../common/chatFiles';
+import { AvatarCropSheet, captureAvatarWithCamera, pickAvatarFromGallery } from '../../components/AvatarCropSheet';
+import { ChatAvatar } from '../../components/ChatAvatar';
 import { SyncStatusCode, TaskStatus, ThemeMode } from '../../models/kinds';
 import { isNoteTask, isTodoTask, SyncTaskRow } from '../../models/syncModels';
 import { AppStore } from '../../stores/AppStore';
@@ -107,11 +110,14 @@ export struct MineView {
   @Local store: AppStore = AppStore.obtain();
   @Local clearingChatCache: boolean = false;
   @Local versionLabel: string = '—';
+  @Local avatarCropUri: string = '';
+  @Local avatarCropOpen: boolean = false;
 
   aboutToAppear(): void {
     this.loadVersionLabel();
     if (this.store.chatEnabled) {
       this.store.refreshChatCacheStats().catch(() => {});
+      this.store.refreshMyAvatarAndContacts().catch(() => {});
     }
   }
 
@@ -240,6 +246,89 @@ export struct MineView {
     return '可设置首次打开昨日/上周回顾与工作日下班提醒';
   }
 
+  private async selectMyAvatarFromGallery(): Promise<void> {
+    try {
+      const uri = await pickAvatarFromGallery();
+      if (uri !== null) {
+        this.avatarCropUri = uri;
+        this.avatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`选择图片失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private async captureMyAvatar(): Promise<void> {
+    try {
+      const uri = await captureAvatarWithCamera(this.getUIContext().getHostContext());
+      if (uri !== null) {
+        this.avatarCropUri = uri;
+        this.avatarCropOpen = true;
+      }
+    } catch (error) {
+      this.store.showToast(`拍照失败：${(error as Error).message || '请稍后重试'}`);
+    }
+  }
+
+  private confirmRemoveMyAvatar(): void {
+    this.getUIContext().getPromptAction().showDialog({
+      title: '移除个人头像',
+      message: '移除后将恢复显示昵称首字头像。',
+      buttons: [
+        { text: '取消', color: $r('app.color.text_muted') },
+        { text: '移除', color: $r('app.color.semantic_danger_text') }
+      ]
+    }).then((result: promptAction.ShowDialogSuccessResponse) => {
+      if (result.index === 1) {
+        this.store.removeMyAvatar().then(() => {
+          this.store.showToast('已移除头像');
+        }).catch((error: Error) => {
+          this.store.showToast(error.message || '移除头像失败');
+        });
+      }
+    }).catch(() => {});
+  }
+
+  @Builder
+  private buildMyAvatarMenu() {
+    Menu() {
+      MenuItem({ content: '从相册选择' })
+        .onClick(() => {
+          this.selectMyAvatarFromGallery().catch(() => {});
+        })
+      MenuItem({ content: '拍照上传' })
+        .onClick(() => {
+          this.captureMyAvatar().catch(() => {});
+        })
+      if (this.store.myAvatar !== null) {
+        MenuItem({ content: '移除头像' })
+          .onClick(() => {
+            this.confirmRemoveMyAvatar();
+          })
+      }
+    }
+  }
+
+  @Builder
+  private buildAvatarCropCover() {
+    if (this.avatarCropUri.length > 0) {
+      AvatarCropSheet({
+        title: '设置个人头像',
+        imageUri: this.avatarCropUri,
+        onConfirm: async (uri: string, frame: number, crop: AvatarCropState): Promise<void> => {
+          await this.store.uploadMyAvatar(uri, frame, crop);
+          this.avatarCropOpen = false;
+          this.avatarCropUri = '';
+          this.store.showToast('头像已更新');
+        },
+        onCancel: () => {
+          this.avatarCropOpen = false;
+          this.avatarCropUri = '';
+        }
+      })
+    }
+  }
+
   private getReminderValueColor(): Resource {
     if (!this.store.notificationEnabled) {
       return $r('app.color.semantic_warning_text');
@@ -282,15 +371,24 @@ export struct MineView {
           // 账号与同步状态主卡片
           Column({ space: 12 }) {
             Row({ space: 12 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                Circle()
-                  .width(48)
-                  .height(48)
-                  .fill($r('app.color.brand_primary'))
-                Text(this.store.nickname.length > 0 ? this.store.nickname.slice(0, 1) : '轻')
-                  .fontSize(20)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor($r('app.color.text_on_brand'))
+              if (this.store.canChatAvatars) {
+                Row() {
+                  ChatAvatar({
+                    avatarHash: this.store.myAvatar,
+                    label: this.store.nickname.length > 0 ? this.store.nickname : '轻',
+                    avatarSize: 52,
+                    tone: 'brandSolid',
+                    editableBadge: true
+                  })
+                }
+                .bindMenu(this.buildMyAvatarMenu())
+              } else {
+                ChatAvatar({
+                  avatarHash: null,
+                  label: this.store.nickname.length > 0 ? this.store.nickname : '轻',
+                  avatarSize: 52,
+                  tone: 'brandSolid'
+                })
               }
 
               Column({ space: 4 }) {
@@ -312,8 +410,20 @@ export struct MineView {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
+
+              if (this.store.canChatAvatars) {
+                Text('换头像')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.brand_text'))
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(999)
+                  .backgroundColor($r('app.color.brand_soft'))
+                  .bindMenu(this.buildMyAvatarMenu())
+              }
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
 
             Row({ space: 8 }) {
               Circle()
@@ -606,5 +716,8 @@ export struct MineView {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_canvas'))
+    .bindContentCover(this.avatarCropOpen!!, this.buildAvatarCropCover(), {
+      modalTransition: ModalTransition.NONE
+    })
   }
 }

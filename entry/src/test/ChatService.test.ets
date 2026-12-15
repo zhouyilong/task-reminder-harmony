@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@ohos/hypium';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { ChatAttachment, ChatEventPayload, ChatFileLookupRequest, ChatMessage, ChatMessagePage, ChatUploadedFile,
+import { AVATAR_MAX_BYTES } from '../main/ets/common/constants';
+import { AvatarState, ChatAttachment, ChatContact, ChatConversationDetail, ChatConversationSummary, ChatMember,
+  ChatEventPayload, ChatFileLookupRequest, ChatMessage, ChatMessagePage, ChatUploadedFile,
   SendChatMessageRequest } from '../main/ets/models/chatModels';
 import { ChatService } from '../main/ets/services/chat/ChatService';
 import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../main/ets/services/http/ApiClient';
@@ -16,6 +18,24 @@ function chatServiceMessage(id: number, clientMsgId: string | null = null): Chat
   };
 }
 
+function avatarConversation(): ChatConversationSummary {
+  return {
+    id: TEST_CONVERSATION, kind: 'group', name: '测试群', ownerId: 'u', peer: null, memberCount: 2,
+    lastMessage: null, lastMessageAt: null, unreadCount: 0, lastReadMsgId: 0, muted: false, myRole: 'owner',
+    createdAt: '2026-12-01T12:00:00Z', avatar: TEST_SHA256
+  };
+}
+
+async function expectChatError<T>(request: Promise<T>, code: string): Promise<void> {
+  let actual = '';
+  try {
+    await request;
+  } catch (error) {
+    actual = (error as ApiError).code;
+  }
+  expect(actual).assertEqual(code);
+}
+
 class ChatTestApiClient extends ApiClient {
   readonly paths: string[] = [];
   readonly sentIds: string[] = [];
@@ -28,6 +48,21 @@ class ChatTestApiClient extends ApiClient {
   failures = 0;
   failureCode = 'network_error';
   resetOnFailure = false;
+
+  binaryMime = '';
+  binaryBody: ArrayBuffer | null = null;
+
+  async putBinaryJson<T>(path: string, data: ArrayBuffer, contentType: string): Promise<T> {
+    this.paths.push('PUT ' + path);
+    this.binaryBody = data;
+    this.binaryMime = contentType;
+    return this.takeResponse<T>();
+  }
+
+  async deleteJson<T>(path: string): Promise<T> {
+    this.paths.push('DELETE ' + path);
+    return this.takeResponse<T>();
+  }
 
   async getJson<T>(path: string): Promise<T> {
     this.paths.push(path);
@@ -44,7 +79,10 @@ class ChatTestApiClient extends ApiClient {
     return this.takeResponse<T>();
   }
 
-  async getBinary(path: string): Promise<BinaryHttpResponse> {
+  binaryOptions: ApiRequestOptions | undefined = undefined;
+
+  async getBinary(path: string, options?: ApiRequestOptions): Promise<BinaryHttpResponse> {
+    this.binaryOptions = options;
     this.paths.push(path);
     return this.takeResponse<BinaryHttpResponse>();
   }
@@ -77,6 +115,97 @@ class ChatTestApiClient extends ApiClient {
 
 export default function chatServiceTest(): void {
   describe('ChatService', (): void => {
+    it('validatesOptionalAvatarHashesOnContactsPeersGroupsAndMembers', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api);
+      const contact: ChatContact = { id: 'u', username: 'u', nickname: '用户', online: true, lastActiveAt: null };
+      api.response = [contact];
+      expect((await chat.listContacts()).length).assertEqual(1);
+      contact.avatar = null;
+      expect((await chat.listContacts())[0].avatar).assertNull();
+      contact.avatar = TEST_SHA256;
+      expect((await chat.listContacts())[0].avatar).assertEqual(TEST_SHA256);
+      contact.avatar = TEST_SHA256.toUpperCase();
+      await expectChatError(chat.listContacts(), 'invalid_response');
+      const group = avatarConversation();
+      group.peer = contact;
+      api.response = [group];
+      await expectChatError(chat.listConversations(), 'invalid_response');
+      group.peer = null;
+      group.avatar = 'a'.repeat(63);
+      await expectChatError(chat.listConversations(), 'invalid_response');
+      group.avatar = null;
+      const member: ChatMember = {
+        userId: 'u', username: 'u', nickname: '用户', role: 'future', online: true, enabled: true, avatar: TEST_SHA256
+      };
+      const detail: ChatConversationDetail = { conversation: group, members: [member] };
+      api.response = detail;
+      expect((await chat.getConversation(group.id)).members[0].role).assertEqual('future');
+      member.avatar = 'g'.repeat(64);
+      await expectChatError(chat.getConversation(group.id), 'invalid_response');
+    });
+
+    it('parsesUserAndGroupAvatarEventsAndRetainsFutureChanges', 0, (): void => {
+      const chat = new ChatService(new ChatTestApiClient());
+      const event: ChatEventPayload = { type: 'user_avatar_changed', userId: 'u', avatar: TEST_SHA256 };
+      expect(chat.parseEvent(JSON.stringify(event))?.avatar).assertEqual(TEST_SHA256);
+      event.avatar = null;
+      expect(chat.parseEvent(JSON.stringify(event))?.avatar).assertNull();
+      event.avatar = undefined;
+      expect(chat.parseEvent(JSON.stringify(event))?.userId).assertEqual('u');
+      event.avatar = TEST_SHA256.toUpperCase();
+      expect(chat.parseEvent(JSON.stringify(event))).assertNull();
+      event.avatar = null;
+      event.userId = '  ';
+      expect(chat.parseEvent(JSON.stringify(event))).assertNull();
+      const change: ChatEventPayload = {
+        type: 'conversation_updated', conversationId: TEST_CONVERSATION, change: 'avatar_changed'
+      };
+      expect(chat.parseEvent(JSON.stringify(change))?.change).assertEqual('avatar_changed');
+      change.change = 'future_change';
+      expect(chat.parseEvent(JSON.stringify(change))?.change).assertEqual('future_change');
+    });
+
+    it('uploadsRawBytesRemovesAndDownloadsAvatars', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api);
+      const data = new ArrayBuffer(AVATAR_MAX_BYTES);
+      const state: AvatarState = { avatar: TEST_SHA256 };
+      api.response = state;
+      expect((await chat.getMyAvatar()).avatar).assertEqual(TEST_SHA256);
+      expect((await chat.setMyAvatar(data, 'image/jpeg')).avatar).assertEqual(TEST_SHA256);
+      expect(api.binaryBody === data).assertTrue();
+      expect(api.binaryMime).assertEqual('image/jpeg');
+      state.avatar = null;
+      expect((await chat.removeMyAvatar()).avatar).assertNull();
+      const group = avatarConversation();
+      api.response = group;
+      expect((await chat.setGroupAvatar('a/b', data, 'image/webp')).avatar).assertEqual(TEST_SHA256);
+      expect(api.binaryMime).assertEqual('image/webp');
+      group.avatar = null;
+      expect((await chat.removeGroupAvatar('a/b')).avatar).assertNull();
+      const binary: BinaryHttpResponse = { data: data, contentType: 'image/jpeg', contentSha256: '' };
+      api.response = binary;
+      expect((await chat.downloadAvatar(TEST_SHA256)).data === data).assertTrue();
+      expect(api.binaryOptions?.maxResponseBytes).assertEqual(AVATAR_MAX_BYTES);
+      expect(api.paths.join(',')).assertEqual('/chat/avatar,PUT /chat/avatar,DELETE /chat/avatar,' +
+        'PUT /chat/conversations/a%2Fb/avatar,DELETE /chat/conversations/a%2Fb/avatar,/chat/avatars/' + TEST_SHA256);
+    });
+
+    it('rejectsInvalidAvatarRequestsAndResponses', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api);
+      await expectChatError(chat.setMyAvatar(new ArrayBuffer(0), 'image/png'), 'invalid_avatar_size');
+      await expectChatError(chat.setGroupAvatar('a', new ArrayBuffer(AVATAR_MAX_BYTES + 1), 'image/jpeg'),
+        'invalid_avatar_size');
+      await expectChatError(chat.downloadAvatar(TEST_SHA256.toUpperCase()), 'invalid_avatar');
+      expect(api.paths.length).assertEqual(0);
+      const state: AvatarState = { avatar: 'invalid' };
+      api.response = state;
+      await expectChatError(chat.getMyAvatar(), 'invalid_response');
+      await expectChatError(chat.removeMyAvatar(), 'invalid_response');
+    });
+
     it('keepsTheClientIdAcrossTwoSendRetries', 0, async (): Promise<void> => {
       const api = new ChatTestApiClient();
       api.failures = 2;
