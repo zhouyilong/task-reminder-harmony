@@ -11,7 +11,7 @@ import {
 } from '../common/chatHistory';
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_CALLS, CHAT_FEATURE_CONVERSATION_PIN, CHAT_FEATURE_FAVORITES,
-  CHAT_FEATURE_FILES,
+  CHAT_FEATURE_DRIVE, CHAT_FEATURE_FILES,
   CHAT_FEATURE_HIDE, CHAT_FEATURE_PINS, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
   INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
@@ -19,6 +19,7 @@ import {
   WORKBENCH_DEFAULT_MAX_TABS, WORKBENCH_FEATURE_CATALOG, WORKBENCH_FEATURE_PREFS, WORKBENCH_MAX_RECENT,
   WORKBENCH_PROTOCOL_VERSION
 } from '../common/constants';
+import { resolveDriveSendKind } from '../common/driveLogic';
 import { nextReminderCursor, reminderOffsetsToDb } from '../common/due';
 import { focusSecondsByTask, FocusSummary, summarizeFocus } from '../common/focusStats';
 import { pushRecentEmoji } from '../common/emoji';
@@ -52,6 +53,7 @@ import {
   ChatPinnedMessage, ChatReplyPreview, ChatSearchPage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage,
   SendChatMessageRequest
 } from '../models/chatModels';
+import { DriveEventPayload, DriveNode } from '../models/driveModels';
 import { ReadingDailyReminderRequest, ReadingEventPayload } from '../models/readingModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import {
@@ -69,6 +71,7 @@ import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
 import { CallStore } from './CallStore';
+import { DriveStore } from './DriveStore';
 import { ReadingStore } from './ReadingStore';
 import { InventoryStore } from './InventoryStore';
 
@@ -330,9 +333,13 @@ export class AppStore {
         inventoryPhotoMaxBytes: number | null, readingFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         const hadAvatars = this.canChatAvatars;
+        const hadDrive = this.supportsChatDrive();
         this.chatEnabled = chatEnabled;
         this.syncFeatures = syncFeatures;
         this.chatFeatures = chatFeatures;
+        if (hadDrive && !this.supportsChatDrive()) {
+          DriveStore.obtain().reset();
+        }
         this.chatFileLimits = chatFileLimits;
         this.authFeatures = authFeatures;
         this.workbenchFeatures = workbenchFeatures;
@@ -356,6 +363,11 @@ export class AppStore {
         }
         if ((becameAvailable || (!hadAvatars && this.canChatAvatars)) && this.loggedIn) {
           this.refreshConversations().catch(() => {});
+        }
+      },
+      onDriveEvent: (event: DriveEventPayload | null): void => {
+        if (this.loggedIn && this.supportsChatDrive()) {
+          DriveStore.obtain().handleDriveEvent(event);
         }
       },
       onReadingEvent: (event: ReadingEventPayload | null): void => {
@@ -1714,6 +1726,15 @@ export class AppStore {
     return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_SEARCH);
   }
 
+  supportsChatDrive(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_DRIVE);
+  }
+
+  @Computed
+  get canUseDrive(): boolean {
+    return this.supportsChatDrive();
+  }
+
   @Computed
   get canSendChatFiles(): boolean {
     return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_FILES);
@@ -1926,6 +1947,7 @@ export class AppStore {
   }
 
   private clearChatSession(): void {
+    DriveStore.obtain().reset();
     CallStore.obtain().reset();
     this.chatSessionRevision++;
     this.myAvatar = null;
@@ -2130,24 +2152,53 @@ export class AppStore {
       return;
     }
 
-    // 校验通过的非文本消息必有可用附件，直接复用服务端 fileId。
-    const attachment = source.attachment!;
+    const attachment = source.attachment;
+    if (!attachment) {
+      throw new ApiError(0, 'cannot_forward', '该消息当前无法转发');
+    }
+    await this.deliverExistingFile(targetConversationId, attachment, attachment.name,
+      source.msgType === ChatMessageType.IMAGE ? 'image' : 'file', null, null);
+  }
+
+  // 与本地附件相同，返回进入发送队列的数量。重试沿用原 fileId 和 clientMsgId。
+  async sendDriveNodesToConversation(conversationId: string, nodes: DriveNode[], replyToId: number | null = null,
+    replyTo: ChatReplyPreview | null = null): Promise<number> {
+    if (!this.loggedIn || !this.canUseDrive || !this.canSendChatFiles) {
+      throw new ApiError(0, 'chat_files_unavailable', '当前会话暂不支持发送微盘文件');
+    }
+    if (this.getConversationById(conversationId) === null) {
+      throw new ApiError(0, 'conversation_not_found', '目标会话不存在');
+    }
+    let queued = 0;
+    for (const node of nodes) {
+      const file = node.file;
+      if (node.kind !== 'file' || node.deletedAt || !file?.available || !file.id.trim()) {
+        continue;
+      }
+      const kind = resolveDriveSendKind(node, this.chatFileLimits.imageMaxBytes);
+      this.deliverExistingFile(conversationId, file, node.name, kind, replyToId, replyTo).catch(() => {});
+      queued++;
+    }
+    return queued;
+  }
+
+  private deliverExistingFile(conversationId: string, attachment: ChatAttachment, name: string,
+    kind: 'image' | 'file', replyToId: number | null, replyTo: ChatReplyPreview | null): Promise<void> {
     const uploaded: ChatUploadedFile = {
-      id: attachment.id, name: attachment.name, size: attachment.size, mime: attachment.mime,
-      kind: source.msgType, sha256: attachment.sha256, deduplicated: true
+      id: attachment.id, name: name, size: attachment.size, mime: attachment.mime,
+      kind: kind, sha256: attachment.sha256, deduplicated: true
     };
     const pendingAttachment: PendingChatAttachment = {
-      kind: source.msgType === ChatMessageType.IMAGE ? 'image' : 'file',
-      name: attachment.name, size: attachment.size, localPath: this.getCachedChatFilePath(attachment.sha256) ?? '',
+      kind: kind, name: name, size: attachment.size, localPath: this.getCachedChatFilePath(attachment.sha256) ?? '',
       sha256: attachment.sha256, uploaded: uploaded, uploadPhase: 'uploaded', uploadProgress: 100,
       uploadedBytes: attachment.size, uploadTotalBytes: attachment.size
     };
     const pending: PendingChatMessage = {
-      clientMsgId: generateUuidV4(), conversationId: targetConversationId, content: attachment.name,
-      msgType: source.msgType, attachment: pendingAttachment, replyToId: null, replyTo: null,
+      clientMsgId: generateUuidV4(), conversationId: conversationId, content: name,
+      msgType: kind, attachment: pendingAttachment, replyToId: replyToId, replyTo: replyTo,
       createdAt: now().toISOString(), status: 'queued', errorMessage: ''
     };
-    await this.addChatDelivery(pending);
+    return this.addChatDelivery(pending);
   }
 
   private addChatDelivery(pending: PendingChatMessage): Promise<void> {
@@ -2358,6 +2409,7 @@ export class AppStore {
       await Promise.all([runtime.getChatFileManager().clearCache(), runtime.getChatAvatarManager().clearCache()]);
     } finally {
       this.chatFileCacheRevision++;
+      DriveStore.obtain().fileCacheRevision++;
       this.avatarCacheRevision++;
       await this.refreshChatCacheStats().catch(() => {});
     }
@@ -2905,6 +2957,9 @@ export class AppStore {
         }
         break;
       case 'conversation_updated':
+        DriveStore.obtain().handleConversationsChanged();
+        this.scheduleChatListRefresh();
+        break;
       case 'conversation_read':
       case 'presence_changed':
         this.scheduleChatListRefresh();

@@ -12,6 +12,7 @@ import {
   ChatFileLimits, ChatFileLookupRequest, ChatUploadedFile, PendingChatAttachment, TransferProgressCallback
 } from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
+import { DriveService } from '../drive/DriveService';
 import { ApiError } from '../http/ApiClient';
 import { copyFile, writeAll } from '../fileTransfer';
 import { cacheEntries, ensureDirectory, sha256Hex, unlinkIfPresent } from './chatCache';
@@ -36,11 +37,13 @@ export interface ChatFileCacheStats {
   totalBytes: number;
 }
 
-// 文件从哪里取：会话里的消息，或本人的收藏（favoriteId > 0 时走收藏接口）。
+// 仅下载路由不同，消息、收藏和微盘共用同一套摘要校验、单飞与缓存。
 export interface ChatFileRoute {
   conversationId: string;
   messageId: number;
   favoriteId: number;
+  driveKey?: string;
+  driveNodeId?: string;
 }
 
 interface ChatFileDownloadFlight {
@@ -51,11 +54,12 @@ interface ChatFileDownloadFlight {
 
 function sameChatFileRoute(left: ChatFileRoute, right: ChatFileRoute): boolean {
   return left.conversationId === right.conversationId && left.messageId === right.messageId &&
-    left.favoriteId === right.favoriteId;
+    left.favoriteId === right.favoriteId && left.driveKey === right.driveKey && left.driveNodeId === right.driveNodeId;
 }
 
 export class ChatFileManager {
   private readonly chat: ChatService;
+  private readonly drive: DriveService;
   private cacheDir = '';
   private uploadDir = '';
   private session = 0;
@@ -64,7 +68,8 @@ export class ChatFileManager {
   private cacheQueue: Promise<void> = Promise.resolve();
   private readonly downloads = new Map<string, ChatFileDownloadFlight>();
 
-  constructor(chat: ChatService) {
+  constructor(chat: ChatService, drive: DriveService) {
+    this.drive = drive;
     this.chat = chat;
   }
 
@@ -177,6 +182,17 @@ export class ChatFileManager {
   async ensureDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload,
     favoriteId: number = 0): Promise<string> {
     const route: ChatFileRoute = { conversationId: conversationId, messageId: messageId, favoriteId: favoriteId };
+    return this.ensureRouteFile(route, target);
+  }
+
+  ensureDriveNodeFile(key: string, nodeId: string, target: ChatFileDownload): Promise<string> {
+    const route: ChatFileRoute = {
+      conversationId: '', messageId: 0, favoriteId: 0, driveKey: key, driveNodeId: nodeId
+    };
+    return this.ensureRouteFile(route, target);
+  }
+
+  private async ensureRouteFile(route: ChatFileRoute, target: ChatFileDownload): Promise<string> {
     this.requireInitialized();
     const sha256 = target.sha256;
     if (!isSha256Hex(sha256) || (!target.thumbnail &&
@@ -195,10 +211,10 @@ export class ChatFileManager {
         return await existing.result;
       } catch (error) {
         this.requireDownloadRevision(session, generation);
-        if (error instanceof ApiError && error.statusCode === 404 && target.available &&
+        if (error instanceof ApiError && (error.statusCode === 403 || error.statusCode === 404) && target.available &&
           !sameChatFileRoute(existing.route, route)) {
-          // An identical file can still be available through a different message.
-          return this.ensureDownloadedFile(conversationId, messageId, target, favoriteId);
+          // 原路由失效时，相同内容仍可能通过另一条消息或微盘节点访问。
+          return this.ensureRouteFile(route, target);
         }
         throw error as Error;
       }
@@ -297,7 +313,8 @@ export class ChatFileManager {
 
   private async writeDownloadedFile(route: ChatFileRoute, target: ChatFileDownload, temporary: string): Promise<void> {
     if (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
-      const headers = route.favoriteId > 0 ?
+      const headers = route.driveKey !== undefined && route.driveNodeId !== undefined ?
+        await this.drive.downloadNodeToPath(route.driveKey, route.driveNodeId, temporary) : route.favoriteId > 0 ?
         await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary) :
         await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary);
       const size = (await fileIo.stat(temporary)).size;
@@ -307,7 +324,8 @@ export class ChatFileManager {
       }
       return;
     }
-    const response = route.favoriteId > 0 ?
+    const response = route.driveKey !== undefined && route.driveNodeId !== undefined ?
+      await this.drive.downloadNode(route.driveKey, route.driveNodeId, target.thumbnail) : route.favoriteId > 0 ?
       await this.chat.downloadFavoriteFile(route.favoriteId, target.thumbnail) :
       await this.chat.downloadMessageFile(route.conversationId, route.messageId, target.thumbnail);
     if ((target.size !== undefined && response.data.byteLength !== target.size) ||
@@ -402,7 +420,7 @@ export class ChatFileManager {
     return Array.from(data).map((byte: number): string => byte.toString(16).padStart(2, '0')).join('');
   }
 
-  private nameFromUri(uri: string): string {
+  nameFromUri(uri: string): string {
     try {
       return new fileUri.FileUri(uri).name;
     } catch (error) {

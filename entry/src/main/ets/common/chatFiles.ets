@@ -68,7 +68,7 @@ function trimFileNameWhitespace(value: string): string {
     '');
 }
 
-function splitCodePoints(value: string): string[] {
+export function splitCodePoints(value: string): string[] {
   const codePoints: string[] = [];
   let index = 0;
   while (index < value.length) {

@@ -1,6 +1,8 @@
 import { http } from '@kit.NetworkKit';
 import { API_PREFIX } from '../../common/constants';
 import { Logger } from '../../common/logger';
+import { DriveEventPayload } from '../../models/driveModels';
+import { parseDriveEvent } from '../drive/driveResponses';
 import { ReadingEventPayload } from '../../models/readingModels';
 import { parseReadingEvent } from '../reading/readingResponses';
 import { InventoryEventPayload } from '../../models/inventoryModels';
@@ -22,6 +24,7 @@ interface StreamHeaders {
 export interface SseListeners {
   onSyncEvent?: (event: SyncEventPayload) => void;
   onChatEvent?: (data: string) => void;
+  onDriveEvent?: (event: DriveEventPayload) => void;
   onReadingEvent?: (event: ReadingEventPayload) => void;
   onInventoryEvent?: (event: InventoryEventPayload) => void;
   onWorkbenchEvent?: (catalogVersion: number) => void;
@@ -140,6 +143,14 @@ export class SseClient {
           if (event !== null && Number.isSafeInteger(event.catalogVersion) && event.catalogVersion >= 0) {
             this.setConnected(true);
             this.listeners.onWorkbenchEvent?.(event.catalogVersion);
+          }
+          break;
+        }
+        case 'drive': {
+          const event = parseDriveEvent(frame.data);
+          if (event !== null) {
+            this.setConnected(true);
+            this.listeners.onDriveEvent?.(event);
           }
           break;
         }

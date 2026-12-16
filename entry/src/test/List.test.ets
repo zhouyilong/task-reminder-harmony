@@ -10,6 +10,8 @@ import chatThumbnailTest from './ChatThumbnail.test';
 import avatarCropTest from './AvatarCrop.test';
 import chatServiceTest from './ChatService.test';
 import focusStatsTest from './FocusStats.test';
+import driveLogicTest from './DriveLogic.test';
+import driveServiceTest from './DriveService.test';
 import readingLogicTest from './ReadingLogic.test';
 import readingServiceTest from './ReadingService.test';
 import inventoryLogicTest from './InventoryLogic.test';
@@ -71,6 +73,8 @@ export default function testsuite(): void {
   reviewTest();
   workbenchCatalogTest();
   inventoryLogicTest();
+  driveLogicTest();
+  driveServiceTest();
   readingLogicTest();
   readingServiceTest();
   workbenchAppsTest();

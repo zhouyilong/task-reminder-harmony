@@ -33,6 +33,7 @@ export interface AppPrefsSnapshot {
   authFeatures: string[];
   workbenchFeatures: string[];
   workbenchMaxTabs: number;
+  driveSaveTarget: 'personal' | 'conversation';
   readingFeatures: string[];
   inventoryFeatures: string[];
   inventoryPhotoMaxBytes: number | null;
@@ -79,6 +80,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   authFeatures: [],
   workbenchFeatures: [],
   workbenchMaxTabs: WORKBENCH_DEFAULT_MAX_TABS,
+  driveSaveTarget: 'conversation',
   readingFeatures: [],
   inventoryFeatures: [],
   inventoryPhotoMaxBytes: null,
@@ -217,6 +219,12 @@ export class AppPrefs {
     });
   }
 
+  setDriveSaveTarget(target: 'personal' | 'conversation'): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot): void => {
+      settings.driveSaveTarget = target;
+    });
+  }
+
   setWorkbenchMaxTabs(maxTabs: number): Promise<void> {
     const normalized = normalizeWorkbenchMaxTabs(maxTabs);
     return this.change((settings: AppPrefsSnapshot): void => {
@@ -311,6 +319,7 @@ export class AppPrefs {
       authFeatures: normalizeSyncFeatures(data.authFeatures),
       workbenchFeatures: normalizeSyncFeatures(data.workbenchFeatures),
       workbenchMaxTabs: normalizeWorkbenchMaxTabs(data.workbenchMaxTabs),
+      driveSaveTarget: data.driveSaveTarget === 'personal' ? 'personal' : 'conversation',
       readingFeatures: normalizeSyncFeatures(data.readingFeatures),
       inventoryFeatures: normalizeSyncFeatures(data.inventoryFeatures),
       inventoryPhotoMaxBytes: normalizeInventoryPhotoMaxBytes(data.inventoryPhotoMaxBytes),

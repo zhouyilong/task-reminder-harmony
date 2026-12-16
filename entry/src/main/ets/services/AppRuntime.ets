@@ -28,6 +28,7 @@ import { TaskDao } from '../data/rdb/TaskDao';
 import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
 import { ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage } from '../models/chatModels';
+import { DriveEventPayload } from '../models/driveModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import { ChatMessageType, isAttachmentMessageType, SyncStatusCode } from '../models/kinds';
 import {
@@ -36,6 +37,7 @@ import {
 } from '../models/syncModels';
 import { AuthService } from './auth/AuthService';
 import { ChatAvatarManager } from './chat/ChatAvatarManager';
+import { DriveService } from './drive/DriveService';
 import { ChatFileManager } from './chat/ChatFileManager';
 import { ChatService } from './chat/ChatService';
 import { ApiClient, ApiError } from './http/ApiClient';
@@ -62,6 +64,7 @@ export interface RuntimeCallbacks {
   onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
     chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
     inventoryPhotoMaxBytes: number | null, readingFeatures: string[]) => void;
+  onDriveEvent?: (event: DriveEventPayload | null) => void;
   onReadingEvent?: (event: ReadingEventPayload | null) => void;
   onInventoryEvent?: (event: InventoryEventPayload | null) => void;
   onWorkbenchChanged?: () => void;
@@ -116,7 +119,14 @@ class AccountRuntime {
   }
 }
 
-export class AppRuntime {
+export interface DriveRuntime {
+  hasActiveAccount(): boolean;
+  getPrefs(): AppPrefs;
+  getDriveService(): DriveService;
+  getChatFileManager(): ChatFileManager;
+}
+
+export class AppRuntime implements DriveRuntime {
   private static readonly INSTANCE = new AppRuntime();
 
   private readonly prefs = new AppPrefs();
@@ -131,7 +141,8 @@ export class AppRuntime {
   private readonly inventoryPhotos = new InventoryPhotoManager(this.inventory);
   private readonly inventoryCache = new InventoryCacheManager();
   private readonly chatAvatars = new ChatAvatarManager(this.chat);
-  private readonly chatFiles = new ChatFileManager(this.chat);
+  private readonly drive = new DriveService(this.api);
+  private readonly chatFiles = new ChatFileManager(this.chat, this.drive);
   private readonly chatNotifications = new ChatNotificationTracker();
   private readonly sse = new SseClient(this.api);
   private context: common.UIAbilityContext | null = null;
@@ -469,6 +480,10 @@ export class AppRuntime {
     return this.chatAvatars;
   }
 
+  getDriveService(): DriveService {
+    return this.drive;
+  }
+
   getChatFileManager(): ChatFileManager {
     return this.chatFiles;
   }
@@ -735,6 +750,7 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onDriveEvent?.(null));
           this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
         }
@@ -759,8 +775,14 @@ export class AppRuntime {
           this.catchUpChat(account);
           this.notify(() => this.callbacks.onChatReconnect?.());
           this.notify(() => this.callbacks.onWorkbenchChanged?.());
+          this.notify(() => this.callbacks.onDriveEvent?.(null));
           this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
+        }
+      },
+      onDriveEvent: (event: DriveEventPayload) => {
+        if (this.account === account) {
+          this.notify(() => this.callbacks.onDriveEvent?.(event));
         }
       },
       onReadingEvent: (event: ReadingEventPayload) => {

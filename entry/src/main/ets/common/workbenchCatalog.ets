@@ -16,6 +16,19 @@ export const BUILTIN_WORKBENCH_CATEGORIES: WorkbenchCategory[] = [
 
 export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
   {
+    key: 'drive',
+    kind: WORKBENCH_APP_KIND_BUILTIN,
+    name: '微盘',
+    description: '存放文件，与聊天会话共享',
+    keywords: ['微盘', '网盘', '文件', '共享', '聊天文件', 'wp'],
+    category: 'efficiency',
+    icon: 'folder',
+    color: 'blue',
+    sortOrder: 4,
+    featured: true,
+    minClientVersion: '3.2.18'
+  },
+  {
     key: 'inventory',
     kind: WORKBENCH_APP_KIND_BUILTIN,
     name: '物品收纳',

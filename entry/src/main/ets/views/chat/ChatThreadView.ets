@@ -21,14 +21,17 @@ import {
 } from '../../components/ChatAttachmentViews';
 import { ChatEmojiPicker } from '../../components/ChatEmojiPicker';
 import { ChatSnowOverlay, ChatSnowRequest } from '../../components/ChatSnowOverlay';
+import { DriveBrowserView } from '../../components/DriveBrowserView';
+import { DrivePickerSheet, DriveTargetSheet } from '../../components/DriveSheets';
 import {
   ChatAttachment, ChatConversationDetail, ChatConversationSummary, ChatMember, ChatMessage, ChatPinnedMessage,
   ChatReplyPreview, ChatSearchPage, PendingChatMessage
 } from '../../models/chatModels';
+import { DriveImportMessageSource, DriveImportSource, DriveNode, DriveSource } from '../../models/driveModels';
 import {
   ChatCallResult, ChatConversationKind, ChatMemberRole, ChatMessageType, isAttachmentMessageType
 } from '../../models/kinds';
-import { AppStore } from '../../stores/AppStore';
+import { AppStore, ChatThreadRouteParam } from '../../stores/AppStore';
 import { CallStore } from '../../stores/CallStore';
 
 interface HighlightPart {
@@ -73,6 +76,10 @@ export struct ChatThreadView {
   @Local conversationDetail: ChatConversationDetail | null = null;
   @Local groupAvatarCropUri: string = '';
   @Local groupAvatarCropOpen: boolean = false;
+  @Local showDriveBrowser: boolean = false;
+  @Local showDrivePicker: boolean = false;
+  @Local driveSaveMessage: ChatMessage | null = null;
+  @Local showDriveSave: boolean = false;
   private scroller: Scroller = new Scroller();
   private inputController: TextInputController = new TextInputController();
   // 首次定位到底部之前，忽略列表初始处于顶部时触发的 onReachStart，避免打开即加载更早消息
@@ -426,6 +433,57 @@ export struct ChatThreadView {
       this.replyTarget = reply;
       this.store.showToast((error as Error).message || '发送失败');
     }
+  }
+
+  private async sendSelectedDriveNodes(nodes: DriveNode[]): Promise<void> {
+    if (nodes.length === 0) {
+      return;
+    }
+    const reply = this.replyTarget;
+    const replyPreview: ChatReplyPreview | null = reply !== null ? toChatReplyPreview(reply) : null;
+    this.replyTarget = null;
+    try {
+      const queued = await this.store.sendDriveNodesToConversation(
+        this.conversationId,
+        nodes,
+        reply !== null ? reply.id : null,
+        replyPreview
+      );
+      if (queued > 0) {
+        setTimeout(() => {
+          this.scroller.scrollEdge(Edge.Bottom);
+        }, 60);
+      }
+    } catch (error) {
+      this.replyTarget = reply;
+      this.store.showToast((error as Error).message || '发送微盘文件失败');
+    }
+  }
+
+  private handleDriveLocateMessage(source: DriveSource): void {
+    this.showDriveBrowser = false;
+    if (source.conversationId === this.conversationId) {
+      this.locateMessage(source.messageId);
+      return;
+    }
+    if (this.store.getConversationById(source.conversationId) === null) {
+      this.store.showToast('你已不在原来的会话中');
+      return;
+    }
+    const param: ChatThreadRouteParam = {
+      id: source.conversationId,
+      messageId: source.messageId
+    };
+    this.navPathStack.pushPathByName('ChatThreadPage', param);
+  }
+
+  private getDriveSaveSources(message: ChatMessage): DriveImportSource[] {
+    const source: DriveImportMessageSource = {
+      type: 'message',
+      conversationId: this.conversationId,
+      messageId: message.id
+    };
+    return [source];
   }
 
   private async saveAttachmentFile(conversationId: string, messageId: number,
@@ -1470,6 +1528,39 @@ export struct ChatThreadView {
       .onClick(() => {
         this.pickAndSendFiles().catch(() => {});
       })
+
+      if (this.store.canUseDrive) {
+        Column({ space: 6 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(48)
+              .height(48)
+              .borderRadius(14)
+              .backgroundColor($r('app.color.semantic_violet_soft'))
+            Text('盘')
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.semantic_violet_text'))
+          }
+          Text('微盘文件')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_title'))
+          Text('零上传直接发')
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .padding({ top: 14, bottom: 14 })
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(14)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {
+          this.activePanel = 'none';
+          this.showDrivePicker = true;
+        })
+      }
     }
     .width('100%')
     .padding({ top: 10, bottom: 4 })
@@ -1521,6 +1612,16 @@ export struct ChatThreadView {
                 .margin({ right: 2 })
                 .onClick(() => {
                   this.startCall();
+                })
+            }
+            if (this.store.canUseDrive) {
+              Text('微盘')
+                .fontSize(13)
+                .fontColor($r('app.color.brand_primary'))
+                .onClick(() => {
+                  this.activePanel = 'none';
+                  this.showSearch = false;
+                  this.showDriveBrowser = true;
                 })
             }
             if (this.store.canSearchChat) {
@@ -1622,6 +1723,21 @@ export struct ChatThreadView {
                         const message = this.actionMessage!;
                         this.actionMessage = null;
                         this.favoriteMessage(message);
+                      })
+                  }
+
+                  if (this.store.canUseDrive && this.actionMessage.attachment?.available &&
+                    isAttachmentMessageType(this.actionMessage.msgType)) {
+                    Button('存入微盘')
+                      .type(ButtonType.Capsule)
+                      .height(32)
+                      .fontSize(12)
+                      .fontColor($r('app.color.brand_text'))
+                      .backgroundColor($r('app.color.brand_soft'))
+                      .onClick(() => {
+                        this.driveSaveMessage = this.actionMessage;
+                        this.actionMessage = null;
+                        this.showDriveSave = true;
                       })
                   }
 
@@ -2025,6 +2141,91 @@ export struct ChatThreadView {
           })
         }
 
+        if (this.showDriveBrowser) {
+          Column() {
+            DriveBrowserView({
+              spaceKey: this.conversationId,
+              mode: 'conversation',
+              headerTitle: `${this.getConversation()?.name ?? '当前会话'} · 微盘`,
+              onClose: () => {
+                this.showDriveBrowser = false;
+              },
+              onLocateMessage: (source: DriveSource) => {
+                this.handleDriveLocateMessage(source);
+              }
+            })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ top: this.store.topAvoidVp })
+          .backgroundColor($r('app.color.bg_base'))
+        }
+
+        if (this.showDrivePicker) {
+          Column() {
+            Blank()
+              .layoutWeight(1)
+              .onClick(() => {
+                this.showDrivePicker = false;
+              })
+            Column() {
+              DrivePickerSheet({
+                initialSpaceKey: this.conversationId,
+                onClose: () => {
+                  this.showDrivePicker = false;
+                },
+                onConfirm: (nodes: DriveNode[]) => {
+                  this.sendSelectedDriveNodes(nodes).catch(() => {});
+                }
+              })
+            }
+            .width('100%')
+            .height('82%')
+            .borderRadius({ topLeft: 20, topRight: 20 })
+            .clip(true)
+            .backgroundColor($r('app.color.bg_canvas'))
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.overlay_scrim'))
+        }
+
+        if (this.showDriveSave && this.driveSaveMessage !== null) {
+          Column() {
+            Blank()
+              .layoutWeight(1)
+              .onClick(() => {
+                this.showDriveSave = false;
+                this.driveSaveMessage = null;
+              })
+            Column() {
+              DriveTargetSheet({
+                mode: 'import',
+                title: '存入微盘',
+                subtitle: this.driveSaveMessage.attachment?.name ?? this.driveSaveMessage.content,
+                currentConversationId: this.conversationId,
+                importSources: this.getDriveSaveSources(this.driveSaveMessage),
+                onClose: () => {
+                  this.showDriveSave = false;
+                  this.driveSaveMessage = null;
+                },
+                onDone: (message: string) => {
+                  this.store.showToast(message);
+                }
+              })
+            }
+            .width('100%')
+            .height('78%')
+            .borderRadius({ topLeft: 20, topRight: 20 })
+            .clip(true)
+            .backgroundColor($r('app.color.bg_canvas'))
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.overlay_scrim'))
+        }
+
         if (this.groupAvatarCropOpen && this.groupAvatarCropUri.length > 0) {
           AvatarCropSheet({
             title: '设置群头像',
@@ -2047,6 +2248,19 @@ export struct ChatThreadView {
     }
     .hideTitleBar(true)
     .onBackPressed((): boolean => {
+      if (this.showDriveSave) {
+        this.showDriveSave = false;
+        this.driveSaveMessage = null;
+        return true;
+      }
+      if (this.showDrivePicker) {
+        this.showDrivePicker = false;
+        return true;
+      }
+      if (this.showDriveBrowser) {
+        this.showDriveBrowser = false;
+        return true;
+      }
       if (this.groupAvatarCropOpen) {
         this.groupAvatarCropOpen = false;
         this.groupAvatarCropUri = '';

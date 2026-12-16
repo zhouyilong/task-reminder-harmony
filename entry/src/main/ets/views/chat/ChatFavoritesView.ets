@@ -9,7 +9,9 @@ import {
   ChatFileBubble, ChatImageBubble, ChatImagePreviewModal, ImagePreviewItem, ImagePreviewRequest
 } from '../../components/ChatAttachmentViews';
 import { ChatAttachment, ChatConversationSummary, ChatFavorite, ChatFavoritePage, ChatMessage } from '../../models/chatModels';
+import { DriveImportFavoriteSource, DriveImportSource } from '../../models/driveModels';
 import { ChatConversationKind, ChatMessageType } from '../../models/kinds';
+import { DriveTargetSheet } from '../../components/DriveSheets';
 import { AppStore, ChatThreadRouteParam } from '../../stores/AppStore';
 
 interface FavoriteKindOption {
@@ -47,6 +49,8 @@ export struct ChatFavoritesView {
   @Local forwardSource: ChatFavorite | null = null;
   @Local forwardKeyword: string = '';
   @Local forwarding: boolean = false;
+  @Local driveSaveFavorite: ChatFavorite | null = null;
+  @Local driveSaveOpen: boolean = false;
   private requestRevision: number = 0;
 
   @Monitor('store.chatFavoritesVersion')
@@ -206,6 +210,13 @@ export struct ChatFavoritesView {
             this.forwardKeyword = '';
           })
       }
+      if (this.store.canUseDrive && favorite.attachment?.available) {
+        MenuItem({ content: '存入微盘…' })
+          .onClick(() => {
+            this.driveSaveFavorite = favorite;
+            this.driveSaveOpen = true;
+          })
+      }
       MenuItem({ content: '取消收藏' })
         .onClick(() => {
           this.remove(favorite);
@@ -250,6 +261,34 @@ export struct ChatFavoritesView {
         .fontStyle(FontStyle.Italic)
         .fontColor($r('app.color.text_muted'))
     }
+  }
+
+  @Builder
+  private buildDriveSaveSheet() {
+    if (this.driveSaveFavorite !== null) {
+      DriveTargetSheet({
+        mode: 'import',
+        title: '存入微盘',
+        subtitle: this.driveSaveFavorite.attachment?.name ?? this.driveSaveFavorite.content,
+        currentConversationId: null,
+        importSources: this.getDriveSaveSources(this.driveSaveFavorite),
+        onClose: () => {
+          this.driveSaveOpen = false;
+          this.driveSaveFavorite = null;
+        },
+        onDone: (message: string) => {
+          this.store.showToast(message);
+        }
+      })
+    }
+  }
+
+  private getDriveSaveSources(favorite: ChatFavorite): DriveImportSource[] {
+    const source: DriveImportFavoriteSource = {
+      type: 'favorite',
+      favoriteId: favorite.id
+    };
+    return [source];
   }
 
   @Builder
@@ -494,6 +533,15 @@ export struct ChatFavoritesView {
       }
       .width('100%')
       .height('100%')
+      .bindSheet($$this.driveSaveOpen, this.buildDriveSaveSheet(), {
+        detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+        showClose: false,
+        dragBar: true,
+        backgroundColor: $r('app.color.bg_canvas'),
+        onDisappear: () => {
+          this.driveSaveFavorite = null;
+        }
+      })
     }
     .hideTitleBar(true)
     .onBackPressed((): boolean => {

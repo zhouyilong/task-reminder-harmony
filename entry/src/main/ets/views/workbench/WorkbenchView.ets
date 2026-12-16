@@ -9,6 +9,7 @@ import { WorkbenchFavoritesSheet } from '../../components/WorkbenchFavoritesShee
 import { WorkbenchSettingsSheet } from '../../components/WorkbenchSettingsSheet';
 import { WorkbenchAppInfo, WorkbenchCategoryTab } from '../../models/workbenchModels';
 import { AppStore } from '../../stores/AppStore';
+import { DriveAppView } from './apps/drive/DriveAppView';
 import { InventoryAppView } from './apps/inventory/InventoryAppView';
 import { ReadingAppView } from './apps/reading/ReadingAppView';
 import { JsonFormatAppView } from './apps/JsonFormatAppView';
@@ -250,6 +251,8 @@ export struct WorkbenchView {
       .height('100%')
       .justifyContent(FlexAlign.Center)
       .padding(24)
+    } else if (key === 'drive') {
+      DriveAppView()
     } else if (key === 'inventory') {
       InventoryAppView()
     } else if (key === 'reading') {
