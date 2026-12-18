@@ -1,11 +1,26 @@
 import {
-  ChatMessage, ChatReplyPreview, ChatUploadPhase, PendingChatAttachment, PendingChatMessage, PendingChatStatus,
-  UploadProgressSnapshot
+  ChatConversationSummary, ChatMessage, ChatReplyPreview, ChatUploadPhase, PendingChatAttachment, PendingChatMessage,
+  PendingChatStatus, UploadProgressSnapshot
 } from '../models/chatModels';
+import { ChatConversationKind, ChatMemberRole, isOrdinaryChatMessageType } from '../models/kinds';
 
 export interface ChatRecall {
   recalledAt: string;
   recalledBy: string | null;
+}
+
+export function canDeleteChatMessageForEveryone(message: ChatMessage, currentUserId: string,
+  conversation: ChatConversationSummary | null): boolean {
+  if (conversation === null || conversation.kind === ChatConversationKind.TRANSFER || message.recalledAt !== null) {
+    return false;
+  }
+  if (!isOrdinaryChatMessageType(message.msgType)) {
+    return false;
+  }
+  if (message.senderId !== null && message.senderId === currentUserId) {
+    return true;
+  }
+  return conversation.kind === ChatConversationKind.GROUP && conversation.myRole === ChatMemberRole.OWNER;
 }
 
 export function recallChatReply(reply: ChatReplyPreview): ChatReplyPreview {

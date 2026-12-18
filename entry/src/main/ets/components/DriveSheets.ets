@@ -40,7 +40,7 @@ export function driveToneColor(tone: string): Resource {
 }
 
 export function driveSpaceKindLabel(space: DriveSpace): string {
-  if (space.key === DRIVE_PERSONAL_KEY) {
+  if (space.key === DRIVE_PERSONAL_KEY || space.conversationKind === ChatConversationKind.TRANSFER) {
     return '仅自己可见';
   }
   if (space.conversationKind === ChatConversationKind.DIRECT) {

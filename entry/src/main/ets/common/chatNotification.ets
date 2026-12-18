@@ -31,8 +31,29 @@ export function fitNotificationPictureSize(width: number, height: number, maxEdg
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-export function shouldAttachNotificationPicture(message: ChatMessage): boolean {
-  return message.msgType === ChatMessageType.IMAGE && message.attachment?.available === true;
+export function shouldAttachNotificationPicture(message: ChatMessage, showContent: boolean = true): boolean {
+  return showContent && message.msgType === ChatMessageType.IMAGE && message.attachment?.available === true;
+}
+
+export function formatChatNotificationText(message: ChatMessage, showContent: boolean): string {
+  if (message.msgType === ChatMessageType.CALL) {
+    return '未接来电';
+  }
+  if (!showContent) {
+    return '发来新消息';
+  }
+  if (message.msgType === ChatMessageType.IMAGE) {
+    return '[图片]';
+  }
+  if (message.msgType === ChatMessageType.FILE) {
+    const fileName = (message.attachment?.name ?? message.content).trim();
+    return fileName.length > 0 ? `[文件] ${fileName.slice(0, 60)}` : '[文件]';
+  }
+  const singleLine = message.content.replace(/[\r\n]+/g, ' ').trim();
+  if (singleLine.length === 0) {
+    return '发来新消息';
+  }
+  return singleLine.length > 80 ? singleLine.slice(0, 80) + '…' : singleLine;
 }
 
 export function chatNotificationId(messageId: number): number {

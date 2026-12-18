@@ -24,6 +24,7 @@ export interface AppPrefsSnapshot {
   quietEnd: string;
   chatNotificationEnabled: boolean;
   chatSoundEnabled: boolean;
+  chatShowContent: boolean;
   chatEffectsEnabled: boolean;
   chatEnabled: boolean;
   chatFeatures: string[];
@@ -71,6 +72,7 @@ const DEFAULTS: AppPrefsSnapshot = {
   quietEnd: '07:00',
   chatNotificationEnabled: true,
   chatSoundEnabled: true,
+  chatShowContent: false,
   chatEffectsEnabled: true,
   chatEnabled: false,
   chatFeatures: [],
@@ -187,6 +189,12 @@ export class AppPrefs {
     return this.change((settings: AppPrefsSnapshot) => {
       settings.chatNotificationEnabled = enabled;
       settings.chatSoundEnabled = soundEnabled;
+    });
+  }
+
+  setChatShowContent(enabled: boolean): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.chatShowContent = enabled;
     });
   }
 
@@ -310,6 +318,7 @@ export class AppPrefs {
       quietEnd: this.validClock(data.quietEnd) ? data.quietEnd : DEFAULTS.quietEnd,
       chatNotificationEnabled: data.chatNotificationEnabled !== false,
       chatSoundEnabled: data.chatSoundEnabled !== false,
+      chatShowContent: data.chatShowContent === true,
       chatEffectsEnabled: data.chatEffectsEnabled !== false,
       chatEnabled: data.chatEnabled === true,
       chatFeatures: normalizeSyncFeatures(data.chatFeatures),

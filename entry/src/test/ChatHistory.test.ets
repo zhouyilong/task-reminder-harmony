@@ -1,11 +1,13 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  addPendingChatMessage, applyChatRecall, ChatRecall, ChatVisibility, failedPendingChatMessages, mergeChatMessages, removeDeliveredPendingChat,
-  removePendingChatById, setPendingChatStatus, updatePendingChatAttachment, updatePendingChatUploadProgress
+  addPendingChatMessage, applyChatRecall, canDeleteChatMessageForEveryone, ChatRecall, ChatVisibility,
+  failedPendingChatMessages, mergeChatMessages, removeDeliveredPendingChat, removePendingChatById, setPendingChatStatus,
+  updatePendingChatAttachment, updatePendingChatUploadProgress
 } from '../main/ets/common/chatHistory';
 import {
-  ChatMessage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage, UploadProgressSnapshot
+  ChatConversationSummary, ChatMessage, ChatUploadedFile, PendingChatAttachment, PendingChatMessage, UploadProgressSnapshot
 } from '../main/ets/models/chatModels';
+import { ChatConversationKind, ChatMemberRole, ChatMessageType } from '../main/ets/models/kinds';
 
 function message(id: number, content: string = ''): ChatMessage {
   return {
@@ -186,6 +188,48 @@ export default function chatHistoryTest(): void {
       expect(visibility.isVisible(5)).assertFalse();
       expect(visibility.isVisible(6)).assertTrue();
       expect(visibility.isVisible(8)).assertFalse();
+    });
+
+    it('checksDeleteForEveryoneEligibilityAcrossRolesTypesAndTransfer', 0, (): void => {
+      const makeConv = (kind: string, myRole: string): ChatConversationSummary => {
+        return {
+          id: 'c1', kind: kind, name: '会话', ownerId: null, peer: null, memberCount: 2,
+          lastMessage: null, lastMessageAt: null, unreadCount: 0, lastReadMsgId: 0, muted: false,
+          myRole: myRole, createdAt: '2026-12-08T12:00:00Z'
+        };
+      };
+      const mine = message(10, 'hi');
+      mine.senderId = 'u1';
+      const others = message(11, 'hello');
+      others.senderId = 'u2';
+
+      const direct = makeConv(ChatConversationKind.DIRECT, ChatMemberRole.MEMBER);
+      expect(canDeleteChatMessageForEveryone(mine, 'u1', direct)).assertTrue();
+      expect(canDeleteChatMessageForEveryone(others, 'u1', direct)).assertFalse();
+
+      const groupOwner = makeConv(ChatConversationKind.GROUP, ChatMemberRole.OWNER);
+      expect(canDeleteChatMessageForEveryone(others, 'u1', groupOwner)).assertTrue();
+
+      const groupMember = makeConv(ChatConversationKind.GROUP, ChatMemberRole.MEMBER);
+      expect(canDeleteChatMessageForEveryone(others, 'u1', groupMember)).assertFalse();
+
+      const transfer = makeConv(ChatConversationKind.TRANSFER, ChatMemberRole.MEMBER);
+      expect(canDeleteChatMessageForEveryone(mine, 'u1', transfer)).assertFalse();
+
+      const sys = message(12, '系统');
+      sys.senderId = 'u1';
+      sys.msgType = ChatMessageType.SYSTEM;
+      expect(canDeleteChatMessageForEveryone(sys, 'u1', groupOwner)).assertFalse();
+
+      const call = message(13, '通话');
+      call.senderId = 'u1';
+      call.msgType = ChatMessageType.CALL;
+      expect(canDeleteChatMessageForEveryone(call, 'u1', groupOwner)).assertFalse();
+
+      const recalled = message(14, '');
+      recalled.senderId = 'u1';
+      recalled.recalledAt = '2026-12-08T12:01:00Z';
+      expect(canDeleteChatMessageForEveryone(recalled, 'u1', groupOwner)).assertFalse();
     });
   });
 }

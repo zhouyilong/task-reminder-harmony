@@ -146,12 +146,13 @@ export class ChatService {
     return page;
   }
 
-  async hideMessages(conversationId: string, messageIds: number[]): Promise<HideChatMessagesResponse> {
+  async hideMessages(conversationId: string, messageIds: number[],
+    forEveryone: boolean = false): Promise<HideChatMessagesResponse> {
     const ids = Array.from(new Set<number>(messageIds.filter((id: number): boolean => this.validId(id))));
     if (ids.length === 0 || ids.length > 100) {
       throw new ApiError(0, 'invalid_message_ids', '请选择 1 至 100 条要隐藏的消息');
     }
-    const payload: HideChatMessagesRequest = { messageIds: ids };
+    const payload: HideChatMessagesRequest = forEveryone ? { messageIds: ids, forEveryone: true } : { messageIds: ids };
     const result = await this.withNetworkRetry<HideChatMessagesResponse>(() =>
       this.api.postJson<HideChatMessagesResponse>(this.path(conversationId) + '/messages/hide', payload));
     if (!result || result.conversationId !== conversationId || !this.validIds(result.messageIds) ||
@@ -480,7 +481,8 @@ export class ChatService {
             typeof event.recalledAt === 'string' && parseUtcIso(event.recalledAt) !== null ? event : null;
         case 'messages_hidden':
           return typeof event.conversationId === 'string' && event.messageIds !== undefined &&
-            this.validIds(event.messageIds) ? event : null;
+            this.validIds(event.messageIds) &&
+            (event.forEveryone === undefined || typeof event.forEveryone === 'boolean') ? event : null;
         case 'conversation_cleared':
           return typeof event.conversationId === 'string' && event.clearedBeforeId !== undefined &&
             this.validId(event.clearedBeforeId, true) ? event : null;

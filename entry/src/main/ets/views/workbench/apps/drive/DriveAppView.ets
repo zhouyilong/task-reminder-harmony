@@ -1,4 +1,5 @@
 import { DRIVE_PERSONAL_KEY } from '../../../../common/constants';
+import { ChatConversationKind } from '../../../../models/kinds';
 import { DriveSource, DriveSpace } from '../../../../models/driveModels';
 import { AppStore, ChatThreadRouteParam } from '../../../../stores/AppStore';
 import { DriveStore } from '../../../../stores/DriveStore';
@@ -115,13 +116,22 @@ export struct DriveAppView {
           Row({ space: 8 }) {
             ForEach(this.drive.spaces, (space: DriveSpace) => {
               Column({ space: 2 }) {
-                Text(space.name)
-                  .fontSize(13)
-                  .fontWeight(this.getActiveSpaceKey() === space.key ? FontWeight.Bold : FontWeight.Medium)
-                  .fontColor(this.getActiveSpaceKey() === space.key ? $r('app.color.brand_text') : $r('app.color.text_title'))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 140 })
+                Row({ space: 5 }) {
+                  if (space.conversationKind === ChatConversationKind.TRANSFER) {
+                    Image($r('app.media.ic_chat_transfer'))
+                      .width(14)
+                      .height(14)
+                      .fillColor(this.getActiveSpaceKey() === space.key ? $r('app.color.brand_text') : $r('app.color.brand_primary'))
+                      .objectFit(ImageFit.Contain)
+                  }
+                  Text(space.name)
+                    .fontSize(13)
+                    .fontWeight(this.getActiveSpaceKey() === space.key ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.getActiveSpaceKey() === space.key ? $r('app.color.brand_text') : $r('app.color.text_title'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 140 })
+                }
                 Text(`${driveSpaceKindLabel(space)} · ${space.fileCount} 项`)
                   .fontSize(10)
                   .fontColor(this.getActiveSpaceKey() === space.key ? $r('app.color.brand_text') : $r('app.color.text_faint'))

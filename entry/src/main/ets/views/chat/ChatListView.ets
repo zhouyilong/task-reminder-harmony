@@ -16,6 +16,7 @@ export struct ChatListView {
   @Local keyword: string = '';
   @Local avatarCropUri: string = '';
   @Local avatarCropOpen: boolean = false;
+  @Local showChatSettings: boolean = false;
 
   aboutToAppear(): void {
     this.store.refreshConversations().catch(() => {});
@@ -140,6 +141,9 @@ export struct ChatListView {
     if (conv.lastMessage.msgType === ChatMessageType.SYSTEM) {
       return summary;
     }
+    if (conv.kind === ChatConversationKind.TRANSFER) {
+      return summary;
+    }
     if (conv.lastMessage.senderId === this.store.userId) {
       return `我：${summary}`;
     }
@@ -179,9 +183,155 @@ export struct ChatListView {
             this.togglePinned(conv);
           })
       }
-      MenuItem({ content: conv.muted ? '关闭免打扰' : '开启免打扰' })
+      if (conv.kind !== ChatConversationKind.TRANSFER) {
+        MenuItem({ content: conv.muted ? '关闭免打扰' : '开启免打扰' })
+          .onClick(() => {
+            this.toggleMuted(conv);
+          })
+      }
+    }
+  }
+
+  @Builder
+  private buildChatSettingsSheet() {
+    Column({ space: 14 }) {
+      Row() {
+        Text('聊天设置')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+        Blank()
+        Text('完成')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_primary'))
+          .onClick(() => {
+            this.showChatSettings = false;
+          })
+      }
+      .width('100%')
+
+      Column() {
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text('新消息通知')
+              .fontSize(15)
+              .fontColor($r('app.color.text_title'))
+            Text('收到未静音会话的新消息时发送通知')
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.store.chatNotificationEnabled })
+            .selectedColor($r('app.color.brand_primary'))
+            .onChange((isOn: boolean) => {
+              this.store.setChatNotification(isOn, isOn ? this.store.chatSoundEnabled : false).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+        Divider().color($r('app.color.border_subtle')).margin({ left: 14, right: 14 })
+
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text('新消息提示音')
+              .fontSize(15)
+              .fontColor(this.store.chatNotificationEnabled ? $r('app.color.text_title') : $r('app.color.text_faint'))
+            Text('通知送达时播放系统提示音')
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.store.chatNotificationEnabled && this.store.chatSoundEnabled })
+            .selectedColor($r('app.color.brand_primary'))
+            .enabled(this.store.chatNotificationEnabled)
+            .onChange((isOn: boolean) => {
+              this.store.setChatNotification(this.store.chatNotificationEnabled, isOn).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+        Divider().color($r('app.color.border_subtle')).margin({ left: 14, right: 14 })
+
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text('在通知中显示消息内容')
+              .fontSize(15)
+              .fontColor(this.store.chatNotificationEnabled ? $r('app.color.text_title') : $r('app.color.text_faint'))
+            Text('关闭时只显示会话名与“发来新消息”，不带正文与缩略图；未接来电仍会写明')
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.store.chatShowContent })
+            .selectedColor($r('app.color.brand_primary'))
+            .enabled(this.store.chatNotificationEnabled)
+            .onChange((isOn: boolean) => {
+              this.store.setChatShowContent(isOn).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+
+        Divider().color($r('app.color.border_subtle')).margin({ left: 14, right: 14 })
+
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text('聊天特效')
+              .fontSize(15)
+              .fontColor($r('app.color.text_title'))
+            Text('消息里提到“下雪”等词时会话里飘雪，只在本机生效')
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.store.chatEffectsEnabled })
+            .selectedColor($r('app.color.brand_primary'))
+            .onChange((isOn: boolean) => {
+              this.store.setChatEffectsEnabled(isOn).catch(() => {});
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.bg_canvas'))
+      .borderRadius(14)
+      .border({ width: 1, color: $r('app.color.border_subtle') })
+
+      Text('以上设置仅在本机生效，修改后立即保存')
+        .fontSize(12)
+        .fontColor($r('app.color.text_faint'))
+        .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 16, bottom: this.store.bottomAvoidVp + 20 })
+    .backgroundColor($r('app.color.bg_surface'))
+  }
+
+  @Builder
+  private buildCreateChatMenu() {
+    Menu() {
+      MenuItem({ content: '发起私聊' })
         .onClick(() => {
-          this.toggleMuted(conv);
+          const param: ChatContactsRouteParam = { mode: 'direct' };
+          this.navPathStack.pushPathByName('ChatContactsPage', param);
+        })
+      MenuItem({ content: '新建群聊' })
+        .onClick(() => {
+          const param: ChatContactsRouteParam = { mode: 'group' };
+          this.navPathStack.pushPathByName('ChatContactsPage', param);
         })
     }
   }
@@ -241,7 +391,7 @@ export struct ChatListView {
             })
         }
 
-        Button('人')
+        Button('设')
           .type(ButtonType.Circle)
           .width(34)
           .height(34)
@@ -250,8 +400,7 @@ export struct ChatListView {
           .backgroundColor($r('app.color.bg_surface'))
           .border({ width: 1, color: $r('app.color.border_subtle') })
           .onClick(() => {
-            const param: ChatContactsRouteParam = { mode: 'direct' };
-            this.navPathStack.pushPathByName('ChatContactsPage', param);
+            this.showChatSettings = true;
           })
 
         Button('+')
@@ -261,10 +410,7 @@ export struct ChatListView {
           .fontSize(18)
           .fontColor($r('app.color.brand_primary'))
           .backgroundColor($r('app.color.brand_soft'))
-          .onClick(() => {
-            const param: ChatContactsRouteParam = { mode: 'group' };
-            this.navPathStack.pushPathByName('ChatContactsPage', param);
-          })
+          .bindMenu(this.buildCreateChatMenu())
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: this.store.topAvoidVp + 8, bottom: 10 })
@@ -372,7 +518,8 @@ export struct ChatListView {
                         avatarHash: this.store.getConversationAvatarHash(conv),
                         label: conv.name,
                         avatarSize: 44,
-                        tone: conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success'
+                        tone: conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success',
+                        isTransfer: conv.kind === ChatConversationKind.TRANSFER
                       })
 
                       if (conv.kind === ChatConversationKind.DIRECT && conv.peer !== null) {
@@ -500,6 +647,12 @@ export struct ChatListView {
     .backgroundColor($r('app.color.bg_canvas'))
     .bindContentCover(this.avatarCropOpen!!, this.buildAvatarCropCover(), {
       modalTransition: ModalTransition.NONE
+    })
+    .bindSheet(this.showChatSettings!!, this.buildChatSettingsSheet(), {
+      detents: [SheetSize.FIT_CONTENT],
+      showClose: false,
+      dragBar: true,
+      backgroundColor: $r('app.color.bg_surface')
     })
   }
 }

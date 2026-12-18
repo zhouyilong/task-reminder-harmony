@@ -338,7 +338,8 @@ export struct ChatFavoritesView {
                   avatarSize: 40,
                   tone: conv.kind === ChatConversationKind.CHANNEL
                     ? 'brandSolid'
-                    : (conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success')
+                    : (conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success'),
+                  isTransfer: conv.kind === ChatConversationKind.TRANSFER
                 })
                 Text(conv.name)
                   .fontSize(15)

@@ -11,7 +11,7 @@ import {
 } from '../common/chatHistory';
 import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_CALLS, CHAT_FEATURE_CONVERSATION_PIN, CHAT_FEATURE_FAVORITES,
-  CHAT_FEATURE_DRIVE, CHAT_FEATURE_FILES,
+  CHAT_FEATURE_DELETE_FOR_EVERYONE, CHAT_FEATURE_DRIVE, CHAT_FEATURE_FILES,
   CHAT_FEATURE_HIDE, CHAT_FEATURE_PINS, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
   INVENTORY_FEATURE_CORE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
@@ -193,6 +193,7 @@ export class AppStore {
   @Trace quietEnd: string = '07:00';
   @Trace chatNotificationEnabled: boolean = true;
   @Trace chatSoundEnabled: boolean = true;
+  @Trace chatShowContent: boolean = false;
   @Trace chatEffectsEnabled: boolean = true;
 
   @Trace syncStatus: SyncStatusCodeValue = SyncStatusCode.LOCAL;
@@ -520,6 +521,7 @@ export class AppStore {
     this.quietEnd = snap.quietEnd;
     this.chatNotificationEnabled = snap.chatNotificationEnabled;
     this.chatSoundEnabled = snap.chatSoundEnabled;
+    this.chatShowContent = snap.chatShowContent;
     this.chatEffectsEnabled = snap.chatEffectsEnabled;
     this.reviewPrefs = snap.reviewPrefs;
     this.loggedIn = snap.activeUserId.length > 0;
@@ -1648,6 +1650,11 @@ export class AppStore {
     this.chatSoundEnabled = soundEnabled;
   }
 
+  async setChatShowContent(enabled: boolean): Promise<void> {
+    await AppRuntime.getInstance().getPrefs().setChatShowContent(enabled);
+    this.chatShowContent = enabled;
+  }
+
   async setChatEffectsEnabled(enabled: boolean): Promise<void> {
     await AppRuntime.getInstance().getPrefs().setChatEffectsEnabled(enabled);
     this.chatEffectsEnabled = enabled;
@@ -1719,6 +1726,11 @@ export class AppStore {
   @Computed
   get canHideChat(): boolean {
     return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_HIDE);
+  }
+
+  @Computed
+  get canDeleteChatForEveryone(): boolean {
+    return this.chatEnabled && this.chatFeatures.includes(CHAT_FEATURE_DELETE_FOR_EVERYONE);
   }
 
   @Computed
@@ -1986,9 +1998,9 @@ export class AppStore {
     this.chatUnreadTotal = 0;
   }
 
-  async hideChatMessages(conversationId: string, ids: number[]): Promise<void> {
+  async hideChatMessages(conversationId: string, ids: number[], forEveryone: boolean = false): Promise<void> {
     const session = this.chatSessionRevision;
-    const result = await AppRuntime.getInstance().getChatService().hideMessages(conversationId, ids);
+    const result = await AppRuntime.getInstance().getChatService().hideMessages(conversationId, ids, forEveryone);
     if (session === this.chatSessionRevision) {
       this.applyChatVisibilityChange(conversationId, result.messageIds);
       await this.refreshConversations();
@@ -2838,6 +2850,9 @@ export class AppStore {
 
   notifyChatTyping(conversationId: string): void {
     if (!this.loggedIn || !this.canChatTyping || !this.sseConnected || conversationId.length === 0) {
+      return;
+    }
+    if (this.getConversationById(conversationId)?.kind === ChatConversationKind.TRANSFER) {
       return;
     }
     const timestamp = now().getTime();

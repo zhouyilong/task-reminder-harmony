@@ -7,8 +7,9 @@ import { notificationManager } from '@kit.NotificationKit';
 import { chatFileDownload } from '../common/chatFiles';
 import {
   ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationKey, chatNotificationLabel,
-  ChatNotificationTracker, dedupeNotificationKeys, fitNotificationPictureSize, matchAllChatNotifications,
-  matchChatNotificationByMessageId, matchChatNotificationsForConversation, shouldAttachNotificationPicture
+  ChatNotificationTracker, dedupeNotificationKeys, fitNotificationPictureSize, formatChatNotificationText,
+  matchAllChatNotifications, matchChatNotificationByMessageId, matchChatNotificationsForConversation,
+  shouldAttachNotificationPicture
 } from '../common/chatNotification';
 import { isMissedCallFor } from '../common/chatCall';
 import { INVENTORY_TODO_TAG, SCHEMA_VERSION, SYNC_FEATURE_TIME_SESSIONS } from '../common/constants';
@@ -807,6 +808,12 @@ export class AppRuntime implements DriveRuntime {
             if (event.type === 'message_recalled' && event.conversationId && event.messageId !== undefined &&
               Number.isSafeInteger(event.messageId) && event.messageId > 0) {
               this.cancelChatNotificationForMessage(event.conversationId, event.messageId).catch(() => {});
+            } else if (event.type === 'messages_hidden' && event.conversationId && event.messageIds !== undefined) {
+              for (const hiddenId of event.messageIds) {
+                if (Number.isSafeInteger(hiddenId) && hiddenId > 0) {
+                  this.cancelChatNotificationForMessage(event.conversationId, hiddenId).catch(() => {});
+                }
+              }
             } else if (event.type === 'conversation_read' && event.userId === settings.activeUserId &&
               event.conversationId && event.lastReadMsgId !== undefined) {
               this.clearChatNotifications(event.conversationId, event.lastReadMsgId).catch(() => {});
@@ -1022,9 +1029,7 @@ export class AppRuntime implements DriveRuntime {
       return;
     }
     const title = event.conversationName || '轻醒 · 聊天';
-    const text = message.msgType === ChatMessageType.IMAGE ? '发来一张图片' :
-      message.msgType === ChatMessageType.FILE ? '发来一个文件' :
-        message.msgType === ChatMessageType.CALL ? '未接来电' : '收到一条新消息';
+    const text = formatChatNotificationText(message, settings.chatShowContent);
     const content: notificationManager.NotificationContent = {
       notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
       normal: { title: title, text: text }
@@ -1039,7 +1044,8 @@ export class AppRuntime implements DriveRuntime {
         notificationManager.SlotType.CONTENT_INFORMATION,
       content: content
     };
-    const picture = shouldAttachNotificationPicture(message) ? await this.notificationPicture(message) : null;
+    const picture = shouldAttachNotificationPicture(message, settings.chatShowContent)
+      ? await this.notificationPicture(message) : null;
     try {
       if (this.account !== account || !this.foreground ||
         this.chatNotifications.shouldSuppress(conversationId, message.id, clearRev)) {

@@ -4,7 +4,7 @@ import { AVATAR_MAX_BYTES } from '../main/ets/common/constants';
 import { AddChatFavoriteRequest, AvatarState, ChatAttachment, ChatCall, ChatCallSession, ChatCallSignalRequest,
   ChatContact, ChatConversationDetail,
   ChatConversationSummary, ChatMember, ChatEventPayload, ChatFavorite, ChatFavoritePage, ChatFileLookupRequest,
-  ChatMessage, ChatMessagePage, ChatPinnedMessage, ChatUploadedFile, SendChatMessageRequest,
+  ChatMessage, ChatMessagePage, ChatPinnedMessage, ChatUploadedFile, HideChatMessagesResponse, SendChatMessageRequest,
   UpdateChatConversationRequest } from '../main/ets/models/chatModels';
 import { ChatService } from '../main/ets/services/chat/ChatService';
 import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../main/ets/services/http/ApiClient';
@@ -617,6 +617,24 @@ export default function chatServiceTest(): void {
       expect(chat.parseEvent('{"type":"favorites_changed","messageId":3,"favorited":false}')?.favorited).assertFalse();
       expect(chat.parseEvent('{"type":"favorites_changed","messageId":0,"favorited":true}')).assertNull();
       expect(chat.parseEvent('{"type":"favorites_changed","messageId":3}')).assertNull();
+    });
+
+    it('sendsForEveryoneOnlyWhenRequestedAndValidatesHiddenEvents', 0, async (): Promise<void> => {
+      const api = new ChatTestApiClient();
+      const chat = new ChatService(api, 0);
+      const hideResponse: HideChatMessagesResponse = { conversationId: TEST_CONVERSATION, messageIds: [7] };
+      api.response = hideResponse;
+      await chat.hideMessages(TEST_CONVERSATION, [7]);
+      expect(JSON.stringify(api.postBody)).assertEqual('{"messageIds":[7]}');
+      await chat.hideMessages(TEST_CONVERSATION, [7], true);
+      expect(JSON.stringify(api.postBody)).assertEqual('{"messageIds":[7],"forEveryone":true}');
+
+      expect(chat.parseEvent('{"type":"messages_hidden","conversationId":"c","messageIds":[7]}')?.forEveryone === undefined)
+        .assertTrue();
+      expect(chat.parseEvent('{"type":"messages_hidden","conversationId":"c","messageIds":[7],"forEveryone":true}')?.forEveryone)
+        .assertTrue();
+      expect(chat.parseEvent('{"type":"messages_hidden","conversationId":"c","messageIds":[7],"forEveryone":"yes"}'))
+        .assertNull();
     });
   });
 }

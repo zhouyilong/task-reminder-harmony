@@ -7,7 +7,7 @@ import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
 import { isChinaWorkday } from '../../common/holidays';
 import { parseReviewState, REVIEW_STATE_KEY, ReviewScope, ReviewState } from '../../common/review';
 import { recurringTodoDueString, recurringTodoId } from '../../common/recurringTodo';
-import { isQuietTime, isTodoOnTriggerRecurring } from '../../common/recurrence';
+import { isQuietTime, isRestingTime, isTodoOnTriggerRecurring } from '../../common/recurrence';
 import { formatDate, formatTimeHM, now } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
@@ -341,9 +341,16 @@ export class ReminderScheduler {
     this.notificationEnabled = await notificationManager.isNotificationEnabled();
     const current = now();
     const settings = this.prefs.getSnapshot();
+    const target = parseReminderPlanTarget(plan.key);
+    let recurringRow = target !== null && target.recurring ? await this.recurring.getById(target.id) : null;
     if (!this.foreground || !this.notificationEnabled || generation !== this.cancelGeneration ||
       !isForegroundReminderDue(plan, current.getTime(), this.fired) ||
       (settings.quietEnabled && isQuietTime(settings.quietStart, settings.quietEnd, current))) {
+      return;
+    }
+    if (target !== null && target.recurring && !target.advance && recurringRow !== null &&
+      plan.triggerAt !== recurringRow.tempTrigger &&
+      (isRestingTime(recurringRow, current) || isRestingTime(recurringRow, plan.date))) {
       return;
     }
     this.fired.add(reminderOccurrenceKey(plan));
@@ -358,11 +365,10 @@ export class ReminderScheduler {
       this.reportError(error as BusinessError);
     }
     if (generation === this.cancelGeneration) {
-      const target = parseReminderPlanTarget(plan.key);
       let todoCreated = false;
       if (target !== null && target.recurring && !target.advance) {
         try {
-          const recurring = await this.recurring.getById(target.id);
+          const recurring = recurringRow ?? await this.recurring.getById(target.id);
           if (recurring !== null && isTodoOnTriggerRecurring(recurring) &&
             currentRecurringOccurrence(recurring, plan) !== null &&
             this.foreground && generation === this.cancelGeneration) {

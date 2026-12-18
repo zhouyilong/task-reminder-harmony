@@ -10,6 +10,7 @@ export struct ChatAvatar {
   @Param avatarSize: number = 40;
   @Param tone: ChatAvatarTone = 'brand';
   @Param editableBadge: boolean = false;
+  @Param isTransfer: boolean = false;
 
   @Local store: AppStore = AppStore.obtain();
   @Local failedHash: string = '';
@@ -83,7 +84,17 @@ export struct ChatAvatar {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.localPath !== null) {
+        if (this.isTransfer) {
+          Circle()
+            .width(this.avatarSize)
+            .height(this.avatarSize)
+            .fill($r('app.color.brand_primary'))
+          Image($r('app.media.ic_chat_transfer'))
+            .width(Math.round(this.avatarSize * 0.54))
+            .height(Math.round(this.avatarSize * 0.54))
+            .fillColor($r('app.color.text_on_brand'))
+            .objectFit(ImageFit.Contain)
+        } else if (this.localPath !== null) {
           Image(fileUri.getUriFromPath(this.localPath))
             .width(this.avatarSize)
             .height(this.avatarSize)

@@ -1,9 +1,9 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   ActiveNotificationMeta, chatNotificationGroupName, chatNotificationId, ChatNotificationEntry, chatNotificationLabel,
-  ChatNotificationTracker, dedupeNotificationKeys, isChatNotificationGroup, matchAllChatNotifications,
-  fitNotificationPictureSize, matchChatNotificationByMessageId, matchChatNotificationsForConversation,
-  parseChatNotificationMessageId, shouldAttachNotificationPicture
+  ChatNotificationTracker, dedupeNotificationKeys, fitNotificationPictureSize, formatChatNotificationText,
+  isChatNotificationGroup, matchAllChatNotifications, matchChatNotificationByMessageId,
+  matchChatNotificationsForConversation, parseChatNotificationMessageId, shouldAttachNotificationPicture
 } from '../main/ets/common/chatNotification';
 import { ChatMessage } from '../main/ets/models/chatModels';
 import { ChatMessageType } from '../main/ets/models/kinds';
@@ -79,8 +79,35 @@ export default function chatNotificationTest(): void {
       expect(shouldAttachNotificationPicture(message)).assertFalse();
       message.attachment.available = true;
       expect(shouldAttachNotificationPicture(message)).assertTrue();
+      expect(shouldAttachNotificationPicture(message, true)).assertTrue();
+      expect(shouldAttachNotificationPicture(message, false)).assertFalse();
       message.msgType = ChatMessageType.FILE;
       expect(shouldAttachNotificationPicture(message)).assertFalse();
+    });
+
+    it('hidesChatMessageContentByDefaultAndKeepsMissedCallText', 0, (): void => {
+      const textMsg: ChatMessage = {
+        id: 5, conversationId: 'a', senderId: 's', senderName: '甲', msgType: ChatMessageType.TEXT,
+        content: '机密\n正文', replyToId: null, replyTo: null, clientMsgId: null,
+        createdAt: '2026-12-16T00:00:00Z', recalledAt: null, recalledBy: null
+      };
+      expect(formatChatNotificationText(textMsg, false)).assertEqual('发来新消息');
+      expect(formatChatNotificationText(textMsg, true)).assertEqual('机密 正文');
+
+      textMsg.msgType = ChatMessageType.IMAGE;
+      expect(formatChatNotificationText(textMsg, false)).assertEqual('发来新消息');
+      expect(formatChatNotificationText(textMsg, true)).assertEqual('[图片]');
+
+      textMsg.msgType = ChatMessageType.FILE;
+      textMsg.attachment = {
+        id: 'f1', name: '周报.pdf', size: 12, mime: 'application/pdf', sha256: 'a'.repeat(64), available: true
+      };
+      expect(formatChatNotificationText(textMsg, false)).assertEqual('发来新消息');
+      expect(formatChatNotificationText(textMsg, true)).assertEqual('[文件] 周报.pdf');
+
+      textMsg.msgType = ChatMessageType.CALL;
+      expect(formatChatNotificationText(textMsg, false)).assertEqual('未接来电');
+      expect(formatChatNotificationText(textMsg, true)).assertEqual('未接来电');
     });
 
     it('reservesPositiveIdsBelowTheReminderRange', 0, () => {

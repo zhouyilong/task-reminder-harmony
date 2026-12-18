@@ -10,6 +10,7 @@ import {
   canForwardChatMessage, canPinOrFavoriteChatMessage, filterForwardConversations, formatChatMessageSummary,
   formatFileSize, toChatReplyPreview
 } from '../../common/chatFiles';
+import { canDeleteChatMessageForEveryone } from '../../common/chatHistory';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
 import { formatChatTimestamp, now, parseUtcIso } from '../../common/time';
@@ -80,6 +81,9 @@ export struct ChatThreadView {
   @Local showDrivePicker: boolean = false;
   @Local driveSaveMessage: ChatMessage | null = null;
   @Local showDriveSave: boolean = false;
+  @Local deleteTarget: ChatMessage | null = null;
+  @Local deleteForEveryone: boolean = false;
+  @Local deletingMessage: boolean = false;
   private scroller: Scroller = new Scroller();
   private inputController: TextInputController = new TextInputController();
   // 首次定位到底部之前，忽略列表初始处于顶部时触发的 onReachStart，避免打开即加载更早消息
@@ -259,8 +263,12 @@ export struct ChatThreadView {
     return this.store.getConversationById(this.conversationId);
   }
 
+  private isTransferConversation(): boolean {
+    return this.getConversation()?.kind === ChatConversationKind.TRANSFER;
+  }
+
   private canRecall(msg: ChatMessage): boolean {
-    if (msg.recalledAt !== null) {
+    if (this.isTransferConversation() || msg.recalledAt !== null) {
       return false;
     }
     if (msg.msgType !== ChatMessageType.TEXT && !isAttachmentMessageType(msg.msgType)) {
@@ -594,9 +602,12 @@ export struct ChatThreadView {
   }
 
   private confirmClear(): void {
+    const transfer = this.isTransferConversation();
     this.getUIContext().getPromptAction().showDialog({
       title: '清空聊天记录',
-      message: '只清空你自己的记录，对方不受影响，清空后无法恢复。',
+      message: transfer
+        ? '清空后所有设备上的记录都会同步删除，且无法恢复。'
+        : '只清空你自己的记录，对方不受影响，清空后无法恢复。',
       buttons: [
         { text: '取消', color: $r('app.color.text_muted') },
         { text: '清空', color: $r('app.color.semantic_danger_text') }
@@ -604,12 +615,161 @@ export struct ChatThreadView {
     }).then((result: promptAction.ShowDialogSuccessResponse) => {
       if (result.index === 1) {
         this.store.clearChatConversation(this.conversationId).then(() => {
-          this.store.showToast('已清空聊天记录');
+          this.store.showToast(transfer ? '已清空所有设备上的记录' : '已清空聊天记录');
         }).catch(() => {
           this.store.showToast('清空失败');
         });
       }
     }).catch(() => {});
+  }
+
+  private canOfferDeleteForEveryone(msg: ChatMessage): boolean {
+    return this.store.canDeleteChatForEveryone &&
+      canDeleteChatMessageForEveryone(msg, this.store.userId, this.getConversation());
+  }
+
+  private openDeleteConfirm(msg: ChatMessage): void {
+    if (this.isTransferConversation()) {
+      this.getUIContext().getPromptAction().showDialog({
+        title: '删除消息',
+        message: '删除后所有设备将同步移除这条消息，无法恢复。',
+        buttons: [
+          { text: '取消', color: $r('app.color.text_muted') },
+          { text: '删除', color: $r('app.color.semantic_danger_text') }
+        ]
+      }).then((result: promptAction.ShowDialogSuccessResponse) => {
+        if (result.index === 1) {
+          this.store.hideChatMessages(this.conversationId, [msg.id]).then(() => {
+            this.store.showToast('已删除');
+          }).catch(() => {
+            this.store.showToast('删除失败');
+          });
+        }
+      }).catch(() => {});
+      return;
+    }
+    this.deleteForEveryone = false;
+    this.deletingMessage = false;
+    this.deleteTarget = msg;
+  }
+
+  private async submitDeleteMessage(): Promise<void> {
+    const target = this.deleteTarget;
+    if (target === null || this.deletingMessage) {
+      return;
+    }
+    const forEveryone = this.canOfferDeleteForEveryone(target) && this.deleteForEveryone;
+    this.deletingMessage = true;
+    try {
+      await this.store.hideChatMessages(this.conversationId, [target.id], forEveryone);
+      this.deleteTarget = null;
+      this.deleteForEveryone = false;
+      this.store.showToast(forEveryone ? '已从所有成员的聊天记录中删除' : '已删除，仅对你自己生效');
+    } catch (error) {
+      this.store.showToast((error as Error).message || '删除失败');
+    } finally {
+      this.deletingMessage = false;
+    }
+  }
+
+  @Builder
+  private buildDeleteConfirmOverlay() {
+    Column() {
+      Column({ space: 14 }) {
+        Text('删除消息')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_title'))
+          .width('100%')
+
+        Text(this.deleteTarget !== null && this.canOfferDeleteForEveryone(this.deleteTarget) && this.deleteForEveryone
+          ? '将从所有成员的聊天记录中永久删除这条消息，不留撤回提示且无法恢复。'
+          : '只从你自己的聊天记录中删除，对方不受影响。')
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor(this.deleteTarget !== null && this.canOfferDeleteForEveryone(this.deleteTarget) && this.deleteForEveryone
+            ? $r('app.color.semantic_danger_text')
+            : $r('app.color.text_muted'))
+          .width('100%')
+
+        if (this.deleteTarget !== null && this.canOfferDeleteForEveryone(this.deleteTarget)) {
+          Row({ space: 10 }) {
+            Checkbox()
+              .select(this.deleteForEveryone)
+              .selectedColor($r('app.color.semantic_danger'))
+              .onChange((checked: boolean) => {
+                this.deleteForEveryone = checked;
+              })
+
+            Column({ space: 2 }) {
+              Text('同时从对方的聊天记录中删除')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_title'))
+              Text('没有时间限制；对方已另存或存入微盘的文件不受影响')
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor($r('app.color.text_faint'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_muted'))
+          .borderRadius(12)
+          .onClick(() => {
+            this.deleteForEveryone = !this.deleteForEveryone;
+          })
+        }
+
+        Row({ space: 10 }) {
+          Button('取消')
+            .type(ButtonType.Capsule)
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.bg_muted'))
+            .enabled(!this.deletingMessage)
+            .onClick(() => {
+              this.deleteTarget = null;
+              this.deleteForEveryone = false;
+            })
+
+          Button(this.deletingMessage ? '删除中…' : '确认删除')
+            .type(ButtonType.Capsule)
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_on_brand'))
+            .backgroundColor($r('app.color.semantic_danger'))
+            .enabled(!this.deletingMessage)
+            .onClick(() => {
+              this.submitDeleteMessage().catch(() => {});
+            })
+        }
+        .width('100%')
+      }
+      .width('86%')
+      .constraintSize({ maxWidth: 360 })
+      .padding(20)
+      .backgroundColor($r('app.color.bg_surface'))
+      .borderRadius(20)
+      .border({ width: 1, color: $r('app.color.border_subtle') })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor($r('app.color.overlay_scrim'))
+    .onClick(() => {
+      if (!this.deletingMessage) {
+        this.deleteTarget = null;
+        this.deleteForEveryone = false;
+      }
+    })
   }
 
   private isGroupOwner(): boolean {
@@ -618,6 +778,9 @@ export struct ChatThreadView {
   }
 
   private openConversationInfo(): void {
+    if (this.isTransferConversation()) {
+      return;
+    }
     this.activePanel = 'none';
     this.showConversationInfo = true;
     this.loadConversationDetail();
@@ -869,10 +1032,12 @@ export struct ChatThreadView {
   @Builder
   private buildHeaderMenu() {
     Menu() {
-      MenuItem({ content: this.getConversation()?.kind === ChatConversationKind.GROUP ? '群信息与群头像' : '会话成员' })
-        .onClick(() => {
-          this.openConversationInfo();
-        })
+      if (!this.isTransferConversation()) {
+        MenuItem({ content: this.getConversation()?.kind === ChatConversationKind.GROUP ? '群信息与群头像' : '会话成员' })
+          .onClick(() => {
+            this.openConversationInfo();
+          })
+      }
       MenuItem({ content: '刷新' })
         .onClick(() => {
           this.loadAndScrollToBottom();
@@ -883,10 +1048,12 @@ export struct ChatThreadView {
             this.togglePinnedConversation();
           })
       }
-      MenuItem({ content: this.getConversation()?.muted === true ? '关闭免打扰' : '开启免打扰' })
-        .onClick(() => {
-          this.toggleMutedConversation();
-        })
+      if (!this.isTransferConversation()) {
+        MenuItem({ content: this.getConversation()?.muted === true ? '关闭免打扰' : '开启免打扰' })
+          .onClick(() => {
+            this.toggleMutedConversation();
+          })
+      }
       MenuItem({ content: this.store.chatEffectsEnabled ? '关闭聊天特效' : '开启聊天特效' })
         .onClick(() => {
           this.store.setChatEffectsEnabled(!this.store.chatEffectsEnabled).catch(() => {});
@@ -1042,7 +1209,7 @@ export struct ChatThreadView {
 
   private setMessagePinned(messageId: number, pinned: boolean): void {
     this.store.setChatPin(this.conversationId, messageId, pinned).then(() => {
-      this.store.showToast(pinned ? '已置顶，会话成员都能看到' : '已取消置顶');
+      this.store.showToast(!pinned ? '已取消置顶' : (this.isTransferConversation() ? '已置顶' : '已置顶，会话成员都能看到'));
     }).catch((error: Error) => {
       this.store.showToast(`${pinned ? '置顶' : '取消置顶'}失败：${error.message || '请稍后重试'}`);
     });
@@ -1266,7 +1433,8 @@ export struct ChatThreadView {
                   avatarSize: 40,
                   tone: conv.kind === ChatConversationKind.CHANNEL
                     ? 'brandSolid'
-                    : (conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success')
+                    : (conv.kind === ChatConversationKind.GROUP ? 'brand' : 'success'),
+                  isTransfer: conv.kind === ChatConversationKind.TRANSFER
                 })
 
                 Column({ space: 2 }) {
@@ -1286,7 +1454,9 @@ export struct ChatThreadView {
                         .borderRadius(999)
                     }
                   }
-                  Text(conv.kind === ChatConversationKind.DIRECT ? '私聊' : `${conv.memberCount} 位成员`)
+                  Text(conv.kind === ChatConversationKind.TRANSFER
+                    ? '跨设备传输'
+                    : (conv.kind === ChatConversationKind.DIRECT ? '私聊' : `${conv.memberCount} 位成员`))
                     .fontSize(11)
                     .fontColor($r('app.color.text_faint'))
                 }
@@ -1586,16 +1756,20 @@ export struct ChatThreadView {
                 .fontColor($r('app.color.text_title'))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.store.activeTypingText.length > 0) {
+              if (this.store.activeTypingText.length > 0 && !this.isTransferConversation()) {
                 Text(this.store.activeTypingText)
                   .fontSize(11)
                   .fontColor($r('app.color.brand_primary'))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               } else if (this.getConversation() !== null) {
-                Text(`${this.getConversation()!.memberCount} 位成员`)
+                Text(this.isTransferConversation()
+                  ? '在自己的设备之间传文字和文件'
+                  : `${this.getConversation()!.memberCount} 位成员`)
                   .fontSize(11)
                   .fontColor($r('app.color.text_muted'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }
             .layoutWeight(1)
@@ -1790,13 +1964,9 @@ export struct ChatThreadView {
                       .fontColor($r('app.color.semantic_danger_text'))
                       .backgroundColor($r('app.color.semantic_danger_soft'))
                       .onClick(() => {
-                        const id = this.actionMessage!.id;
+                        const target = this.actionMessage!;
                         this.actionMessage = null;
-                        this.store.hideChatMessages(this.conversationId, [id]).then(() => {
-                          this.store.showToast('已删除，仅对你自己生效');
-                        }).catch(() => {
-                          this.store.showToast('删除失败');
-                        });
+                        this.openDeleteConfirm(target);
                       })
                   }
 
@@ -1860,6 +2030,18 @@ export struct ChatThreadView {
                     })
                 } else {
                   Blank().height(1)
+                }
+              }
+              if (this.isTransferConversation() && this.store.activeMessages.length === 0 &&
+                this.store.activePendingMessages.length === 0) {
+                ListItem() {
+                  Text('把文字、图片或文件发到这里，登录同一账号的其他设备都能收到')
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor($r('app.color.text_faint'))
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+                    .padding({ left: 24, right: 24, top: 48, bottom: 24 })
                 }
               }
               ForEach(this.store.activeMessages, (msg: ChatMessage) => {
@@ -2242,12 +2424,23 @@ export struct ChatThreadView {
             }
           })
         }
+
+        if (this.deleteTarget !== null) {
+          this.buildDeleteConfirmOverlay();
+        }
       }
       .width('100%')
       .height('100%')
     }
     .hideTitleBar(true)
     .onBackPressed((): boolean => {
+      if (this.deleteTarget !== null) {
+        if (!this.deletingMessage) {
+          this.deleteTarget = null;
+          this.deleteForEveryone = false;
+        }
+        return true;
+      }
       if (this.showDriveSave) {
         this.showDriveSave = false;
         this.driveSaveMessage = null;

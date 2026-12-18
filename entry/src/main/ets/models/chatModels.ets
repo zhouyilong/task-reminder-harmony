@@ -235,6 +235,7 @@ export interface ChatMessagePage extends ChatSearchPage {
 
 export interface HideChatMessagesRequest {
   messageIds: number[];
+  forEveryone?: boolean;
 }
 
 export interface HideChatMessagesResponse {
@@ -295,6 +296,7 @@ export interface ChatEventPayload {
   message?: ChatMessage;
   messageId?: number;
   messageIds?: number[];
+  forEveryone?: boolean;
   clearedBeforeId?: number;
   recalledBy?: string;
   recalledAt?: string;

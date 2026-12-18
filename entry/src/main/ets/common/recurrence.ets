@@ -10,10 +10,26 @@ import { addDays, addMinutes, compareBusinessDateTime, formatDate, formatDateTim
   localDayIndex, now, parseBusinessDateTime } from './time';
 
 export const MAX_REPEAT_COUNT: number = 9999;
+export const MAX_REST_PERIODS: number = 6;
 export const WEEKDAY_MASK_ALL: number = 0x7f;
 export const WEEKDAY_MASK_WORKDAYS: number = 0x1f;
 export const WEEKDAY_MASK_WEEKEND: number = 0x60;
 export const WORKDAY_ONLY_HINT: string = '遇法定节假日和周末跳过，调休上班日照常提醒';
+export const REST_PERIODS_HINT: string = '落在休息时段的提醒直接跳过，结束后不补，其余仍按原来的间隔';
+export const ADVANCE_WORKDAY_HINT: string = '提前的那天是周末或法定节假日时继续往前，在最近的工作日提醒';
+
+export interface RestPeriod {
+  start: string;
+  end: string;
+}
+
+const DEFAULT_REST_PERIODS: RestPeriod[] = [
+  { start: '12:00', end: '14:00' },
+  { start: '18:00', end: '19:00' },
+  { start: '22:00', end: '08:00' }
+];
+const ALL_RESTING_ERROR: string = '按这个间隔，提醒全部落在休息时段内，请调整间隔或休息时段';
+const MAX_REST_STEPS: number = 2 * 24 * 60 + 1;
 
 export interface RepeatModeOption {
   value: RepeatModeValue;
@@ -56,9 +72,11 @@ export interface RecurringDraft {
   anchorDate?: string;
   anchorMonth?: string;
   advanceDays?: number;
+  advanceWorkday?: boolean;
   sinceYear?: number | null;
   workdayOnly?: boolean;
   todoOnTrigger?: boolean;
+  restPeriods?: RestPeriod[];
 }
 
 export interface PreparedRecurringResult {
@@ -95,6 +113,58 @@ export function isTodoOnTriggerRecurring(row: SyncRecurringTaskRow): boolean {
 
 export function isWorkdayOnlyRecurring(row: SyncRecurringTaskRow): boolean {
   return supportsWorkdayOnly(parseRepeatMode(row.repeatMode)) && parseRepeatOptions(row.repeatOptions).workdayOnly === true;
+}
+
+export function isAdvanceWorkdayRecurring(row: SyncRecurringTaskRow): boolean {
+  const options = parseRepeatOptions(row.repeatOptions);
+  return options.advanceWorkday === true && (options.advanceDays ?? 0) > 0;
+}
+
+export function nextRestPeriod(current: ReadonlyArray<RestPeriod>): RestPeriod {
+  for (const preset of DEFAULT_REST_PERIODS) {
+    if (!current.some((item: RestPeriod): boolean => item.start === preset.start)) {
+      return { start: preset.start, end: preset.end };
+    }
+  }
+  return { start: DEFAULT_REST_PERIODS[0].start, end: DEFAULT_REST_PERIODS[0].end };
+}
+
+export function formatRestPeriods(periods: ReadonlyArray<RestPeriod>): string {
+  if (periods.length === 0) {
+    return '';
+  }
+  const segments: string[] = [];
+  for (const period of periods) {
+    segments.push(`${period.start} - ${period.end}`);
+  }
+  return `${segments.join('、')} 不提醒`;
+}
+
+export function restPeriodsOf(row: SyncRecurringTaskRow): RestPeriod[] {
+  if (parseRepeatMode(row.repeatMode) !== RepeatMode.INTERVAL_RANGE) {
+    return [];
+  }
+  return parseRepeatOptions(row.repeatOptions).restPeriods ?? [];
+}
+
+export function isTimeInRestPeriod(period: RestPeriod, date: Date): boolean {
+  const start = clockMinutes(period.start);
+  const end = clockMinutes(period.end);
+  if (start === null || end === null || start === end) {
+    return false;
+  }
+  const minute = minutesOfDay(date);
+  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+}
+
+export function isRestingTime(row: SyncRecurringTaskRow, date: Date): boolean {
+  const periods = restPeriodsOf(row);
+  for (const period of periods) {
+    if (isTimeInRestPeriod(period, date)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function weekdaysToMask(weekdays: ReadonlyArray<number>): number {
@@ -152,9 +222,11 @@ export function createDefaultRecurringDraft(ref: Date = now()): RecurringDraft {
     anchorDate: weekMondayOf(ref),
     anchorMonth: monthKeyOf(ref),
     advanceDays: 0,
+    advanceWorkday: false,
     sinceYear: null,
     workdayOnly: false,
-    todoOnTrigger: false
+    todoOnTrigger: false,
+    restPeriods: []
   };
 }
 
@@ -185,9 +257,11 @@ export function recurringDraftFromRow(row: SyncRecurringTaskRow, ref: Date = now
     anchorDate: mode === RepeatMode.EVERY_N_WEEKS ? options.anchor ?? weekMondayOf(ref) : weekMondayOf(ref),
     anchorMonth: mode === RepeatMode.EVERY_N_MONTHS ? options.anchor ?? monthKeyOf(ref) : monthKeyOf(ref),
     advanceDays: options.advanceDays ?? 0,
+    advanceWorkday: options.advanceWorkday === true,
     sinceYear: options.sinceYear ?? null,
     workdayOnly: options.workdayOnly === true,
-    todoOnTrigger: isTodoOnTriggerRecurring(row)
+    todoOnTrigger: isTodoOnTriggerRecurring(row),
+    restPeriods: cloneRestPeriods(options.restPeriods)
   };
 }
 
@@ -215,7 +289,8 @@ export function formatRecurringRule(row: SyncRecurringTaskRow): string {
   const options = parseRepeatOptions(row.repeatOptions);
   const rule = formatBaseRecurringRule(row, options);
   const advance = options.advanceDays ?? 0;
-  const withAdvance = advance > 0 ? `${rule}（提前 ${advance} 天）` : rule;
+  const avoid = options.advanceWorkday === true ? '，避开非工作日' : '';
+  const withAdvance = advance > 0 ? `${rule}（提前 ${advance} 天${avoid}）` : rule;
   const withWorkday = isWorkdayOnlyRecurring(row) ? withAdvance + ' · 仅工作日' : withAdvance;
   return isTodoOnTriggerRecurring(row) ? withWorkday + ' · 生成待办' : withWorkday;
 }
@@ -247,7 +322,8 @@ function formatBaseRecurringRule(row: SyncRecurringTaskRow, options: RepeatOptio
     case RepeatMode.INTERVAL_RANGE: {
       const start = normalizeRecurringClock(row.startTime) ?? '00:00';
       const end = normalizeRecurringClock(row.endTime) ?? '23:59';
-      return `每 ${row.intervalMinutes} 分钟（${start} - ${end}）`;
+      const rest = formatRestPeriods(options.restPeriods ?? []);
+      return `每 ${row.intervalMinutes} 分钟（${start} - ${end}${rest !== '' ? '，' + rest : ''}）`;
     }
     default: return `需升级（${row.repeatMode}）`;
   }
@@ -290,7 +366,10 @@ function validateRecurringRule(draft: RecurringDraft): string | null {
     if ((start === null && draft.startTime.trim() !== '') || (end === null && draft.endTime.trim() !== '')) {
       return '开始和结束时间格式无效，应为 HH:MM';
     }
-    return start !== null && end !== null && start > end ? '开始时间不能晚于结束时间' : null;
+    if (start !== null && end !== null && start > end) {
+      return '开始时间不能晚于结束时间';
+    }
+    return validateRestPeriods(draft.restPeriods);
   }
   if (draft.repeatMode === RepeatMode.CRON) {
     return draft.cronExpression.trim() === '' ? 'Cron 表达式不能为空' : null;
@@ -372,9 +451,11 @@ export function applyRecurringDraft(row: SyncRecurringTaskRow, draft: RecurringD
     anchor: mode === RepeatMode.EVERY_N_WEEKS && anchorDay !== null ?
       weekMondayOf(anchorDay) : draft.anchorMonth || monthKeyOf(base),
     advanceDays: draft.advanceDays,
+    advanceWorkday: draft.advanceWorkday,
     sinceYear: draft.sinceYear ?? undefined,
     workdayOnly: draft.workdayOnly,
-    todoOnTrigger: draft.todoOnTrigger
+    todoOnTrigger: draft.todoOnTrigger,
+    restPeriods: draft.restPeriods
   };
   row.repeatOptions = serializeRepeatOptions(mode, options, row.repeatOptions);
 }
@@ -489,7 +570,7 @@ export function effectiveRecurringTrigger(row: SyncRecurringTaskRow): string | n
   }
   const next = parseBusinessDateTime(row.nextTrigger);
   const regular = row.isPaused || next === null || regularEnded(row, formatDate(next)) ||
-    skipNonWorkday(row, next) ? null : row.nextTrigger;
+    skipNonWorkday(row, next) || isRestingTime(row, next) ? null : row.nextTrigger;
   if (row.tempTrigger === null || parseBusinessDateTime(row.tempTrigger) === null) {
     return regular;
   }
@@ -685,16 +766,51 @@ function cronNext(expression: string | null, base: Date): Date | null {
   return null;
 }
 
-function baseOccurrence(row: SyncRecurringTaskRow, mode: RepeatModeValue, base: Date): Date | null {
+interface BaseOccurrenceResult {
+  next: Date | null;
+  error: string | null;
+}
+
+function intervalNextWithRest(row: SyncRecurringTaskRow, base: Date): BaseOccurrenceResult {
+  const periods = restPeriodsOf(row);
+  let next = intervalNext(row, base);
+  if (next === null || periods.length === 0) {
+    return { next: next, error: null };
+  }
+  for (let step = 0; step < MAX_REST_STEPS; step++) {
+    let resting = false;
+    for (const period of periods) {
+      if (isTimeInRestPeriod(period, next)) {
+        resting = true;
+        break;
+      }
+    }
+    if (!resting) {
+      return { next: next, error: null };
+    }
+    const following = intervalNext(row, next);
+    if (following === null) {
+      return { next: null, error: null };
+    }
+    next = following;
+  }
+  return { next: null, error: ALL_RESTING_ERROR };
+}
+
+function baseOccurrence(row: SyncRecurringTaskRow, mode: RepeatModeValue, base: Date): BaseOccurrenceResult {
   let next: Date | null = null;
   if (mode === RepeatMode.INTERVAL_RANGE) {
-    next = intervalNext(row, base);
+    const intervalResult = intervalNextWithRest(row, base);
+    if (intervalResult.error !== null) {
+      return intervalResult;
+    }
+    next = intervalResult.next;
   } else if (mode === RepeatMode.CRON) {
     next = cronNext(row.cronExpression, base);
   } else {
     const minute = clockMinutes(row.scheduleTime);
     if (minute === null) {
-      return null;
+      return { next: null, error: null };
     }
     switch (mode) {
       case RepeatMode.DAILY:
@@ -714,14 +830,14 @@ function baseOccurrence(row: SyncRecurringTaskRow, mode: RepeatModeValue, base: 
         next = extendedNext(mode, row, base, minute);
         break;
       default:
-        return null;
+        return { next: null, error: null };
     }
   }
   if (next === null || !Number.isFinite(next.getTime()) || next.getTime() <= base.getTime()) {
-    return null;
+    return { next: null, error: null };
   }
   // 秒精度的存储值同样必须严格晚于基准。
-  return compareBusinessDateTime(formatDateTime(next), formatDateTime(base)) > 0 ? next : null;
+  return { next: compareBusinessDateTime(formatDateTime(next), formatDateTime(base)) > 0 ? next : null, error: null };
 }
 
 function endOfLocalDay(date: Date): Date {
@@ -744,14 +860,22 @@ function computeRawOccurrence(row: SyncRecurringTaskRow, base: Date): RawRecurri
     return { next: null, error: null };
   }
   const mode = parseRepeatMode(row.repeatMode);
-  let next = baseOccurrence(row, mode, base);
+  let result = baseOccurrence(row, mode, base);
+  if (result.error !== null) {
+    return { next: null, error: result.error };
+  }
+  let next = result.next;
   if (next !== null && skipNonWorkday(row, next)) {
     const limit = localDayIndex(base) + (isAnnualMode(mode) ? 30 : 2) * 366;
     while (next !== null && localDayIndex(next) <= limit) {
       if (isChinaWorkday(next)) {
         return { next: formatDateTime(next), error: null };
       }
-      next = baseOccurrence(row, mode, endOfLocalDay(next));
+      result = baseOccurrence(row, mode, endOfLocalDay(next));
+      if (result.error !== null) {
+        return { next: null, error: result.error };
+      }
+      next = result.next;
     }
     return { next: null, error: NO_WORKDAY_OCCURRENCE };
   }
@@ -775,13 +899,15 @@ export interface RepeatOptionsData {
   interval?: number;
   anchor?: string;
   advanceDays?: number;
+  advanceWorkday?: boolean;
   sinceYear?: number;
   workdayOnly?: boolean;
   todoOnTrigger?: boolean;
+  restPeriods?: RestPeriod[];
 }
 
-const RULE_KEYS: string[] = ['month', 'leap', 'includeLeap', 'interval', 'anchor', 'advanceDays', 'sinceYear',
-  'workdayOnly', 'todoOnTrigger'];
+const RULE_KEYS: string[] = ['month', 'leap', 'includeLeap', 'interval', 'anchor', 'advanceDays', 'advanceWorkday',
+  'sinceYear', 'workdayOnly', 'todoOnTrigger', 'restPeriods'];
 
 export const ADVANCE_DAYS_OPTIONS: number[] = [0, 1, 2, 3, 7, 14, 30];
 
@@ -830,6 +956,89 @@ function optionBoolean(value: Object | null | undefined): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+function cloneRestPeriods(periods: ReadonlyArray<RestPeriod> | undefined): RestPeriod[] {
+  if (periods === undefined || periods.length === 0) {
+    return [];
+  }
+  const result: RestPeriod[] = [];
+  for (const period of periods) {
+    result.push({ start: period.start, end: period.end });
+  }
+  return result;
+}
+
+function normalizeRestPeriods(periods: ReadonlyArray<RestPeriod> | undefined): RestPeriod[] {
+  if (periods === undefined || periods.length === 0) {
+    return [];
+  }
+  const normalized: RestPeriod[] = [];
+  for (const item of periods) {
+    const start = normalizeRecurringClock(item.start);
+    const end = normalizeRecurringClock(item.end);
+    if (start === null || end === null || start === end) {
+      continue;
+    }
+    normalized.push({ start: start, end: end });
+  }
+  normalized.sort((a: RestPeriod, b: RestPeriod): number =>
+    a.start !== b.start ? a.start.localeCompare(b.start) : a.end.localeCompare(b.end));
+  const deduped: RestPeriod[] = [];
+  for (const item of normalized) {
+    const prev = deduped.length > 0 ? deduped[deduped.length - 1] : null;
+    if (prev !== null && prev.start === item.start && prev.end === item.end) {
+      continue;
+    }
+    deduped.push(item);
+    if (deduped.length >= MAX_REST_PERIODS) {
+      break;
+    }
+  }
+  return deduped;
+}
+
+function validateRestPeriods(periods: ReadonlyArray<RestPeriod> | undefined): string | null {
+  if (periods === undefined || periods.length === 0) {
+    return null;
+  }
+  const seen = new Set<string>();
+  for (const item of periods) {
+    if (item.start.trim() === '' || item.end.trim() === '') {
+      return '请填写休息时段的开始和结束时间';
+    }
+    const start = normalizeRecurringClock(item.start);
+    const end = normalizeRecurringClock(item.end);
+    if (start === null || end === null) {
+      return '休息时段格式无效，应为 HH:MM';
+    }
+    if (start === end) {
+      return '休息时段的开始和结束不能相同';
+    }
+    seen.add(`${start}-${end}`);
+  }
+  return seen.size > MAX_REST_PERIODS ? `休息时段最多 ${MAX_REST_PERIODS} 段` : null;
+}
+
+function parseRawRestPeriods(value: Object | null | undefined): RestPeriod[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const items = value as Array<Object | null>;
+  const raw: RestPeriod[] = [];
+  for (const item of items) {
+    if (item === null || typeof item !== 'object') {
+      continue;
+    }
+    const record = item as Record<string, Object | null>;
+    const start = record['start'];
+    const end = record['end'];
+    if (typeof start === 'string' && typeof end === 'string') {
+      raw.push({ start: start, end: end });
+    }
+  }
+  const normalized = normalizeRestPeriods(raw);
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 export function parseRepeatOptions(raw: string | null | undefined): RepeatOptionsData {
   const data = readRepeatOptions(raw);
   if (data === null) {
@@ -845,9 +1054,11 @@ export function parseRepeatOptions(raw: string | null | undefined): RepeatOption
     interval: optionInteger(data['interval']),
     anchor: typeof anchor === 'string' ? anchor : undefined,
     advanceDays: optionInteger(data['advanceDays']),
+    advanceWorkday: optionBoolean(data['advanceWorkday']),
     sinceYear: optionInteger(data['sinceYear']),
     workdayOnly: optionBoolean(data['workdayOnly']),
-    todoOnTrigger: optionBoolean(data['todoOnTrigger'])
+    todoOnTrigger: optionBoolean(data['todoOnTrigger']),
+    restPeriods: parseRawRestPeriods(data['restPeriods'])
   };
 }
 
@@ -862,6 +1073,12 @@ export function serializeRepeatOptions(mode: RepeatModeValue, data: RepeatOption
   }
   if (supportsTodoOnTrigger(mode) && data.todoOnTrigger === true) {
     options.todoOnTrigger = true;
+  }
+  if (mode === RepeatMode.INTERVAL_RANGE) {
+    const rest = normalizeRestPeriods(data.restPeriods);
+    if (rest.length > 0) {
+      options.restPeriods = rest;
+    }
   }
   if (isAnnualMode(mode)) {
     options.month = data.month;
@@ -882,6 +1099,9 @@ export function serializeRepeatOptions(mode: RepeatModeValue, data: RepeatOption
   const advance = data.advanceDays ?? 0;
   if (inRange(advance, 1, maxAdvanceDays(mode, data.interval))) {
     options.advanceDays = advance;
+    if (data.advanceWorkday === true) {
+      options.advanceWorkday = true;
+    }
   }
   const fields: string[] = [];
   const encoded = JSON.stringify(options).slice(1, -1);
@@ -904,7 +1124,8 @@ export function recurringDraftNeedsRepeatOptions(draft: RecurringDraft): boolean
   return isExtendedRepeatMode(draft.repeatMode) || (draft.advanceDays ?? 0) > 0 ||
     (draft.sinceYear !== null && draft.sinceYear !== undefined) ||
     (draft.workdayOnly === true && supportsWorkdayOnly(draft.repeatMode)) ||
-    (draft.todoOnTrigger === true && supportsTodoOnTrigger(draft.repeatMode));
+    (draft.todoOnTrigger === true && supportsTodoOnTrigger(draft.repeatMode)) ||
+    (draft.repeatMode === RepeatMode.INTERVAL_RANGE && (draft.restPeriods?.length ?? 0) > 0);
 }
 
 function inheritDraftOptions(draft: RecurringDraft, row: SyncRecurringTaskRow, base: Date): RecurringDraft {
@@ -929,9 +1150,11 @@ function inheritDraftOptions(draft: RecurringDraft, row: SyncRecurringTaskRow, b
     anchorDate: draft.anchorDate ?? previous.anchorDate,
     anchorMonth: draft.anchorMonth ?? previous.anchorMonth,
     advanceDays: draft.advanceDays ?? previous.advanceDays,
+    advanceWorkday: draft.advanceWorkday ?? previous.advanceWorkday,
     sinceYear: draft.sinceYear === undefined ? previous.sinceYear : draft.sinceYear,
     workdayOnly: draft.workdayOnly ?? previous.workdayOnly,
-    todoOnTrigger: draft.todoOnTrigger ?? previous.todoOnTrigger
+    todoOnTrigger: draft.todoOnTrigger ?? previous.todoOnTrigger,
+    restPeriods: draft.restPeriods === undefined ? previous.restPeriods : cloneRestPeriods(draft.restPeriods)
   };
 }
 
@@ -1082,8 +1305,13 @@ export function upcomingRecurringTriggers(row: SyncRecurringTaskRow, count: numb
   const storedNext = parseBusinessDateTime(row.nextTrigger);
   let next: string | null;
   if (storedNext !== null && storedNext.getTime() > base.getTime() && !regularEnded(row, formatDate(storedNext))) {
-    next = skipNonWorkday(row, storedNext) ?
-      computeNextTrigger(row, endOfLocalDay(storedNext)) : formatDateTime(storedNext);
+    if (skipNonWorkday(row, storedNext)) {
+      next = computeNextTrigger(row, endOfLocalDay(storedNext));
+    } else if (isRestingTime(row, storedNext)) {
+      next = computeNextTrigger(row, storedNext);
+    } else {
+      next = formatDateTime(storedNext);
+    }
   } else {
     next = computeNextTrigger(row, cursor);
   }
@@ -1129,6 +1357,10 @@ export function firstRecurringTriggerInRange(row: SyncRecurringTaskRow, start: s
       next = computeNextTrigger(row, endOfLocalDay(date));
       continue;
     }
+    if (isRestingTime(row, date)) {
+      next = computeNextTrigger(row, date);
+      continue;
+    }
     const replaced = parseBusinessDateTime(temporary) !== null && compareBusinessDateTime(next, row.tempReplaces) === 0;
     if (!replaced && compareBusinessDateTime(next, start) >= 0) {
       return next;
@@ -1150,20 +1382,48 @@ export function formatRecurringAnniversary(row: SyncRecurringTaskRow, triggerAt:
   return year > since ? `第 ${year - since} 周年` : '';
 }
 
-export function computeRecurringAdvanceTrigger(row: SyncRecurringTaskRow, ref: Date = now()): string | null {
+function shiftAdvanceToWorkday(at: Date, days: number, maxDays: number,
+  isWorkday: (date: Date) => boolean = isChinaWorkday): Date {
+  const maxExtra = Math.max(0, maxDays - days);
+  for (let extra = 0; extra <= maxExtra; extra++) {
+    const candidate = addDays(at, -extra);
+    if (isWorkday(candidate)) {
+      return candidate;
+    }
+  }
+  return at;
+}
+
+export function previewRecurringAdvanceTrigger(row: SyncRecurringTaskRow,
+  isWorkday: (date: Date) => boolean = isChinaWorkday): string | null {
   const mode = parseRepeatMode(row.repeatMode);
   const next = parseBusinessDateTime(row.nextTrigger);
   if (row.deletedAt !== null || row.isPaused || !isKnownRepeatMode(mode) || next === null ||
-    next.getTime() <= ref.getTime() || regularEnded(row, formatDate(next)) || skipNonWorkday(row, next) ||
-    (parseBusinessDateTime(row.tempTrigger) !== null && compareBusinessDateTime(row.tempReplaces, row.nextTrigger) === 0)) {
+    regularEnded(row, formatDate(next)) || skipNonWorkday(row, next)) {
     return null;
   }
   const options = parseRepeatOptions(row.repeatOptions);
+  const max = maxAdvanceDays(mode, options.interval);
   const days = options.advanceDays ?? 0;
-  if (!inRange(days, 1, maxAdvanceDays(mode, options.interval))) {
+  if (!inRange(days, 1, max)) {
     return null;
   }
-  const triggerAt = formatDateTime(addDays(next, -days));
+  const raw = addDays(next, -days);
+  const shifted = options.advanceWorkday === true ? shiftAdvanceToWorkday(raw, days, max, isWorkday) : raw;
+  return formatDateTime(shifted);
+}
+
+export function computeRecurringAdvanceTrigger(row: SyncRecurringTaskRow, ref: Date = now(),
+  isWorkday: (date: Date) => boolean = isChinaWorkday): string | null {
+  const next = parseBusinessDateTime(row.nextTrigger);
+  if (next === null || next.getTime() <= ref.getTime() ||
+    (parseBusinessDateTime(row.tempTrigger) !== null && compareBusinessDateTime(row.tempReplaces, row.nextTrigger) === 0)) {
+    return null;
+  }
+  const triggerAt = previewRecurringAdvanceTrigger(row, isWorkday);
+  if (triggerAt === null) {
+    return null;
+  }
   return compareBusinessDateTime(triggerAt, row.updatedAt ?? row.createdAt) > 0 &&
     compareBusinessDateTime(triggerAt, row.nextTrigger) < 0 ? triggerAt : null;
 }
@@ -1198,6 +1458,10 @@ export function regularReminderWindow(row: SyncRecurringTaskRow, ref: Date, limi
       next = computeNextTrigger(row, endOfLocalDay(date));
       continue;
     }
+    if (isRestingTime(row, date)) {
+      next = computeNextTrigger(row, date);
+      continue;
+    }
     const replaced = temp !== null && compareBusinessDateTime(next, row.tempReplaces) === 0;
     if (!replaced && date.getTime() > boundary.getTime()) {
       if (isQuietTime(quietStart, quietEnd, date)) {
@@ -1221,14 +1485,18 @@ export function regularReminderWindow(row: SyncRecurringTaskRow, ref: Date, limi
       break;
     }
     // 高频间隔按原相位跳过已过期的整段，跨时段和工作日边界仍由规则引擎处理。
-    if (mode === RepeatMode.INTERVAL_RANGE && date.getTime() < boundary.getTime()) {
+    const hasRest = restPeriodsOf(row).length > 0;
+    if (mode === RepeatMode.INTERVAL_RANGE && date.getTime() < boundary.getTime() &&
+      (!hasRest || row.remainingCount === null)) {
       const step = Math.max(1, Math.trunc(row.intervalMinutes));
       const end = clockMinutes(row.endTime);
-      const bounded = end !== null || clockMinutes(row.startTime) !== null || isWorkdayOnlyRecurring(row);
+      const bounded = end !== null || clockMinutes(row.startTime) !== null || isWorkdayOnlyRecurring(row) || hasRest;
       const until = bounded ? Math.min(boundary.getTime(), atMinute(date, end ?? 1439).getTime()) : boundary.getTime();
       const skip = Math.floor((until - date.getTime()) / (step * 60000));
       if (skip > 0) {
-        remaining -= skip;
+        if (!hasRest) {
+          remaining -= skip;
+        }
         date = addMinutes(date, skip * step);
       }
     }

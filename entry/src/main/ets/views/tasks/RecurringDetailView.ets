@@ -9,23 +9,30 @@ import {
 } from '../../common/lunar';
 import {
   ADVANCE_DAYS_OPTIONS,
+  ADVANCE_WORKDAY_HINT,
   createDefaultRecurringDraft,
   describeRepeatMode,
   effectiveRecurringTrigger,
   formatRecurringAnniversary,
   formatRecurringEnd,
   formatRecurringRule,
+  formatRestPeriods,
   isRecurringEnded,
   MAX_REPEAT_COUNT,
+  MAX_REST_PERIODS,
   maxAdvanceDays,
   monthKeyOf,
+  nextRestPeriod,
   PreparedRecurringResult,
   prepareCreateRecurring,
   prepareUpdateRecurring,
+  previewRecurringAdvanceTrigger,
   RecurringDraft,
   recurringDraftFromRow,
   REPEAT_MODE_OPTIONS,
   RepeatModeOption,
+  REST_PERIODS_HINT,
+  RestPeriod,
   supportsTodoOnTrigger,
   supportsWorkdayOnly,
   TODO_ON_TRIGGER_HINT,
@@ -128,9 +135,12 @@ export struct RecurringDetailView {
   @Local anchorDate: string = '';
   @Local anchorMonth: string = '';
   @Local advanceDays: number = 0;
+  @Local advanceWorkday: boolean = false;
   @Local sinceYearText: string = '';
   @Local workdayOnly: boolean = false;
   @Local todoOnTrigger: boolean = false;
+  @Local restPeriods: RestPeriod[] = [];
+  @Local moreOptionsExpanded: boolean = false;
 
   @Local readOnlyUnknownMode: boolean = false;
   @Local unknownModeRaw: string = '';
@@ -177,9 +187,14 @@ export struct RecurringDetailView {
     this.anchorDate = draft.anchorDate ?? weekMondayOf(ref);
     this.anchorMonth = draft.anchorMonth ?? monthKeyOf(ref);
     this.advanceDays = draft.advanceDays ?? 0;
+    this.advanceWorkday = draft.advanceWorkday === true;
     this.sinceYearText = draft.sinceYear !== null && draft.sinceYear !== undefined ? `${draft.sinceYear}` : '';
     this.workdayOnly = draft.workdayOnly === true;
     this.todoOnTrigger = draft.todoOnTrigger === true;
+    this.restPeriods = (draft.restPeriods ?? []).map((item: RestPeriod): RestPeriod => {
+      return { start: item.start, end: item.end };
+    });
+    this.moreOptionsExpanded = this.restPeriods.length > 0 || this.workdayOnly || this.todoOnTrigger;
   }
 
   private getHolidayYearRangeText(): string {
@@ -328,9 +343,13 @@ export struct RecurringDetailView {
       anchorDate: this.anchorDate,
       anchorMonth: this.anchorMonth,
       advanceDays: safeAdvance,
+      advanceWorkday: this.advanceWorkday,
       sinceYear: isAnnual ? this.parseSinceYear() : null,
       workdayOnly: this.workdayOnly,
-      todoOnTrigger: this.todoOnTrigger
+      todoOnTrigger: this.todoOnTrigger,
+      restPeriods: this.restPeriods.map((item: RestPeriod): RestPeriod => {
+        return { start: item.start, end: item.end };
+      })
     };
   }
 
@@ -356,9 +375,11 @@ export struct RecurringDetailView {
       anchorDate: draft.anchorDate,
       anchorMonth: draft.anchorMonth,
       advanceDays: draft.advanceDays,
+      advanceWorkday: draft.advanceWorkday,
       sinceYear: draft.sinceYear,
       workdayOnly: draft.workdayOnly,
-      todoOnTrigger: draft.todoOnTrigger
+      todoOnTrigger: draft.todoOnTrigger,
+      restPeriods: draft.restPeriods
     };
     const existing = this.getExistingRow();
     if (existing !== null) {
@@ -374,6 +395,64 @@ export struct RecurringDetailView {
     const activeCopy = cloneRecurringRow(row);
     activeCopy.isPaused = false;
     return upcomingRecurringTriggers(activeCopy, 3);
+  }
+
+  private getAdvancePreviewTrigger(row: SyncRecurringTaskRow): string | null {
+    if (isRecurringEnded(row)) {
+      return null;
+    }
+    const activeCopy = cloneRecurringRow(row);
+    activeCopy.isPaused = false;
+    return previewRecurringAdvanceTrigger(activeCopy);
+  }
+
+  private addRestPeriod(): void {
+    if (!this.supportsRepeatOptions()) {
+      this.store.showToast('请先把服务端升级到 v3.2.0');
+      return;
+    }
+    if (this.restPeriods.length >= MAX_REST_PERIODS) {
+      this.store.showToast(`休息时段最多 ${MAX_REST_PERIODS} 段`);
+      return;
+    }
+    const next = nextRestPeriod(this.restPeriods);
+    this.restPeriods = this.restPeriods.concat([next]);
+  }
+
+  private updateRestPeriod(index: number, start: string, end: string): void {
+    const updated: RestPeriod[] = [];
+    for (let i = 0; i < this.restPeriods.length; i++) {
+      if (i === index) {
+        updated.push({ start: start, end: end });
+      } else {
+        updated.push({ start: this.restPeriods[i].start, end: this.restPeriods[i].end });
+      }
+    }
+    this.restPeriods = updated;
+  }
+
+  private removeRestPeriod(index: number): void {
+    const updated: RestPeriod[] = [];
+    for (let i = 0; i < this.restPeriods.length; i++) {
+      if (i !== index) {
+        updated.push({ start: this.restPeriods[i].start, end: this.restPeriods[i].end });
+      }
+    }
+    this.restPeriods = updated;
+  }
+
+  private getMoreOptionsSummary(): string {
+    const active: string[] = [];
+    if (this.repeatMode === RepeatMode.INTERVAL_RANGE && this.restPeriods.length > 0) {
+      active.push(`休息时段(${this.restPeriods.length})`);
+    }
+    if (supportsWorkdayOnly(this.repeatMode) && this.workdayOnly) {
+      active.push('仅法定工作日');
+    }
+    if (supportsTodoOnTrigger(this.repeatMode) && this.todoOnTrigger) {
+      active.push('生成待办');
+    }
+    return active.length > 0 ? active.join(' · ') : '未设置';
   }
 
   private formatTriggerWithWeekday(triggerAt: string): string {
@@ -1473,7 +1552,9 @@ export struct RecurringDetailView {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_title'))
         Blank()
-        Text(this.advanceDays > 0 ? `提前 ${this.advanceDays} 天再提醒一次` : '不提前')
+        Text(this.advanceDays > 0
+          ? `提前 ${this.advanceDays} 天${this.advanceWorkday ? '（避开非工作日）' : '再提醒一次'}`
+          : '不提前')
           .fontSize(12)
           .fontColor(this.advanceDays > 0 ? $r('app.color.semantic_warning_text') : $r('app.color.text_faint'))
       }
@@ -1500,6 +1581,34 @@ export struct RecurringDetailView {
           }, (days: number) => `adv-${days}`)
         }
         .width('100%')
+
+        if (this.advanceDays > 0) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('避开非工作日')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_title'))
+              Text(ADVANCE_WORKDAY_HINT)
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor($r('app.color.text_faint'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.advanceWorkday })
+              .selectedColor($r('app.color.semantic_warning'))
+              .onChange((isOn: boolean) => {
+                this.advanceWorkday = isOn;
+              })
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.bg_muted'))
+          .borderRadius(10)
+          .alignItems(VerticalAlign.Center)
+        }
 
         Text('到提前天数当天同一时刻先提醒一次，原定时间仍会正常提醒')
           .fontSize(12)
@@ -1594,6 +1703,14 @@ export struct RecurringDetailView {
             .fontColor($r('app.color.semantic_warning_text'))
             .width('100%')
         } else {
+          if (this.getAdvancePreviewTrigger(preview.row) !== null) {
+            Text(`下一次提前提醒：${this.formatTriggerWithWeekday(this.getAdvancePreviewTrigger(preview.row) as string)}`)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.semantic_warning_text'))
+              .width('100%')
+          }
+
           Text('接下来 3 次提醒：')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
@@ -1692,6 +1809,126 @@ export struct RecurringDetailView {
     .backgroundColor($r('app.color.bg_surface'))
     .borderRadius(16)
     .border({ width: 1, color: $r('app.color.border_subtle') })
+  }
+
+  @Builder
+  private buildRestPeriodsSection() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text('以下时段不提醒')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_title'))
+            if (!this.supportsRepeatOptions()) {
+              Text('需服务端 v3.2.0')
+                .fontSize(10)
+                .fontColor($r('app.color.semantic_warning_text'))
+                .backgroundColor($r('app.color.semantic_warning_soft'))
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(999)
+            }
+          }
+          Text(REST_PERIODS_HINT)
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor($r('app.color.text_faint'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.restPeriods.length < MAX_REST_PERIODS) {
+          Text('+ 添加')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.supportsRepeatOptions()
+              ? $r('app.color.brand_text')
+              : $r('app.color.text_faint'))
+            .backgroundColor(this.supportsRepeatOptions()
+              ? $r('app.color.brand_soft')
+              : $r('app.color.bg_muted'))
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .onClick(() => {
+              this.addRestPeriod();
+            })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+
+      if (this.restPeriods.length > 0) {
+        Column({ space: 8 }) {
+          ForEach(this.restPeriods, (period: RestPeriod, index: number) => {
+            Row({ space: 8 }) {
+              Text(period.start || '12:00')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.brand_text'))
+                .backgroundColor($r('app.color.brand_soft'))
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(8)
+                .onClick(() => {
+                  this.openTimePicker(period.start, 12, 0, (picked: string) => {
+                    this.updateRestPeriod(index, picked, period.end);
+                  });
+                })
+
+              Text('至')
+                .fontSize(12)
+                .fontColor($r('app.color.text_faint'))
+
+              Text(period.end || '14:00')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.brand_text'))
+                .backgroundColor($r('app.color.brand_soft'))
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(8)
+                .onClick(() => {
+                  this.openTimePicker(period.end, 14, 0, (picked: string) => {
+                    this.updateRestPeriod(index, period.start, picked);
+                  });
+                })
+
+              if (period.start > period.end) {
+                Text('跨午夜')
+                  .fontSize(10)
+                  .fontColor($r('app.color.semantic_violet_text'))
+                  .backgroundColor($r('app.color.semantic_violet_soft'))
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(999)
+              }
+
+              Blank()
+
+              Text('移除')
+                .fontSize(12)
+                .fontColor($r('app.color.semantic_danger_text'))
+                .padding({ left: 8, right: 4, top: 4, bottom: 4 })
+                .onClick(() => {
+                  this.removeRestPeriod(index);
+                })
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.bg_muted'))
+            .borderRadius(10)
+            .alignItems(VerticalAlign.Center)
+          }, (period: RestPeriod, index: number) => `rest-${index}-${period.start}-${period.end}`)
+        }
+        .width('100%')
+
+        if (formatRestPeriods(this.restPeriods).length > 0) {
+          Text(`当前：${formatRestPeriods(this.restPeriods)}（最多 ${MAX_REST_PERIODS} 段）`)
+            .fontSize(11)
+            .fontColor($r('app.color.text_faint'))
+            .width('100%')
+        }
+      }
+    }
+    .width('100%')
   }
 
   @Builder
@@ -1984,13 +2221,51 @@ export struct RecurringDetailView {
                   }
                 }
 
-                if (supportsWorkdayOnly(this.repeatMode)) {
-                  Divider().color($r('app.color.border_subtle'))
-                  this.buildWorkdayOnlySection();
-                }
-
                 Divider().color($r('app.color.border_subtle'))
-                this.buildTodoOnTriggerSection();
+
+                Row({ space: 8 }) {
+                  Text('更多选项')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_title'))
+                  Blank()
+                  if (!this.moreOptionsExpanded) {
+                    Text(this.getMoreOptionsSummary())
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_faint'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  Text(this.moreOptionsExpanded ? '收起 ▴' : '展开 ▾')
+                    .fontSize(12)
+                    .fontColor($r('app.color.brand_primary'))
+                }
+                .width('100%')
+                .padding({ top: 2, bottom: 2 })
+                .onClick(() => {
+                  this.moreOptionsExpanded = !this.moreOptionsExpanded;
+                })
+
+                if (this.moreOptionsExpanded) {
+                  Column({ space: 14 }) {
+                    if (this.repeatMode === RepeatMode.INTERVAL_RANGE) {
+                      this.buildRestPeriodsSection();
+                    }
+
+                    if (supportsWorkdayOnly(this.repeatMode)) {
+                      if (this.repeatMode === RepeatMode.INTERVAL_RANGE) {
+                        Divider().color($r('app.color.border_subtle'))
+                      }
+                      this.buildWorkdayOnlySection();
+                    }
+
+                    if (supportsTodoOnTrigger(this.repeatMode)) {
+                      Divider().color($r('app.color.border_subtle'))
+                      this.buildTodoOnTriggerSection();
+                    }
+                  }
+                  .width('100%')
+                }
 
                 this.buildPreviewBanner(this.getPreviewResult());
               }

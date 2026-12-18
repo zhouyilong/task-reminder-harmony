@@ -651,6 +651,33 @@ export struct MineView {
               Column() {
                 Row() {
                   Column({ space: 2 }) {
+                    Text('通知中显示消息内容')
+                      .fontSize(15)
+                      .fontColor($r('app.color.text_title'))
+                    Text('关闭时通知只显示会话名和“发来新消息”，不带正文与缩略图')
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.store.chatShowContent })
+                    .selectedColor($r('app.color.brand_primary'))
+                    .enabled(this.store.chatNotificationEnabled)
+                    .onChange((isOn: boolean) => {
+                      this.store.setChatShowContent(isOn).catch(() => {});
+                    })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+
+                Divider().color($r('app.color.border_subtle')).margin({ left: 16, right: 16 })
+              }
+            }
+
+            if (this.store.chatEnabled) {
+              Column() {
+                Row() {
+                  Column({ space: 2 }) {
                     Text('聊天特效')
                       .fontSize(15)
                       .fontColor($r('app.color.text_title'))

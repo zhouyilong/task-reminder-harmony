@@ -24,6 +24,7 @@ export default function kindsTest(): void {
       expect(isKnownReminderAction(ReminderAction.SNOOZED)).assertTrue();
       expect(isKnownRepeatMode(RepeatMode.CRON)).assertTrue();
       expect(isKnownChatConversationKind(ChatConversationKind.CHANNEL)).assertTrue();
+      expect(isKnownChatConversationKind(ChatConversationKind.TRANSFER)).assertTrue();
       expect(isKnownChatMessageType(ChatMessageType.TEXT)).assertTrue();
       expect(isKnownChatMessageType(ChatMessageType.IMAGE)).assertTrue();
       expect(isKnownChatMessageType(ChatMessageType.FILE)).assertTrue();

@@ -1,12 +1,13 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
-  computeNextTrigger, computeRecurringAdvanceTrigger, createDefaultRecurringDraft, formatRecurringAnniversary,
-  firstRecurringTriggerInRange, formatRecurringEnd, formatRecurringRule, isRecurringEnded, isTodoOnTriggerRecurring, isWorkdayOnlyRecurring,
-  maxAdvanceDays, monthKeyOf, parseRepeatOptions,
-  MAX_REPEAT_COUNT, PreparedRecurringResult, prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring,
-  REPEAT_MODE_OPTIONS, RecurringDraft, recurringDraftFromRow, recurringDraftNeedsRepeatOptions,
-  serializeRepeatOptions, supportsTodoOnTrigger, supportsWorkdayOnly, upcomingRecurringTriggers, validateRecurringDraft, weekMondayOf, WEEKDAY_MASK_ALL,
-  WEEKDAY_MASK_WORKDAYS, weekdaysToMask
+  computeNextTrigger, computeRecurringAdvanceTrigger, createDefaultRecurringDraft, effectiveRecurringTrigger,
+  firstRecurringTriggerInRange, formatRecurringAnniversary, formatRecurringEnd, formatRecurringRule, formatRestPeriods,
+  isAdvanceWorkdayRecurring, isRecurringEnded, isRestingTime, isTodoOnTriggerRecurring, isWorkdayOnlyRecurring,
+  MAX_REPEAT_COUNT, maxAdvanceDays, monthKeyOf, nextRestPeriod, parseRepeatOptions, PreparedRecurringResult,
+  prepareCreateRecurring, prepareResumeRecurring, prepareUpdateRecurring, previewRecurringAdvanceTrigger,
+  RecurringDraft, recurringDraftFromRow, recurringDraftNeedsRepeatOptions, regularReminderWindow, REPEAT_MODE_OPTIONS,
+  RestPeriod, serializeRepeatOptions, supportsTodoOnTrigger, supportsWorkdayOnly, upcomingRecurringTriggers,
+  validateRecurringDraft, WEEKDAY_MASK_ALL, WEEKDAY_MASK_WORKDAYS, weekdaysToMask, weekMondayOf
 } from '../main/ets/common/recurrence';
 import { RepeatMode, RepeatModeValue, TaskStatus, TaskType } from '../main/ets/models/kinds';
 import { createDefaultRecurringRow, SyncRecurringTaskRow } from '../main/ets/models/syncModels';
@@ -700,6 +701,112 @@ export default function recurringTest(): void {
         .assertEqual('{"future":1}');
       expect(supportsWorkdayOnly(RepeatMode.MONTHLY_LAST_WORKDAY)).assertFalse();
       expect(supportsWorkdayOnly('FUTURE')).assertFalse();
+    });
+
+    it('skipsIntervalOccurrencesInsideRestPeriodsWithoutChangingRhythm', 0, (): void => {
+      const base = new Date(2026, 11, 16, 7, 0);
+      const lunch: RestPeriod[] = [{ start: '12:00', end: '14:00' }];
+      const hourlyDraft = createDefaultRecurringDraft(base);
+      hourlyDraft.description = '喝水';
+      hourlyDraft.repeatMode = RepeatMode.INTERVAL_RANGE;
+      hourlyDraft.intervalMinutes = 60;
+      hourlyDraft.startTime = '08:00';
+      hourlyDraft.endTime = '17:30';
+      hourlyDraft.restPeriods = lunch;
+      expect(recurringDraftNeedsRepeatOptions(hourlyDraft)).assertTrue();
+      const hourly = requireRecurringRow(prepareCreateRecurring(hourlyDraft, base, RECURRING_ID));
+      expect(formatRecurringRule(hourly)).assertEqual('每 60 分钟（08:00 - 17:30，12:00 - 14:00 不提醒）');
+      const hourlyClocks = upcomingRecurringTriggers(hourly, 8, base)
+        .map((at: string): string => at.slice(11, 16));
+      expect(hourlyClocks.join(',')).assertEqual('08:00,09:00,10:00,11:00,14:00,15:00,16:00,17:00');
+      expect(computeNextTrigger(hourly, new Date(2026, 11, 16, 13, 50))).assertEqual('2026-12-16T14:50:00');
+
+      const every50Draft = createDefaultRecurringDraft(base);
+      every50Draft.description = '拉伸';
+      every50Draft.repeatMode = RepeatMode.INTERVAL_RANGE;
+      every50Draft.intervalMinutes = 50;
+      every50Draft.startTime = '08:00';
+      every50Draft.endTime = '17:30';
+      every50Draft.restPeriods = lunch;
+      const every50 = requireRecurringRow(prepareCreateRecurring(every50Draft, base, RECURRING_ID));
+      const every50Clocks = upcomingRecurringTriggers(every50, 9, base)
+        .map((at: string): string => at.slice(11, 16));
+      expect(every50Clocks.join(',')).assertEqual('08:00,08:50,09:40,10:30,11:20,14:40,15:30,16:20,17:10');
+
+      // 跨午夜、多段、相邻段与旧端写入落在休息时段时不触发
+      const overnightDraft = createDefaultRecurringDraft(base);
+      overnightDraft.description = '夜间休息';
+      overnightDraft.repeatMode = RepeatMode.INTERVAL_RANGE;
+      overnightDraft.intervalMinutes = 90;
+      overnightDraft.startTime = '';
+      overnightDraft.endTime = '';
+      overnightDraft.restPeriods = [{ start: '22:00', end: '07:00' }];
+      const overnight = requireRecurringRow(prepareCreateRecurring(overnightDraft, base, RECURRING_ID));
+      expect(computeNextTrigger(overnight, new Date(2026, 11, 16, 21, 0))).assertEqual('2026-12-17T07:30:00');
+
+      const stale = requireRecurringRow(prepareCreateRecurring(hourlyDraft, base, RECURRING_ID));
+      stale.nextTrigger = '2026-12-16T12:00:00';
+      expect(isRestingTime(stale, new Date(2026, 11, 16, 12, 0))).assertTrue();
+      expect(isRestingTime(stale, new Date(2026, 11, 16, 14, 0))).assertFalse();
+      expect(effectiveRecurringTrigger(stale)).assertNull();
+      expect(regularReminderWindow(stale, new Date(2026, 11, 16, 11, 50), 2).join(','))
+        .assertEqual('2026-12-16T14:00:00,2026-12-16T15:00:00');
+    });
+
+    it('validatesNormalizesAndRejectsFullCoverRestPeriods', 0, (): void => {
+      const base = new Date(2026, 11, 16, 10, 0);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '全覆盖';
+      draft.repeatMode = RepeatMode.INTERVAL_RANGE;
+      draft.intervalMinutes = 1;
+      draft.startTime = '08:00';
+      draft.endTime = '17:30';
+      draft.restPeriods = [{ start: '08:00', end: '18:00' }];
+      const fullCover = prepareCreateRecurring(draft, base, RECURRING_ID);
+      expect(fullCover.row).assertNull();
+      expect((fullCover.error ?? '').includes('全部落在休息时段')).assertTrue();
+
+      draft.restPeriods = [{ start: '12:00', end: '12:00' }];
+      expect(validateRecurringDraft(draft)).assertEqual('休息时段的开始和结束不能相同');
+
+      const multi: RestPeriod[] = [
+        { start: '18:00', end: '19:00' },
+        { start: '12:00:00', end: '14:00' },
+        { start: '12:00', end: '14:00' }
+      ];
+      const serialized = serializeRepeatOptions(RepeatMode.INTERVAL_RANGE, { restPeriods: multi }, '{"future":1}');
+      expect(serialized).assertEqual('{"restPeriods":[{"start":"12:00","end":"14:00"},{"start":"18:00","end":"19:00"}],"future":1}');
+      expect(formatRestPeriods(parseRepeatOptions(serialized).restPeriods ?? []))
+        .assertEqual('12:00 - 14:00、18:00 - 19:00 不提醒');
+      expect(serializeRepeatOptions(RepeatMode.DAILY, { restPeriods: multi }, serialized)).assertEqual('{"future":1}');
+      expect(nextRestPeriod([]).start).assertEqual('12:00');
+      expect(nextRestPeriod([{ start: '12:00', end: '14:00' }]).start).assertEqual('18:00');
+    });
+
+    it('shiftsAdvanceAlertBackToWorkdayWithinModeLimit', 0, (): void => {
+      const base = new Date(2026, 8, 10, 9, 0);
+      const draft = createDefaultRecurringDraft(base);
+      draft.description = '房贷';
+      draft.repeatMode = RepeatMode.MONTHLY;
+      draft.scheduleDay = 8;
+      draft.scheduleTime = '09:00';
+      draft.advanceDays = 1;
+      draft.advanceWorkday = true;
+      const row = requireRecurringRow(prepareCreateRecurring(draft, base, RECURRING_ID));
+      expect(row.nextTrigger).assertEqual('2026-10-08T09:00:00');
+      expect(isAdvanceWorkdayRecurring(row)).assertTrue();
+      expect(formatRecurringRule(row)).assertEqual('每月 8 日 09:00（提前 1 天，避开非工作日）');
+      // 2026-10-07 为国庆假期，往前跳过 10-01..10-07 落到 2026-09-30（周三）。
+      expect(previewRecurringAdvanceTrigger(row)).assertEqual('2026-09-30T09:00:00');
+      expect(computeRecurringAdvanceTrigger(row, base)).assertEqual('2026-09-30T09:00:00');
+
+      // 超过模式提前上限（每月 14 天）仍找不到工作日时回退原提前日
+      const neverWorkday = (): boolean => false;
+      expect(previewRecurringAdvanceTrigger(row, neverWorkday)).assertEqual('2026-10-07T09:00:00');
+
+      // 未设置 advanceDays 时不写入 advanceWorkday，且保留未知键
+      expect(serializeRepeatOptions(RepeatMode.MONTHLY, { advanceDays: 0, advanceWorkday: true }, '{"future":1}'))
+        .assertEqual('{"future":1}');
     });
   });
 }

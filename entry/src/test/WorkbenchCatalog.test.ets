@@ -128,16 +128,16 @@ export default function workbenchCatalogTest(): void {
     });
 
     it('filtersByRegisteredBuiltinKindAndProtocolVersion', 0, (): void => {
-      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.18');
+      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.22');
       expect(clientSupportsVersion('3.2.8', '3.2.8-beta')).assertTrue();
-      expect(clientSupportsVersion('3.2.18', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
-      expect(clientSupportsVersion('3.2.19', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
+      expect(clientSupportsVersion('3.2.22', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
+      expect(clientSupportsVersion('3.2.23', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
       expect(clientSupportsVersion('3.3.0', '4.0.0')).assertTrue();
       expect(clientSupportsVersion('next', '3.2.8')).assertTrue();
       expect(clientSupportsVersion(undefined, '')).assertTrue();
       const catalog = createBuiltinWorkbenchCatalog();
       catalog.apps[3].kind = 'link';
-      catalog.apps[4].minClientVersion = '3.2.19';
+      catalog.apps[4].minClientVersion = '3.2.23';
       catalog.apps[5].key = 'future-tool';
       expect(visibleWorkbenchApps(catalog.apps.reverse(), REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION)
         .map<string>((app: WorkbenchAppInfo): string => app.key).join(','))

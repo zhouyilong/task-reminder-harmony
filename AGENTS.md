@@ -119,6 +119,14 @@ ArkTS 为面向 ArkCompiler AOT 优化的严格静态类型语言，**禁止沿�
   - 背景色/底图容器使用 `.expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])`（扩展安全区的组件不设固定像素宽高，使用百分比）。
   - 顶部标题栏、底部导航栏与输入框通过窗口避让区（`window.getWindowAvoidArea` 监听 `TYPE_SYSTEM` / `TYPE_NAVIGATION_INDICATOR` / `TYPE_KEYBOARD`）或 `safeAreaPadding` 避让，防止内容被状态栏、挖孔区、底部小白条或软键盘遮挡。
 
+### 3.6 ArkUI 组件避坑约束
+- **`bindSheet` 半模态关闭按钮防重叠（高频踩坑）**：
+  - `bindSheet` 默认 `showClose: true`，系统会在半模态右上角悬浮绘制圆形 `×` 关闭按钮。
+  - 若 Sheet 内容顶部自行实现了操作栏/右侧按钮（如「完成」「保存」「取消」「关闭」等），**必须在 `SheetOptions` 中显式设置 `showClose: false`**，禁止让自绘按钮与系统 `×` 重叠。
+  - 若保留系统自带 `×` 按钮（`showClose` 未设为 `false`），则**严禁**在顶部右侧放置任何文字或按钮，且标题行必须预留右侧避让内边距（如 `.padding({ right: 44 })`）。
+- **单色 SVG 图标 `.fillColor()` 着色约束**：
+  - HarmonyOS `Image` 组件的 `.fillColor(...)` 仅对 SVG 的 `fill` 路径生效，**不会**改变 `stroke` 描边颜色。需要随主题或背景动态变色的 SVG 图标必须使用纯 `fill` 路径（如 `fill="#000000"` 配合 `fill-rule="evenodd"`），禁止使用 `fill="none" stroke="..."`。
+
 ---
 
 ## 4. 存储安全、网络通信与后台提醒机制

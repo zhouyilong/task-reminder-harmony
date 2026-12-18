@@ -112,7 +112,8 @@ export function parseRepeatMode(value: string): RepeatModeValue {
 export enum ChatConversationKind {
   DIRECT = 'direct',
   GROUP = 'group',
-  CHANNEL = 'channel'
+  CHANNEL = 'channel',
+  TRANSFER = 'transfer'
 }
 
 export type ChatConversationKindValue = string;
@@ -120,7 +121,8 @@ export type ChatConversationKindValue = string;
 export function isKnownChatConversationKind(value: ChatConversationKindValue): boolean {
   return value === ChatConversationKind.DIRECT ||
     value === ChatConversationKind.GROUP ||
-    value === ChatConversationKind.CHANNEL;
+    value === ChatConversationKind.CHANNEL ||
+    value === ChatConversationKind.TRANSFER;
 }
 
 export function parseChatConversationKind(value: string): ChatConversationKindValue {
