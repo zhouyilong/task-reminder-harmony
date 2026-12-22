@@ -103,12 +103,40 @@ export interface InventoryItem extends InventorySeqRow {
   updatedAt: string;
 }
 
+export interface InventoryPurchase extends InventorySeqRow {
+  itemId: string | null;
+  name: string;
+  categoryId: string | null;
+  quantity: number;
+  unit: string;
+  estPrice: number | null;
+  channel: string;
+  link: string;
+  locationId: string | null;
+  assigneeUserId: string | null;
+  needBy: string | null;
+  note: string;
+  source: string;
+  status: string;
+  receivedQuantity: number | null;
+  paidAmount: number | null;
+  purchaseDate: string | null;
+  receivedAt: string | null;
+  receivedBy: string | null;
+  receivedItemId: string | null;
+  createdBy: string | null;
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface InventorySnapshot {
   space: InventorySpace;
   members: InventoryMember[];
   locations: InventoryLocation[];
   categories: InventoryCategory[];
   items: InventoryItem[];
+  purchases?: InventoryPurchase[];
   seq: number;
 }
 
@@ -119,6 +147,7 @@ export interface InventoryMutation {
   locations?: InventoryLocation[];
   categories?: InventoryCategory[];
   items?: InventoryItem[];
+  purchases?: InventoryPurchase[];
 }
 
 export interface InventoryTrash {
@@ -358,3 +387,92 @@ export type InventorySortKey = 'updated' | 'created' | 'name' | 'expire' | 'quan
 export type InventoryTodoKind = 'expire' | 'warranty' | 'lent' | 'lowstock' | 'shopping';
 export type InventoryPhase = 'loading' | 'unsupported' | 'ready' | 'error';
 export type InventoryLocationDeleteMode = 'lift' | 'cascade';
+
+// ---------- 采购（v3.2.24） ----------
+
+export interface InventoryPurchaseCreateRequest {
+  id: string;
+  name: string;
+  itemId?: string | null;
+  categoryId?: string | null;
+  quantity?: number;
+  unit?: string;
+  estPrice?: number | null;
+  channel?: string;
+  link?: string;
+  locationId?: string | null;
+  assigneeUserId?: string | null;
+  needBy?: string | null;
+  note?: string;
+}
+
+export interface InventoryPurchasePatch {
+  name?: string;
+  itemId?: string | null;
+  categoryId?: string | null;
+  quantity?: number;
+  unit?: string;
+  estPrice?: number | null;
+  channel?: string;
+  link?: string;
+  locationId?: string | null;
+  assigneeUserId?: string | null;
+  needBy?: string | null;
+  note?: string;
+  paidAmount?: number | null;
+  purchaseDate?: string | null;
+}
+
+export interface InventoryReceiveEntry {
+  id: string;
+  quantity?: number | null;
+  paidAmount?: number | null;
+  expireDate?: string | null;
+  locationId?: string | null;
+}
+
+export interface InventoryReceiveRequest {
+  purchaseDate?: string | null;
+  entries: InventoryReceiveEntry[];
+}
+
+export type PurchaseGroupBy = 'category' | 'channel';
+
+export interface PurchaseDraft {
+  itemId?: string | null;
+  name: string;
+  quantity: number;
+  unit: string;
+  categoryId?: string | null;
+  locationId?: string | null;
+  estPrice?: number | null;
+}
+
+export interface PurchaseStats {
+  pending: number;
+  estimated: number;
+  monthSpent: number;
+}
+
+export interface PurchaseGroup {
+  key: string;
+  label: string;
+  purchases: InventoryPurchase[];
+}
+
+export interface PurchaseMonthGroup {
+  month: string;
+  label: string;
+  total: number;
+  purchases: InventoryPurchase[];
+}
+
+export interface PurchaseNeedByHint {
+  text: string;
+  late: boolean;
+}
+
+export interface PurchaseReceiveTarget {
+  merge: boolean;
+  item: InventoryItem | null;
+}

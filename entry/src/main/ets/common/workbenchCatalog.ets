@@ -31,9 +31,9 @@ export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
   {
     key: 'inventory',
     kind: WORKBENCH_APP_KIND_BUILTIN,
-    name: '物品收纳',
-    description: '记录东西放在哪，家人一起查找',
-    keywords: ['收纳', '物品', '找东西', '家庭', '到期', 'wpsn'],
+    name: '物品管理',
+    description: '东西放在哪、采购与库存，家人一起管理',
+    keywords: ['物品', '收纳', '采购', '购物', '补货', '找东西', '家庭', '到期', 'wpgl', 'wpsn'],
     category: 'life',
     icon: 'box',
     color: 'amber',

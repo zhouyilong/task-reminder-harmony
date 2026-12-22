@@ -5,7 +5,8 @@ import {
   InventoryCategoryPatch, InventoryChanges, InventoryCreateFamilyRequest, InventoryDissolveSpaceRequest,
   InventoryFileLookupRequest, InventoryIdsRequest, InventoryInvite, InventoryInviteRequest, InventoryItemCreateRequest,
   InventoryItemPatch, InventoryLocationCreateRequest, InventoryLocationDeleteMode, InventoryLocationPatch, InventoryMember,
-  InventoryMutation, InventoryRenameSpaceRequest, InventorySnapshot, InventorySpace, InventorySpaceList,
+  InventoryMutation, InventoryPurchaseCreateRequest, InventoryPurchasePatch, InventoryReceiveRequest,
+  InventoryRenameSpaceRequest, InventorySnapshot, InventorySpace, InventorySpaceList,
   InventoryTransferItemsRequest, InventoryTransferOwnerRequest, InventoryTrash, InventoryTrashPurgeRequest,
   InventoryUploadedFile, InventoryUserHit
 } from '../../models/inventoryModels';
@@ -176,6 +177,25 @@ export class InventoryService {
 
   transferItems(spaceId: string, request: InventoryTransferItemsRequest): Promise<InventoryMutation> {
     return this.postMutation(spaceId, '/items/transfer', request);
+  }
+
+  // ---------- 采购（v3.2.24） ----------
+
+  createPurchase(spaceId: string, request: InventoryPurchaseCreateRequest): Promise<InventoryMutation> {
+    return this.postMutation(spaceId, '/purchases', request);
+  }
+
+  async updatePurchase(spaceId: string, purchaseId: string, patch: InventoryPurchasePatch): Promise<InventoryMutation> {
+    return validateInventoryMutation(await this.api.patchJson<InventoryMutation>(
+      spacePath(spaceId) + '/purchases/' + segment(purchaseId), patch));
+  }
+
+  deletePurchases(spaceId: string, request: InventoryIdsRequest): Promise<InventoryMutation> {
+    return this.postMutation(spaceId, '/purchases/delete', request);
+  }
+
+  receivePurchases(spaceId: string, request: InventoryReceiveRequest): Promise<InventoryMutation> {
+    return this.postMutation(spaceId, '/purchases/receive', request);
   }
 
   async loadTrash(spaceId: string): Promise<InventoryTrash> {

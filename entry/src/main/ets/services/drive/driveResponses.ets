@@ -1,8 +1,12 @@
 import { chatThumbnailHash, isSha256Hex } from '../../common/chatFiles';
 import { DRIVE_KIND_FILE, DRIVE_KIND_FOLDER, DRIVE_MAX_CHAT_FILE_PAGE, DRIVE_MAX_NODES } from '../../common/constants';
+import { isValidDriveShareCode } from '../../common/driveShareLogic';
 import { parseUtcIso } from '../../common/time';
 import { ChatAttachment, ChatMessage, ChatSearchPage } from '../../models/chatModels';
-import { DriveEventPayload, DriveMutation, DriveNode, DriveSnapshot, DriveSpace } from '../../models/driveModels';
+import {
+  DriveEventPayload, DriveMutation, DriveNode, DriveShare, DriveSnapshot, DriveSpace, SharedContent, SharedInfo,
+  SharedNode
+} from '../../models/driveModels';
 import { isAttachmentMessageType } from '../../models/kinds';
 import { ApiError } from '../http/ApiClient';
 
@@ -154,4 +158,79 @@ export function parseDriveEvent(raw: string): DriveEventPayload | null {
     return null;
   }
   return null;
+}
+
+function validShare(share: DriveShare): boolean {
+  return !!share && validDriveId(share.id) && isValidDriveShareCode(share.code) &&
+    optionalText(share.url) && validDriveId(share.spaceKey) && typeof share.spaceName === 'string' &&
+    typeof share.title === 'string' && count(share.itemCount) && count(share.liveCount) &&
+    typeof share.folder === 'boolean' && optionalText(share.password) &&
+    (share.expiresAt === undefined || share.expiresAt === null || timestamp(share.expiresAt)) &&
+    timestamp(share.createdAt) && typeof share.status === 'string' &&
+    count(share.viewCount) && count(share.downloadCount) && count(share.saveCount);
+}
+
+export function validateDriveShare(share: DriveShare): DriveShare {
+  if (!validShare(share)) {
+    throw invalidResponse();
+  }
+  return share;
+}
+
+export function validateDriveShares(shares: DriveShare[]): DriveShare[] {
+  if (!Array.isArray(shares)) {
+    throw invalidResponse();
+  }
+  const seen = new Set<string>();
+  for (const share of shares) {
+    if (!validShare(share) || seen.has(share.id)) {
+      throw invalidResponse();
+    }
+    seen.add(share.id);
+  }
+  return shares;
+}
+
+function validSharedInfo(info: SharedInfo): boolean {
+  return !!info && isValidDriveShareCode(info.code) && typeof info.title === 'string' &&
+    typeof info.sharerName === 'string' && timestamp(info.createdAt) &&
+    (info.expiresAt === undefined || info.expiresAt === null || timestamp(info.expiresAt)) &&
+    typeof info.needsPassword === 'boolean' && typeof info.status === 'string';
+}
+
+function validSharedNode(node: SharedNode): boolean {
+  if (!node || !validDriveId(node.id) || !text(node.name) || !count(node.size) ||
+    (node.parentId !== undefined && node.parentId !== null && !validDriveId(node.parentId)) ||
+    typeof node.mime !== 'string' || typeof node.sha256 !== 'string' ||
+    !timestamp(node.updatedAt)) {
+    return false;
+  }
+  if (node.kind === DRIVE_KIND_FOLDER) {
+    return true;
+  }
+  if (node.kind !== DRIVE_KIND_FILE) {
+    return false;
+  }
+  if (node.sha256.length > 0 && !isSha256Hex(node.sha256)) {
+    return false;
+  }
+  if (node.thumbnailSha256 !== undefined && node.thumbnailSha256 !== null && !isSha256Hex(node.thumbnailSha256)) {
+    node.thumbnailSha256 = null;
+  }
+  return true;
+}
+
+export function validateSharedContent(content: SharedContent): SharedContent {
+  if (!content || !validSharedInfo(content.info) || !Array.isArray(content.nodes) ||
+    content.nodes.length > DRIVE_MAX_NODES || typeof content.token !== 'string' || content.token.length === 0) {
+    throw invalidResponse();
+  }
+  const seen = new Set<string>();
+  for (const node of content.nodes) {
+    if (!validSharedNode(node) || seen.has(node.id)) {
+      throw invalidResponse();
+    }
+    seen.add(node.id);
+  }
+  return content;
 }

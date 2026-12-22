@@ -412,21 +412,21 @@ export function inventoryTodoTitle(entry: InventoryReminderEntry): string {
   const name = entry.item.name;
   switch (entry.kind) {
     case 'expire':
-      return (entry.days ?? 0) < 0 ? `[收纳] ${name} 已过期` : `[收纳] ${name} 到期（${entry.date}）`;
+      return (entry.days ?? 0) < 0 ? `[物品] ${name} 已过期` : `[物品] ${name} 到期（${entry.date}）`;
     case 'warranty':
-      return `[收纳] ${name} 保修到期（${entry.date}）`;
+      return `[物品] ${name} 保修到期（${entry.date}）`;
     case 'lent':
-      return `[收纳] 找 ${entry.item.lentTo ?? '对方'} 要回 ${name}`;
+      return `[物品] 找 ${entry.item.lentTo ?? '对方'} 要回 ${name}`;
     case 'lowstock':
-      return `[收纳] 补货：${name}`;
+      return `[物品] 补货：${name}`;
     default:
-      return `[收纳] ${name}`;
+      return `[物品] ${name}`;
   }
 }
 
 export function buildInventoryShoppingList(items: InventoryItem[], today: string = todayYmd()): InventoryShoppingList {
   return {
-    title: `[收纳] 购物清单（${today.slice(5).replace('-', '/')}）`,
+    title: `[物品] 购物清单（${today.slice(5).replace('-', '/')}）`,
     content: items.map<string>((item: InventoryItem): string =>
       `- [ ] ${item.name}${item.unit ? `（${item.unit}）` : ''}`).join('\n')
   };

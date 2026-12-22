@@ -1,8 +1,8 @@
 import { isSha256Hex } from '../../common/chatFiles';
 import {
   InventoryActivity, InventoryActivityPage, InventoryCategory, InventoryInvite, InventoryItem, InventoryLocation,
-  InventoryMember, InventoryMutation, InventoryPhoto, InventorySnapshot, InventorySpace, InventorySpaceList,
-  InventoryTrash, InventoryUserHit
+  InventoryMember, InventoryMutation, InventoryPhoto, InventoryPurchase, InventorySnapshot, InventorySpace,
+  InventorySpaceList, InventoryTrash, InventoryUserHit
 } from '../../models/inventoryModels';
 import { ApiError } from '../http/ApiClient';
 
@@ -89,6 +89,21 @@ function validActivity(activity: InventoryActivity | null): boolean {
     typeof activity.targetName === 'string' && typeof activity.summary === 'string' && typeof activity.createdAt === 'string';
 }
 
+function validPurchase(purchase: InventoryPurchase | null): boolean {
+  return !!purchase && validId(purchase.id) && nullableString(purchase.itemId) && typeof purchase.name === 'string' &&
+    nullableString(purchase.categoryId) && Number.isFinite(purchase.quantity) && typeof purchase.unit === 'string' &&
+    nullableNumber(purchase.estPrice) && typeof purchase.channel === 'string' && typeof purchase.link === 'string' &&
+    nullableString(purchase.locationId) && nullableString(purchase.assigneeUserId) &&
+    nullableString(purchase.needBy) && typeof purchase.note === 'string' && typeof purchase.source === 'string' &&
+    typeof purchase.status === 'string' && nullableNumber(purchase.receivedQuantity) &&
+    nullableNumber(purchase.paidAmount) && nullableString(purchase.purchaseDate) &&
+    nullableString(purchase.receivedAt) && nullableString(purchase.receivedBy) &&
+    nullableString(purchase.receivedItemId) && validSeq(purchase.seq) &&
+    nullableString(purchase.createdBy) && nullableString(purchase.updatedBy) &&
+    typeof purchase.createdAt === 'string' && typeof purchase.updatedAt === 'string' &&
+    nullableString(purchase.deletedAt);
+}
+
 export function validateInventorySpace(space: InventorySpace): InventorySpace {
   if (!validSpace(space)) {
     throw invalidResponse();
@@ -127,7 +142,8 @@ export function validateInventoryUsers(users: InventoryUserHit[]): InventoryUser
 export function validateInventorySnapshot(snapshot: InventorySnapshot, spaceId: string): InventorySnapshot {
   if (!snapshot || !validSpace(snapshot.space) || snapshot.space.id !== spaceId || !validSeq(snapshot.seq) ||
     !validRows<InventoryMember>(snapshot.members, validMember) || !validRows<InventoryLocation>(snapshot.locations, validLocation) ||
-    !validRows<InventoryCategory>(snapshot.categories, validCategory) || !validRows<InventoryItem>(snapshot.items, validItem)) {
+    !validRows<InventoryCategory>(snapshot.categories, validCategory) || !validRows<InventoryItem>(snapshot.items, validItem) ||
+    (snapshot.purchases !== undefined && !validRows<InventoryPurchase>(snapshot.purchases, validPurchase))) {
     throw invalidResponse();
   }
   return snapshot;
@@ -137,7 +153,8 @@ export function validateInventoryMutation(mutation: InventoryMutation): Inventor
   if (!mutation || !validSeq(mutation.seq) ||
     (mutation.locations !== undefined && !validRows<InventoryLocation>(mutation.locations, validLocation)) ||
     (mutation.categories !== undefined && !validRows<InventoryCategory>(mutation.categories, validCategory)) ||
-    (mutation.items !== undefined && !validRows<InventoryItem>(mutation.items, validItem))) {
+    (mutation.items !== undefined && !validRows<InventoryItem>(mutation.items, validItem)) ||
+    (mutation.purchases !== undefined && !validRows<InventoryPurchase>(mutation.purchases, validPurchase))) {
     throw invalidResponse();
   }
   return mutation;

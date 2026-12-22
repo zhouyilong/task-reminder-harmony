@@ -116,3 +116,87 @@ export interface DriveUploadItem {
   progress: number | null;
   error: string;
 }
+
+// ---------- 微盘分享（v3.2.23） ----------
+
+export type DriveShareStatus = 'active' | 'expired' | 'invalid';
+
+export interface DriveShare {
+  id: string;
+  code: string;
+  url?: string | null;
+  spaceKey: string;
+  spaceName: string;
+  title: string;
+  itemCount: number;
+  liveCount: number;
+  folder: boolean;
+  password?: string | null;
+  expiresAt?: string | null;
+  createdAt: string;
+  status: string;
+  viewCount: number;
+  downloadCount: number;
+  saveCount: number;
+}
+
+export interface CreateDriveShareRequest {
+  ids: string[];
+  expiresInDays: number | null;
+  password: string | null;
+}
+
+// 省略字段表示不改，显式 null 表示改为永久 / 取消提取码。
+export interface UpdateDriveShareRequest {
+  expiresInDays?: number | null;
+  password?: string | null;
+}
+
+export interface DriveShareIds {
+  ids: string[];
+}
+
+export interface ShareUnlockRequest {
+  password: string | null;
+}
+
+export interface SharedInfo {
+  code: string;
+  title: string;
+  sharerName: string;
+  createdAt: string;
+  expiresAt?: string | null;
+  needsPassword: boolean;
+  status: string;
+}
+
+export interface SharedNode {
+  id: string;
+  parentId?: string | null;
+  kind: 'folder' | 'file';
+  name: string;
+  size: number;
+  mime: string;
+  sha256: string;
+  thumbnailSha256?: string | null;
+  updatedAt: string;
+}
+
+export interface SharedContent {
+  info: SharedInfo;
+  nodes: SharedNode[];
+  token: string;
+  own?: boolean;
+}
+
+export interface SaveDriveShareRequest {
+  code: string;
+  password: string | null;
+  ids: string[];
+  parentId: string | null;
+}
+
+export interface ParsedShareLink {
+  code: string;
+  password: string;
+}

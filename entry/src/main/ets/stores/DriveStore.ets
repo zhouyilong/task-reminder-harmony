@@ -1,12 +1,14 @@
 import { AppStorageV2 } from '@kit.ArkUI';
 import { calculateUploadProgress, canFallbackToOriginal, ChatFileDownload, chatFileDownload } from '../common/chatFiles';
-import { CHAT_FEATURE_DRIVE, DRIVE_PERSONAL_KEY } from '../common/constants';
+import { CHAT_FEATURE_DRIVE, CHAT_FEATURE_DRIVE_SHARE, DRIVE_PERSONAL_KEY } from '../common/constants';
 import { isDriveImageNode, normalizeDriveNodeFileName, splitDriveBatches, validateDriveNodeName } from '../common/driveLogic';
+import { isSharedImageNode, sharedNodeToAttachment } from '../common/driveShareLogic';
 import { Logger } from '../common/logger';
 import { ChatAttachment, ChatSearchPage, PendingChatAttachment } from '../models/chatModels';
 import {
-  DriveChatFileQuery, DriveEventPayload, DriveImportSource, DriveMutation, DriveNode, DrivePhase, DriveSnapshot,
-  DriveSpace, DriveUploadItem
+  CreateDriveShareRequest, DriveChatFileQuery, DriveEventPayload, DriveImportSource, DriveMutation, DriveNode, DrivePhase,
+  DriveShare, DriveSnapshot, DriveSpace, DriveUploadItem, SaveDriveShareRequest, SharedContent, SharedNode,
+  UpdateDriveShareRequest
 } from '../models/driveModels';
 import { AppRuntime, DriveRuntime } from '../services/AppRuntime';
 import { DriveService } from '../services/drive/DriveService';
@@ -70,6 +72,15 @@ export class DriveStore {
   private supported(): boolean {
     const prefs = this.runtime.getPrefs().getSnapshot();
     return this.runtime.hasActiveAccount() && prefs.chatEnabled && prefs.chatFeatures.includes(CHAT_FEATURE_DRIVE);
+  }
+
+  canShare(): boolean {
+    const prefs = this.runtime.getPrefs().getSnapshot();
+    return this.supported() && prefs.chatFeatures.includes(CHAT_FEATURE_DRIVE_SHARE);
+  }
+
+  getServerUrl(): string {
+    return this.runtime.getPrefs().getSnapshot().serverUrl;
   }
 
   private requireCurrent(epoch: number): void {
@@ -406,6 +417,94 @@ export class DriveStore {
 
   async ensureNodeFile(spaceKey: string, node: DriveNode): Promise<string> {
     return this.download(spaceKey, node.id, chatFileDownload(requireFile(node)));
+  }
+
+  // ---------- 微盘分享（v3.2.23） ----------
+
+  async createShare(key: string, ids: string[], expiresInDays: number | null,
+    password: string | null): Promise<DriveShare> {
+    const req: CreateDriveShareRequest = {
+      ids: ids,
+      expiresInDays: expiresInDays,
+      password: password
+    };
+    return this.request<DriveShare>((service: DriveService) => service.createShare(key, req));
+  }
+
+  async listShares(): Promise<DriveShare[]> {
+    return this.request<DriveShare[]>((service: DriveService) => service.listShares());
+  }
+
+  async updateShare(id: string, patch: UpdateDriveShareRequest): Promise<DriveShare> {
+    return this.request<DriveShare>((service: DriveService) => service.updateShare(id, patch));
+  }
+
+  async cancelShares(ids: string[]): Promise<void> {
+    for (const batch of splitDriveBatches(ids)) {
+      await this.request<void>((service: DriveService) => service.cancelShares({ ids: batch }));
+    }
+  }
+
+  async openShared(code: string, password: string): Promise<SharedContent> {
+    const trimmed = password.trim().toLowerCase();
+    return this.request<SharedContent>((service: DriveService) =>
+      service.openShared(code, { password: trimmed.length > 0 ? trimmed : null }));
+  }
+
+  async saveShared(key: string, parentId: string | null, code: string, password: string,
+    ids: string[]): Promise<DriveMutation> {
+    const trimmed = password.trim().toLowerCase();
+    const req: SaveDriveShareRequest = {
+      code: code,
+      password: trimmed.length > 0 ? trimmed : null,
+      ids: ids,
+      parentId: parentId
+    };
+    return this.write(key, (service: DriveService) => service.saveShared(key, req));
+  }
+
+  async resolveSharedImageHash(code: string, token: string, node: SharedNode,
+    preferThumbnail: boolean): Promise<string> {
+    const epoch = this.epoch;
+    this.requireCurrent(epoch);
+    if (!isSharedImageNode(node)) {
+      throw new ApiError(0, 'not_image', '该文件不支持图片预览');
+    }
+    const attachment = sharedNodeToAttachment(node);
+    const target = chatFileDownload(attachment, preferThumbnail);
+    if (target.thumbnail && (this.getCachedFilePath(target.sha256) || !this.getCachedFilePath(attachment.sha256))) {
+      try {
+        await this.downloadShared(code, token, node.id, target);
+        return target.sha256;
+      } catch (error) {
+        this.requireCurrent(epoch);
+        if (!(error instanceof ApiError) || !canFallbackToOriginal(error.statusCode, error.code)) {
+          throw error as Error;
+        }
+      }
+    }
+    await this.ensureSharedNodeFile(code, token, node);
+    return attachment.sha256;
+  }
+
+  async ensureSharedNodeFile(code: string, token: string, node: SharedNode): Promise<string> {
+    if (node.kind !== 'file' || node.sha256.length === 0) {
+      throw new ApiError(404, 'drive_file_unavailable', '分享文件已被清理或删除');
+    }
+    return this.downloadShared(code, token, node.id, chatFileDownload(sharedNodeToAttachment(node)));
+  }
+
+  private async downloadShared(code: string, token: string, nodeId: string,
+    target: ChatFileDownload): Promise<string> {
+    const epoch = this.epoch;
+    this.requireCurrent(epoch);
+    const cached = this.getCachedFilePath(target.sha256);
+    const path = await this.runtime.getChatFileManager().ensureSharedNodeFile(code, token, nodeId, target);
+    this.requireCurrent(epoch);
+    if (!cached) {
+      this.fileCacheRevision++;
+    }
+    return path;
   }
 
   private async download(key: string, nodeId: string, target: ChatFileDownload): Promise<string> {

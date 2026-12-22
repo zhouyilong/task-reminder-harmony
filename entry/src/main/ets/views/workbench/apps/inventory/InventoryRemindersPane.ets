@@ -8,7 +8,14 @@ import {
   todayYmd
 } from '../../../../common/inventoryLogic';
 import {
+  pendingPurchaseItemIds,
+  restockPurchaseCandidates,
+  restockPurchaseDraft
+} from '../../../../common/inventoryPurchaseLogic';
+import { generateUuidV4 } from '../../../../common/time';
+import {
   InventoryItem,
+  InventoryPurchaseCreateRequest,
   InventoryReminderEntry,
   InventoryReminderGroups,
   InventoryTodoRequest
@@ -137,6 +144,74 @@ export struct InventoryRemindersPane {
     } catch (error) {
       this.appStore.showToast((error as Error).message || '生成购物清单失败');
     }
+  }
+
+  private async addItemToPurchase(item: InventoryItem): Promise<void> {
+    if (this.busyId.length > 0 || this.invStore.isReadonly()) {
+      return;
+    }
+    this.busyId = item.id;
+    try {
+      const draft = restockPurchaseDraft(item);
+      const req: InventoryPurchaseCreateRequest = {
+        id: generateUuidV4(),
+        name: draft.name,
+        itemId: draft.itemId ?? null,
+        categoryId: draft.categoryId ?? null,
+        quantity: draft.quantity,
+        unit: draft.unit,
+        estPrice: draft.estPrice ?? null,
+        locationId: draft.locationId ?? null
+      };
+      await this.invStore.createPurchase(req);
+      this.appStore.showToast(`已将「${item.name}」加入采购清单`);
+    } catch (error) {
+      this.appStore.showToast((error as Error).message || '加入采购清单失败');
+    } finally {
+      this.busyId = '';
+    }
+  }
+
+  private async addAllMissingToPurchase(): Promise<void> {
+    if (this.busyId.length > 0 || this.invStore.isReadonly()) {
+      return;
+    }
+    const candidates = restockPurchaseCandidates(this.invStore.items, this.invStore.purchases);
+    if (candidates.length === 0) {
+      return;
+    }
+    this.busyId = '__batch__';
+    let added = 0;
+    try {
+      for (const item of candidates) {
+        const draft = restockPurchaseDraft(item);
+        const req: InventoryPurchaseCreateRequest = {
+          id: generateUuidV4(),
+          name: draft.name,
+          itemId: draft.itemId ?? null,
+          categoryId: draft.categoryId ?? null,
+          quantity: draft.quantity,
+          unit: draft.unit,
+          estPrice: draft.estPrice ?? null,
+          locationId: draft.locationId ?? null
+        };
+        await this.invStore.createPurchase(req);
+        added++;
+      }
+      this.appStore.showToast(`已将 ${added} 项加入采购清单`);
+    } catch (error) {
+      this.appStore.showToast((error as Error).message || '加入采购清单失败');
+    } finally {
+      this.busyId = '';
+    }
+  }
+
+  private isInPurchaseList(itemId: string): boolean {
+    return pendingPurchaseItemIds(this.invStore.purchases).has(itemId);
+  }
+
+  private getRestockCandidateCount(): number {
+    return restockPurchaseCandidates(this.invStore.items, this.invStore.purchases).length;
   }
 
   private entrySubtitle(entry: InventoryReminderEntry): string {
@@ -323,29 +398,46 @@ export struct InventoryRemindersPane {
                     .fontWeight(FontWeight.Bold)
                     .fontColor($r('app.color.semantic_warning_text'))
                   Blank()
-                  Button(`生成购物清单（${this.selectedShoppingItems().length}）`)
-                    .type(ButtonType.Capsule)
-                    .height(30)
-                    .fontSize(11)
-                    .fontColor($r('app.color.text_on_brand'))
-                    .backgroundColor($r('app.color.brand_primary'))
-                    .enabled(this.selectedShoppingItems().length > 0)
-                    .onClick(() => {
-                      this.createShoppingListTodo();
-                    })
+                  if (this.appStore.canUseInventoryPurchase) {
+                    if (!this.invStore.isReadonly() && this.getRestockCandidateCount() > 0) {
+                      Button(`全部加入采购（${this.getRestockCandidateCount()}）`)
+                        .type(ButtonType.Capsule)
+                        .height(30)
+                        .fontSize(11)
+                        .fontColor($r('app.color.text_on_brand'))
+                        .backgroundColor($r('app.color.brand_primary'))
+                        .enabled(this.busyId.length === 0)
+                        .onClick(() => {
+                          this.addAllMissingToPurchase().catch(() => {});
+                        })
+                    }
+                  } else {
+                    Button(`生成购物清单（${this.selectedShoppingItems().length}）`)
+                      .type(ButtonType.Capsule)
+                      .height(30)
+                      .fontSize(11)
+                      .fontColor($r('app.color.text_on_brand'))
+                      .backgroundColor($r('app.color.brand_primary'))
+                      .enabled(this.selectedShoppingItems().length > 0)
+                      .onClick(() => {
+                        this.createShoppingListTodo();
+                      })
+                  }
                 }
                 .width('100%')
 
                 ForEach(this.getGroups().lowStock, (entry: InventoryReminderEntry) => {
                   Row({ space: 8 }) {
-                    Checkbox()
-                      .select(!this.uncheckedLowStock.includes(entry.item.id))
-                      .selectedColor($r('app.color.brand_primary'))
-                      .width(18)
-                      .height(18)
-                      .onChange(() => {
-                        this.toggleShoppingItem(entry.item.id);
-                      })
+                    if (!this.appStore.canUseInventoryPurchase) {
+                      Checkbox()
+                        .select(!this.uncheckedLowStock.includes(entry.item.id))
+                        .selectedColor($r('app.color.brand_primary'))
+                        .width(18)
+                        .height(18)
+                        .onChange(() => {
+                          this.toggleShoppingItem(entry.item.id);
+                        })
+                    }
 
                     Column({ space: 2 }) {
                       Text(entry.item.name)
@@ -365,6 +457,28 @@ export struct InventoryRemindersPane {
                     .onClick(() => {
                       this.onOpenItem(entry.item.id);
                     })
+
+                    if (this.appStore.canUseInventoryPurchase) {
+                      if (this.isInPurchaseList(entry.item.id)) {
+                        Text('已在采购清单')
+                          .fontSize(11)
+                          .fontColor($r('app.color.semantic_success_text'))
+                          .backgroundColor($r('app.color.semantic_success_soft'))
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                          .borderRadius(999)
+                      } else if (!this.invStore.isReadonly()) {
+                        Button('加入采购')
+                          .type(ButtonType.Capsule)
+                          .height(28)
+                          .fontSize(11)
+                          .fontColor($r('app.color.brand_text'))
+                          .backgroundColor($r('app.color.brand_soft'))
+                          .enabled(this.busyId.length === 0)
+                          .onClick(() => {
+                            this.addItemToPurchase(entry.item).catch(() => {});
+                          })
+                      }
+                    }
 
                     Row({ space: 6 }) {
                       Button('−')
@@ -400,7 +514,7 @@ export struct InventoryRemindersPane {
                   .backgroundColor($r('app.color.bg_surface'))
                   .borderRadius(12)
                   .border({ width: 1, color: $r('app.color.border_subtle') })
-                }, (entry: InventoryReminderEntry) => `low-${entry.item.id}-${entry.item.quantity}-${!this.uncheckedLowStock.includes(entry.item.id)}`)
+                }, (entry: InventoryReminderEntry) => `low-${entry.item.id}-${entry.item.quantity}-${this.invStore.dataVersion}-${!this.uncheckedLowStock.includes(entry.item.id)}`)
               }
               .width('100%')
             }
@@ -420,7 +534,7 @@ export struct InventoryRemindersPane {
               .width('100%')
             }
 
-            Text('“加入待办”会写入你的个人待办（标签：收纳，截止为当天 17:30），同一物品同一日期多端不会重复生成。')
+            Text('“加入待办”会写入你的个人待办（标签：物品，截止为当天 17:30），同一物品同一日期多端不会重复生成。')
               .fontSize(11)
               .lineHeight(16)
               .fontColor($r('app.color.text_faint'))

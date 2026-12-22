@@ -7,12 +7,22 @@ import {
   isInventoryLowStock,
   todayYmd
 } from '../../../../common/inventoryLogic';
+import {
+  formatPurchaseMoney,
+  itemPurchaseAverageUnitPrice,
+  itemPurchaseHistory,
+  pendingPurchaseItemIds,
+  purchaseUnitPrice,
+  restockPurchaseDraft
+} from '../../../../common/inventoryPurchaseLogic';
 import { formatChatTimestamp, generateUuidV4 } from '../../../../common/time';
 import {
   InventoryActivity,
   InventoryItem,
   InventoryItemCreateRequest,
   InventoryPhoto,
+  InventoryPurchase,
+  InventoryPurchaseCreateRequest,
   InventoryReminderEntry,
   InventorySpace,
   InventoryTodoRequest,
@@ -226,7 +236,7 @@ export struct InventoryItemDetailSheet {
         itemId: item.id,
         kind: 'lowstock',
         date: today,
-        title: `[收纳] ${item.name}`,
+        title: `[物品] ${item.name}`,
         content: `位置：${this.invStore.getLocationPath(item.locationId)}`
       };
     try {
@@ -241,6 +251,40 @@ export struct InventoryItemDetailSheet {
 
   private otherSpaces(): InventorySpace[] {
     return this.invStore.spaces.filter((s: InventorySpace): boolean => s.id !== this.invStore.currentSpaceId);
+  }
+
+  private isInPurchaseList(itemId: string): boolean {
+    return pendingPurchaseItemIds(this.invStore.purchases).has(itemId);
+  }
+
+  private getPurchaseHistory(itemId: string): InventoryPurchase[] {
+    return itemPurchaseHistory(this.invStore.purchases, itemId);
+  }
+
+  private async addToPurchase(item: InventoryItem): Promise<void> {
+    if (this.busy || this.invStore.isReadonly()) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const draft = restockPurchaseDraft(item);
+      const req: InventoryPurchaseCreateRequest = {
+        id: generateUuidV4(),
+        name: draft.name,
+        itemId: draft.itemId ?? null,
+        categoryId: draft.categoryId ?? null,
+        quantity: draft.quantity,
+        unit: draft.unit,
+        estPrice: draft.estPrice ?? null,
+        locationId: draft.locationId ?? null
+      };
+      await this.invStore.createPurchase(req);
+      this.appStore.showToast(`已将「${item.name}」加入采购清单`);
+    } catch (error) {
+      this.appStore.showToast((error as Error).message || '加入采购清单失败');
+    } finally {
+      this.busy = false;
+    }
   }
 
   @Builder
@@ -545,6 +589,24 @@ export struct InventoryItemDetailSheet {
 
             // 快捷动作按钮组
             Flex({ wrap: FlexWrap.Wrap }) {
+              if (this.appStore.canUseInventoryPurchase && !this.invStore.isReadonly()) {
+                Button(this.isInPurchaseList(this.getItem()!.id) ? '已在采购清单' : '加入采购')
+                  .type(ButtonType.Capsule)
+                  .height(34)
+                  .fontSize(12)
+                  .fontColor(this.isInPurchaseList(this.getItem()!.id)
+                    ? $r('app.color.semantic_success_text')
+                    : $r('app.color.text_on_brand'))
+                  .backgroundColor(this.isInPurchaseList(this.getItem()!.id)
+                    ? $r('app.color.semantic_success_soft')
+                    : $r('app.color.brand_primary'))
+                  .margin({ right: 8, bottom: 8 })
+                  .enabled(!this.busy && !this.isInPurchaseList(this.getItem()!.id))
+                  .onClick(() => {
+                    this.addToPurchase(this.getItem()!).catch(() => {});
+                  })
+              }
+
               Button('加入待办')
                 .type(ButtonType.Capsule)
                 .height(34)
@@ -625,6 +687,69 @@ export struct InventoryItemDetailSheet {
               .padding(12)
               .backgroundColor($r('app.color.bg_canvas'))
               .borderRadius(12)
+            }
+
+            // 采购记录与平均单价（v3.2.24）
+            if (this.appStore.canUseInventoryPurchase && this.getPurchaseHistory(this.getItem()!.id).length > 0) {
+              Column({ space: 8 }) {
+                Row() {
+                  Text(`采购记录（${this.getPurchaseHistory(this.getItem()!.id).length}）`)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.text_title'))
+                  Blank()
+                  if (itemPurchaseAverageUnitPrice(this.invStore.purchases, this.getItem()!.id) !== null) {
+                    Text(`均价 ${formatPurchaseMoney(itemPurchaseAverageUnitPrice(this.invStore.purchases, this.getItem()!.id)!)}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.brand_text'))
+                  }
+                }
+                .width('100%')
+
+                ForEach(this.getPurchaseHistory(this.getItem()!.id).slice(0, 8), (p: InventoryPurchase) => {
+                  Row({ space: 8 }) {
+                    Column({ space: 2 }) {
+                      Text(`${p.purchaseDate ?? '日期未知'} · ×${formatInventoryQuantity(p.receivedQuantity ?? p.quantity)}${p.unit}`)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.text_title'))
+                      if (p.channel.trim().length > 0) {
+                        Text(p.channel.trim())
+                          .fontSize(11)
+                          .fontColor($r('app.color.text_faint'))
+                      }
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    Column({ space: 2 }) {
+                      if (p.paidAmount !== null) {
+                        Text(formatPurchaseMoney(p.paidAmount))
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor($r('app.color.text_title'))
+                        if (purchaseUnitPrice(p.paidAmount, p.receivedQuantity ?? p.quantity) !== null) {
+                          Text(`单价 ${formatPurchaseMoney(purchaseUnitPrice(p.paidAmount, p.receivedQuantity ?? p.quantity)!)}`)
+                            .fontSize(10)
+                            .fontColor($r('app.color.text_faint'))
+                        }
+                      } else {
+                        Text('未填金额')
+                          .fontSize(11)
+                          .fontColor($r('app.color.text_faint'))
+                      }
+                    }
+                    .alignItems(HorizontalAlign.End)
+                  }
+                  .width('100%')
+                  .padding(10)
+                  .backgroundColor($r('app.color.bg_canvas'))
+                  .borderRadius(10)
+                }, (p: InventoryPurchase) => `ph_${p.id}_${p.seq}`)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
             }
 
             // 位置与操作历史

@@ -37,13 +37,16 @@ export interface ChatFileCacheStats {
   totalBytes: number;
 }
 
-// 仅下载路由不同，消息、收藏和微盘共用同一套摘要校验、单飞与缓存。
+// 仅下载路由不同，消息、收藏、微盘与微盘分享共用同一套摘要校验、单飞与缓存。
 export interface ChatFileRoute {
   conversationId: string;
   messageId: number;
   favoriteId: number;
   driveKey?: string;
   driveNodeId?: string;
+  shareCode?: string;
+  shareToken?: string;
+  shareNodeId?: string;
 }
 
 interface ChatFileDownloadFlight {
@@ -54,7 +57,8 @@ interface ChatFileDownloadFlight {
 
 function sameChatFileRoute(left: ChatFileRoute, right: ChatFileRoute): boolean {
   return left.conversationId === right.conversationId && left.messageId === right.messageId &&
-    left.favoriteId === right.favoriteId && left.driveKey === right.driveKey && left.driveNodeId === right.driveNodeId;
+    left.favoriteId === right.favoriteId && left.driveKey === right.driveKey && left.driveNodeId === right.driveNodeId &&
+    left.shareCode === right.shareCode && left.shareToken === right.shareToken && left.shareNodeId === right.shareNodeId;
 }
 
 export class ChatFileManager {
@@ -192,6 +196,13 @@ export class ChatFileManager {
     return this.ensureRouteFile(route, target);
   }
 
+  ensureSharedNodeFile(code: string, token: string, nodeId: string, target: ChatFileDownload): Promise<string> {
+    const route: ChatFileRoute = {
+      conversationId: '', messageId: 0, favoriteId: 0, shareCode: code, shareToken: token, shareNodeId: nodeId
+    };
+    return this.ensureRouteFile(route, target);
+  }
+
   private async ensureRouteFile(route: ChatFileRoute, target: ChatFileDownload): Promise<string> {
     this.requireInitialized();
     const sha256 = target.sha256;
@@ -313,10 +324,12 @@ export class ChatFileManager {
 
   private async writeDownloadedFile(route: ChatFileRoute, target: ChatFileDownload, temporary: string): Promise<void> {
     if (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
-      const headers = route.driveKey !== undefined && route.driveNodeId !== undefined ?
-        await this.drive.downloadNodeToPath(route.driveKey, route.driveNodeId, temporary) : route.favoriteId > 0 ?
-        await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary) :
-        await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary);
+      const headers = route.shareCode !== undefined && route.shareToken !== undefined && route.shareNodeId !== undefined ?
+        await this.drive.downloadSharedNodeToPath(route.shareCode, route.shareNodeId, route.shareToken, temporary) :
+        route.driveKey !== undefined && route.driveNodeId !== undefined ?
+          await this.drive.downloadNodeToPath(route.driveKey, route.driveNodeId, temporary) : route.favoriteId > 0 ?
+          await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary) :
+          await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary);
       const size = (await fileIo.stat(temporary)).size;
       if (size !== target.size || !this.headerMatches(headers.contentSha256, target.sha256) ||
         await this.hashFile(temporary) !== target.sha256) {
@@ -324,10 +337,12 @@ export class ChatFileManager {
       }
       return;
     }
-    const response = route.driveKey !== undefined && route.driveNodeId !== undefined ?
-      await this.drive.downloadNode(route.driveKey, route.driveNodeId, target.thumbnail) : route.favoriteId > 0 ?
-      await this.chat.downloadFavoriteFile(route.favoriteId, target.thumbnail) :
-      await this.chat.downloadMessageFile(route.conversationId, route.messageId, target.thumbnail);
+    const response = route.shareCode !== undefined && route.shareToken !== undefined && route.shareNodeId !== undefined ?
+      await this.drive.downloadSharedNode(route.shareCode, route.shareNodeId, route.shareToken, target.thumbnail) :
+      route.driveKey !== undefined && route.driveNodeId !== undefined ?
+        await this.drive.downloadNode(route.driveKey, route.driveNodeId, target.thumbnail) : route.favoriteId > 0 ?
+        await this.chat.downloadFavoriteFile(route.favoriteId, target.thumbnail) :
+        await this.chat.downloadMessageFile(route.conversationId, route.messageId, target.thumbnail);
     if ((target.size !== undefined && response.data.byteLength !== target.size) ||
       (target.thumbnail && detectImageMime(new Uint8Array(response.data)) !== 'image/jpeg') ||
       !this.headerMatches(response.contentSha256, target.sha256)) {

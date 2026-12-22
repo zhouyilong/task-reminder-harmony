@@ -13,7 +13,7 @@ import {
 import { ChatAttachment, ChatMessage, ChatSearchPage } from '../models/chatModels';
 import {
   DriveChatFileQuery, DriveImportMessageSource, DriveImportSource, DriveNode, DriveSnapshot, DriveSortKey,
-  DriveSource, DriveSpace, DriveUploadItem
+  DriveSource, DriveSpace, DriveUploadItem, ParsedShareLink
 } from '../models/driveModels';
 import { ChatMessageType } from '../models/kinds';
 import { AppStore } from '../stores/AppStore';
@@ -22,12 +22,13 @@ import { ChatImageBubble } from './ChatAttachmentViews';
 import {
   DriveFileThumb, DriveSendToChatSheet, DriveTargetMode, DriveTargetSheet, driveToneColor, formatDriveShortTime
 } from './DriveSheets';
+import { DriveMySharesSheet, DriveShareCreateSheet, DriveShareOpenSheet } from './DriveShareSheets';
 import { ImageViewerItem, ImageViewerModal } from './ImageViewerModal';
 
 export type DriveBrowserMode = 'workbench' | 'conversation';
 type DrivePaneTab = 'files' | 'chatFiles';
 type DriveViewLayout = 'list' | 'grid';
-type DriveSheetKind = 'none' | 'target' | 'send' | 'nameInput';
+type DriveSheetKind = 'none' | 'target' | 'send' | 'nameInput' | 'shareCreate' | 'myShares' | 'shareOpen';
 type DriveChatFileFilter = '' | 'image' | 'file';
 
 interface DrivePreviewEntry {
@@ -80,6 +81,9 @@ export struct DriveBrowserView {
   @Local targetCopyNodes: DriveNode[] = [];
   @Local targetImportSources: DriveImportSource[] = [];
   @Local sendNodes: DriveNode[] = [];
+  @Local shareTargetNodes: DriveNode[] = [];
+  @Local openShareCode: string = '';
+  @Local openSharePassword: string = '';
 
   // 新建文件夹 / 重命名弹窗
   @Local nameDialogCreate: boolean = true;
@@ -262,7 +266,6 @@ export struct DriveBrowserView {
 
   private closeSheet(): void {
     this.sheetOpen = false;
-    this.activeSheet = 'none';
   }
 
   private openCreateFolderDialog(): void {
@@ -359,6 +362,27 @@ export struct DriveBrowserView {
     }
     this.sendNodes = files;
     this.openSheet('send');
+  }
+
+  private openShareCreateSheet(nodes: DriveNode[]): void {
+    const shareable = nodes.filter((n: DriveNode): boolean =>
+      n.kind === DRIVE_KIND_FOLDER || n.file?.available === true);
+    if (shareable.length === 0) {
+      this.store.showToast('所选项目暂不可分享');
+      return;
+    }
+    this.shareTargetNodes = shareable;
+    this.openSheet('shareCreate');
+  }
+
+  private openMySharesSheet(): void {
+    this.openSheet('myShares');
+  }
+
+  private openShareLinkSheet(link?: ParsedShareLink): void {
+    this.openShareCode = link ? link.code : '';
+    this.openSharePassword = link ? link.password : '';
+    this.openSheet('shareOpen');
   }
 
   private confirmDeleteNodes(nodes: DriveNode[]): void {
@@ -665,6 +689,13 @@ export struct DriveBrowserView {
         }
       }
 
+      if (this.store.canUseDriveShare && (node.kind === DRIVE_KIND_FOLDER || node.file?.available === true)) {
+        MenuItem({ content: '分享…' })
+          .onClick(() => {
+            this.openShareCreateSheet([node]);
+          })
+      }
+
       if (node.canManage) {
         MenuItem({ content: '重命名' })
           .onClick(() => {
@@ -716,6 +747,33 @@ export struct DriveBrowserView {
           this.selectMode = false;
           this.selectedIds = [];
           this.store.showToast(`已发送 ${count} 个文件到「${conversationName}」`);
+        }
+      })
+    } else if (this.activeSheet === 'shareCreate') {
+      DriveShareCreateSheet({
+        spaceKey: this.spaceKey,
+        nodes: this.shareTargetNodes,
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === 'myShares') {
+      DriveMySharesSheet({
+        onClose: () => {
+          this.closeSheet();
+        },
+        onOpenShareLink: (link: ParsedShareLink) => {
+          this.openShareCode = link.code;
+          this.openSharePassword = link.password;
+          this.activeSheet = 'shareOpen';
+        }
+      })
+    } else if (this.activeSheet === 'shareOpen') {
+      DriveShareOpenSheet({
+        initialCode: this.openShareCode,
+        initialPassword: this.openSharePassword,
+        onClose: () => {
+          this.closeSheet();
         }
       })
     } else if (this.activeSheet === 'nameInput') {
@@ -1346,6 +1404,28 @@ export struct DriveBrowserView {
             .onClick(() => {
               this.openTrashView().catch(() => {});
             })
+
+          if (this.store.canUseDriveShare) {
+            Button('打开分享')
+              .type(ButtonType.Capsule)
+              .height(30)
+              .fontSize(12)
+              .fontColor($r('app.color.brand_text'))
+              .backgroundColor($r('app.color.brand_soft'))
+              .onClick(() => {
+                this.openShareLinkSheet();
+              })
+
+            Button('我的分享')
+              .type(ButtonType.Capsule)
+              .height(30)
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+              .backgroundColor($r('app.color.bg_muted'))
+              .onClick(() => {
+                this.openMySharesSheet();
+              })
+          }
         }
         .padding({ left: 16, right: 16 })
       }
@@ -1652,6 +1732,18 @@ export struct DriveBrowserView {
               })
           }
 
+          if (this.store.canUseDriveShare && this.selectedIds.length > 0) {
+            Button('分享')
+              .type(ButtonType.Capsule)
+              .height(30)
+              .fontSize(11)
+              .fontColor($r('app.color.brand_text'))
+              .backgroundColor($r('app.color.brand_soft'))
+              .onClick(() => {
+                this.openShareCreateSheet(this.getSelectedNodes());
+              })
+          }
+
           if (this.canManageAllSelected()) {
             Button('移动')
               .type(ButtonType.Capsule)
@@ -1762,12 +1854,13 @@ export struct DriveBrowserView {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.bg_canvas'))
-      .bindSheet($$this.sheetOpen, this.buildActiveSheet(), {
+      .bindSheet(this.sheetOpen!!, this.buildActiveSheet(), {
         detents: this.activeSheet === 'nameInput' ? [SheetSize.FIT_CONTENT] : [SheetSize.LARGE, SheetSize.MEDIUM],
         showClose: false,
         dragBar: true,
         backgroundColor: $r('app.color.bg_canvas'),
         onDisappear: () => {
+          this.sheetOpen = false;
           this.activeSheet = 'none';
         }
       })

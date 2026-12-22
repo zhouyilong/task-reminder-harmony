@@ -16,7 +16,7 @@ import { AppStore } from '../stores/AppStore';
 import { DriveStore } from '../stores/DriveStore';
 import { WorkbenchAppIcon } from './WorkbenchAppIcon';
 
-export type DriveTargetMode = 'import' | 'move' | 'copy';
+export type DriveTargetMode = 'import' | 'move' | 'copy' | 'saveShare';
 
 export function driveToneColor(tone: string): Resource {
   switch (tone) {
@@ -221,6 +221,9 @@ export struct DriveTargetSheet {
   @Param moveNodeIds: string[] = [];
   @Param copyNodes: DriveNode[] = [];
   @Param copySourceSpaceKey: string = '';
+  @Param saveShareCode: string = '';
+  @Param saveSharePassword: string = '';
+  @Param saveShareNodeIds: string[] = [];
   @Event onClose: () => void = () => {};
   @Event onDone: (message: string) => void = () => {};
 
@@ -343,6 +346,9 @@ export struct DriveTargetSheet {
     if (this.mode === 'copy') {
       return '复制到此处';
     }
+    if (this.mode === 'saveShare') {
+      return '保存到此处';
+    }
     return '存入此处';
   }
 
@@ -397,6 +403,15 @@ export struct DriveTargetSheet {
         }
         await this.drive.importFiles(this.targetSpaceKey, this.folderId, sources);
         this.onDone(`已复制到「${this.getCurrentSpaceName()}」`);
+      } else if (this.mode === 'saveShare') {
+        if (this.saveShareCode.length === 0) {
+          this.errorText = '分享信息无效';
+          return;
+        }
+        await this.drive.saveShared(this.targetSpaceKey, this.folderId, this.saveShareCode, this.saveSharePassword,
+          this.saveShareNodeIds);
+        this.drive.rememberTargetSpace(this.targetSpaceKey);
+        this.onDone(`已保存到「${this.getCurrentSpaceName()}」`);
       } else {
         if (this.importSources.length === 0) {
           this.errorText = '没有可存入的文件';

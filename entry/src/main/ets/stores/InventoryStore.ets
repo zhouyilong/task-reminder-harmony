@@ -1,10 +1,11 @@
 import { AppStorageV2 } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
-import { INVENTORY_FEATURE_CORE } from '../common/constants';
+import { INVENTORY_FEATURE_CORE, INVENTORY_FEATURE_PURCHASE } from '../common/constants';
 import {
   buildInventoryCsv, buildInventoryReminderGroups, countInventoryReminders, inventoryLocationPath, inventoryMemberName,
-  inventoryTodoKey, mergeInventoryRows, unicodeLength
+  inventoryTodoKey, mergeInventoryRows, todayYmd, unicodeLength
 } from '../common/inventoryLogic';
+import { buildPurchaseNote, pendingPurchasesOf } from '../common/inventoryPurchaseLogic';
 import { parseLargeJson } from '../common/largeJson';
 import { Logger } from '../common/logger';
 import { sha256Utf8Bytes } from '../common/recurringTodo';
@@ -15,6 +16,7 @@ import {
   InventoryEventPayload, InventoryIdsRequest, InventoryInvite, InventoryInviteRequest, InventoryItem,
   InventoryItemCreateRequest, InventoryItemPatch, InventoryLocation, InventoryLocationCreateRequest,
   InventoryLocationDeleteMode, InventoryLocationPatch, InventoryMember, InventoryMutation, InventoryPhase, InventoryPhoto,
+  InventoryPurchase, InventoryPurchaseCreateRequest, InventoryPurchasePatch, InventoryReceiveRequest,
   InventoryReminderEntry, InventoryReminderGroups, InventoryRenameSpaceRequest, InventorySeqRow, InventorySnapshot,
   InventorySpace, InventorySpaceList, InventoryTodoRequest, InventoryTodoResult, InventoryTransferItemsRequest,
   InventoryTransferOwnerRequest, InventoryTrash, InventoryTrashPurgeRequest, InventoryUserHit
@@ -44,9 +46,11 @@ class InventoryAccountSession {
   readonly locations = new Map<string, InventoryLocation>();
   readonly categories = new Map<string, InventoryCategory>();
   readonly items = new Map<string, InventoryItem>();
+  readonly purchases = new Map<string, InventoryPurchase>();
   readonly deletedLocations = new Map<string, number>();
   readonly deletedCategories = new Map<string, number>();
   readonly deletedItems = new Map<string, number>();
+  readonly deletedPurchases = new Map<string, number>();
   pendingSeq = 0;
 
   constructor(userId: string, serverUrl: string) {
@@ -65,6 +69,7 @@ class InventoryAccountSession {
     this.locations.clear();
     this.categories.clear();
     this.items.clear();
+    this.purchases.clear();
     this.clearAppliedTombstones(Infinity);
     this.pendingSeq = 0;
   }
@@ -73,6 +78,7 @@ class InventoryAccountSession {
     this.pruneTombstones(this.deletedLocations, seq);
     this.pruneTombstones(this.deletedCategories, seq);
     this.pruneTombstones(this.deletedItems, seq);
+    this.pruneTombstones(this.deletedPurchases, seq);
   }
 
   private pruneTombstones(table: Map<string, number>, seq: number): void {
@@ -99,6 +105,7 @@ export class InventoryStore {
   @Trace locations: InventoryLocation[] = [];
   @Trace categories: InventoryCategory[] = [];
   @Trace items: InventoryItem[] = [];
+  @Trace purchases: InventoryPurchase[] = [];
   @Trace seq: number = 0;
   @Trace photoCacheRevision: number = 0;
   @Trace todoDoneKeys: string[] = [];
@@ -224,6 +231,26 @@ export class InventoryStore {
     return this.space?.myRole === 'owner';
   }
 
+  supportsPurchase(): boolean {
+    return AppRuntime.getInstance().getPrefs().getSnapshot().inventoryFeatures.includes(INVENTORY_FEATURE_PURCHASE);
+  }
+
+  getItemById(id?: string | null): InventoryItem | null {
+    return id ? this.session?.items.get(id) ?? null : null;
+  }
+
+  getItemsMap(): Map<string, InventoryItem> {
+    return this.session?.items ?? new Map<string, InventoryItem>();
+  }
+
+  getCategoryOrder(id?: string | null): number {
+    return this.getCategoryById(id)?.sortOrder ?? Number.MAX_SAFE_INTEGER;
+  }
+
+  getPendingPurchaseCount(): number {
+    return pendingPurchasesOf(this.purchases).length;
+  }
+
   getLocationById(id?: string | null): InventoryLocation | null {
     return id ? this.session?.locations.get(id) ?? null : null;
   }
@@ -334,6 +361,48 @@ export class InventoryStore {
   deleteCategory(id: string): Promise<InventoryMutation> {
     return this.mutate((service: InventoryService, spaceId: string): Promise<InventoryMutation> =>
       service.deleteCategory(spaceId, id));
+  }
+
+  // ---------- 采购（v3.2.24） ----------
+
+  createPurchase(request: InventoryPurchaseCreateRequest): Promise<InventoryMutation> {
+    return this.mutate((service: InventoryService, spaceId: string): Promise<InventoryMutation> =>
+      service.createPurchase(spaceId, request), request.locationId);
+  }
+
+  updatePurchase(id: string, patch: InventoryPurchasePatch): Promise<InventoryMutation> {
+    return this.mutate((service: InventoryService, spaceId: string): Promise<InventoryMutation> =>
+      service.updatePurchase(spaceId, id, patch), patch.locationId);
+  }
+
+  deletePurchases(ids: string[]): Promise<InventoryMutation> {
+    const request: InventoryIdsRequest = { ids: ids };
+    return this.mutate((service: InventoryService, spaceId: string): Promise<InventoryMutation> =>
+      service.deletePurchases(spaceId, request));
+  }
+
+  receivePurchases(request: InventoryReceiveRequest): Promise<InventoryMutation> {
+    return this.mutate((service: InventoryService, spaceId: string): Promise<InventoryMutation> =>
+      service.receivePurchases(spaceId, request));
+  }
+
+  createPurchaseListNote(targetPurchases: InventoryPurchase[]): Promise<InventoryTodoResult> {
+    const today = todayYmd();
+    const note = buildPurchaseNote(
+      targetPurchases,
+      today,
+      (id: string | null): string => this.getCategoryName(id),
+      (id: string | null): number => this.getCategoryOrder(id)
+    );
+    const idKey = targetPurchases.map<string>((p: InventoryPurchase): string => p.id).sort().join(',').slice(0, 400);
+    const req: InventoryTodoRequest = {
+      itemId: idKey,
+      kind: 'shopping',
+      date: today,
+      title: note.title,
+      content: note.content
+    };
+    return this.createTodo(req);
   }
 
   loadTrash(): Promise<InventoryTrash> {
@@ -762,6 +831,7 @@ export class InventoryStore {
     mergeInventoryRows<InventoryLocation>(session.locations, snapshot.locations, session.deletedLocations);
     mergeInventoryRows<InventoryCategory>(session.categories, snapshot.categories, session.deletedCategories);
     mergeInventoryRows<InventoryItem>(session.items, snapshot.items, session.deletedItems);
+    mergeInventoryRows<InventoryPurchase>(session.purchases, snapshot.purchases, session.deletedPurchases);
     this.seq = snapshot.seq;
     session.clearAppliedTombstones(this.seq);
     this.space = snapshot.space;
@@ -777,6 +847,7 @@ export class InventoryStore {
     this.mergeMutationRows<InventoryLocation>(session.locations, mutation.locations, session.deletedLocations);
     this.mergeMutationRows<InventoryCategory>(session.categories, mutation.categories, session.deletedCategories);
     this.mergeMutationRows<InventoryItem>(session.items, mutation.items, session.deletedItems);
+    this.mergeMutationRows<InventoryPurchase>(session.purchases, mutation.purchases, session.deletedPurchases);
     if (mutation.seq === this.seq + 1) {
       this.seq = mutation.seq;
     }
@@ -891,6 +962,7 @@ export class InventoryStore {
     this.categories = Array.from(session.categories.values())
       .sort((a: InventoryCategory, b: InventoryCategory): number => a.sortOrder - b.sortOrder);
     this.items = Array.from(session.items.values());
+    this.purchases = Array.from(session.purchases.values());
     this.changed();
   }
 
@@ -900,6 +972,7 @@ export class InventoryStore {
     this.space = null;
     this.members = [];
     this.items = [];
+    this.purchases = [];
     this.categories = [];
     this.locations = [];
     this.seq = 0;
@@ -952,7 +1025,7 @@ export class InventoryStore {
     }
     const snapshot: InventorySnapshot = {
       space: space, members: this.members, locations: this.locations, categories: this.categories,
-      items: this.items, seq: this.seq
+      items: this.items, purchases: this.purchases, seq: this.seq
     };
     const cached: InventoryCachedSnapshot = { snapshot: snapshot, syncedAt: this.syncedAt };
     this.saveCache(session, 'space-' + space.id, JSON.stringify(cached));

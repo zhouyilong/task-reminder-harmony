@@ -211,13 +211,13 @@ export default function inventoryLogicTest(): void {
       expect(inventoryReminderState(groups.lent[0])).assertEqual('超期 2 天');
       expect(inventoryReminderState(groups.lent[1])).assertEqual('未约定归还');
       expect(inventoryReminderState(groups.lowStock[0])).assertEqual('剩 1包');
-      expect(inventoryTodoTitle(groups.expired[0])).assertEqual('[收纳] 牛奶 已过期');
-      expect(inventoryTodoTitle(groups.soon[0])).assertEqual('[收纳] 酸奶 到期（2027-01-30）');
-      expect(inventoryTodoTitle(groups.lent[0])).assertEqual('[收纳] 找 小周 要回 雨伞');
-      expect(inventoryTodoTitle(groups.lowStock[0])).assertEqual('[收纳] 补货：纸巾');
+      expect(inventoryTodoTitle(groups.expired[0])).assertEqual('[物品] 牛奶 已过期');
+      expect(inventoryTodoTitle(groups.soon[0])).assertEqual('[物品] 酸奶 到期（2027-01-30）');
+      expect(inventoryTodoTitle(groups.lent[0])).assertEqual('[物品] 找 小周 要回 雨伞');
+      expect(inventoryTodoTitle(groups.lowStock[0])).assertEqual('[物品] 补货：纸巾');
       expect(inventoryTodoKey(groups.lowStock[0])).assertEqual('f:lowstock:');
       const shopping = buildInventoryShoppingList([low, soon], '2026-12-31');
-      expect(shopping.title).assertEqual('[收纳] 购物清单（12/31）');
+      expect(shopping.title).assertEqual('[物品] 购物清单（12/31）');
       expect(shopping.content).assertEqual('- [ ] 纸巾（包）\n- [ ] 酸奶');
     });
 

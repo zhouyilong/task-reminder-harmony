@@ -534,12 +534,13 @@ export struct ChatFavoritesView {
       }
       .width('100%')
       .height('100%')
-      .bindSheet($$this.driveSaveOpen, this.buildDriveSaveSheet(), {
+      .bindSheet(this.driveSaveOpen!!, this.buildDriveSaveSheet(), {
         detents: [SheetSize.LARGE, SheetSize.MEDIUM],
         showClose: false,
         dragBar: true,
         backgroundColor: $r('app.color.bg_canvas'),
         onDisappear: () => {
+          this.driveSaveOpen = false;
           this.driveSaveFavorite = null;
         }
       })

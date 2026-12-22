@@ -23,14 +23,24 @@ import {
   InventorySpaceSwitcherSheet
 } from './InventoryPickers';
 import { InventoryRemindersPane } from './InventoryRemindersPane';
+import { InventoryPurchasePane } from './InventoryPurchasePane';
 
 interface SubTabItem {
   key: string;
   label: string;
 }
 
-const SUB_TABS: SubTabItem[] = [
+const BASE_SUB_TABS: SubTabItem[] = [
   { key: 'browse', label: '物品' },
+  { key: 'overview', label: '概览' },
+  { key: 'reminders', label: '提醒' },
+  { key: 'activity', label: '动态' },
+  { key: 'family', label: '家庭' }
+];
+
+const PURCHASE_SUB_TABS: SubTabItem[] = [
+  { key: 'browse', label: '物品' },
+  { key: 'purchase', label: '采购' },
   { key: 'overview', label: '概览' },
   { key: 'reminders', label: '提醒' },
   { key: 'activity', label: '动态' },
@@ -124,13 +134,17 @@ export struct InventoryAppView {
     this.openSheet('locationEditor');
   }
 
+  private getVisibleTabs(): SubTabItem[] {
+    return this.appStore.canUseInventoryPurchase ? PURCHASE_SUB_TABS : BASE_SUB_TABS;
+  }
+
   private async exportCsv(): Promise<void> {
     const hostContext = this.getUIContext().getHostContext();
     if (hostContext === undefined) {
       return;
     }
     try {
-      const spaceName = (this.invStore.space?.name ?? '物品收纳').replace(/[\\/:*?"<>|]/g, '_');
+      const spaceName = (this.invStore.space?.name ?? '物品管理').replace(/[\\/:*?"<>|]/g, '_');
       const fileName = `${spaceName}-${todayYmd()}.csv`;
       const abilityContext = hostContext as common.UIAbilityContext;
       const docPicker = new picker.DocumentViewPicker(abilityContext);
@@ -232,7 +246,7 @@ export struct InventoryAppView {
               .width(34)
               .height(34)
               .color($r('app.color.brand_primary'))
-            Text('正在加载物品收纳…')
+            Text('正在加载物品管理…')
               .fontSize(14)
               .fontColor($r('app.color.text_muted'))
           }
@@ -241,11 +255,11 @@ export struct InventoryAppView {
           .justifyContent(FlexAlign.Center)
         } else if (this.invStore.phase === 'unsupported') {
           Column({ space: 12 }) {
-            Text('当前服务端版本不支持物品收纳')
+            Text('当前服务端版本不支持物品管理')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_title'))
-            Text('请先将云端服务端升级到 v3.2.9 并开启物品收纳功能后再使用。')
+            Text('请先将云端服务端升级到 v3.2.9 并开启物品管理功能后再使用。')
               .fontSize(13)
               .lineHeight(20)
               .fontColor($r('app.color.text_muted'))
@@ -266,7 +280,7 @@ export struct InventoryAppView {
           .justifyContent(FlexAlign.Center)
         } else if (this.invStore.phase === 'error' && this.invStore.space === null) {
           Column({ space: 12 }) {
-            Text('无法加载物品收纳')
+            Text('无法加载物品管理')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.text_title'))
@@ -427,53 +441,76 @@ export struct InventoryAppView {
           }
 
           // 子导航胶囊栏
-          Row({ space: 6 }) {
-            ForEach(SUB_TABS, (tab: SubTabItem) => {
-              Row({ space: 4 }) {
-                Text(tab.label)
-                  .fontSize(13)
-                  .fontWeight(this.activeTab === tab.key ? FontWeight.Medium : FontWeight.Regular)
-                  .fontColor(this.activeTab === tab.key
-                    ? $r('app.color.text_on_brand')
-                    : $r('app.color.text_muted'))
-                if (tab.key === 'reminders' && this.invStore.getReminderCount() > 0) {
-                  Text(`${this.invStore.getReminderCount()}`)
-                    .fontSize(10)
-                    .fontWeight(FontWeight.Bold)
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.getVisibleTabs(), (tab: SubTabItem) => {
+                Row({ space: 4 }) {
+                  Text(tab.label)
+                    .fontSize(13)
+                    .fontWeight(this.activeTab === tab.key ? FontWeight.Medium : FontWeight.Regular)
                     .fontColor(this.activeTab === tab.key
-                      ? $r('app.color.brand_primary')
-                      : $r('app.color.text_on_brand'))
-                    .backgroundColor(this.activeTab === tab.key
                       ? $r('app.color.text_on_brand')
-                      : $r('app.color.semantic_warning'))
-                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                    .borderRadius(999)
+                      : $r('app.color.text_muted'))
+                  if (tab.key === 'purchase' && this.invStore.getPendingPurchaseCount() > 0) {
+                    Text(`${this.invStore.getPendingPurchaseCount()}`)
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.activeTab === tab.key
+                        ? $r('app.color.brand_primary')
+                        : $r('app.color.text_on_brand'))
+                      .backgroundColor(this.activeTab === tab.key
+                        ? $r('app.color.text_on_brand')
+                        : $r('app.color.brand_primary'))
+                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                      .borderRadius(999)
+                  } else if (tab.key === 'reminders' && this.invStore.getReminderCount() > 0) {
+                    Text(`${this.invStore.getReminderCount()}`)
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.activeTab === tab.key
+                        ? $r('app.color.brand_primary')
+                        : $r('app.color.text_on_brand'))
+                      .backgroundColor(this.activeTab === tab.key
+                        ? $r('app.color.text_on_brand')
+                        : $r('app.color.semantic_warning'))
+                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                      .borderRadius(999)
+                  }
                 }
-              }
-              .layoutWeight(1)
-              .height(34)
-              .justifyContent(FlexAlign.Center)
-              .backgroundColor(this.activeTab === tab.key
-                ? $r('app.color.brand_primary')
-                : $r('app.color.bg_surface'))
-              .borderRadius(10)
-              .border({
-                width: 1,
-                color: this.activeTab === tab.key
+                .height(34)
+                .padding({ left: 12, right: 12 })
+                .justifyContent(FlexAlign.Center)
+                .backgroundColor(this.activeTab === tab.key
                   ? $r('app.color.brand_primary')
-                  : $r('app.color.border_subtle')
-              })
-              .onClick(() => {
-                this.activeTab = tab.key;
-              })
-            }, (tab: SubTabItem) => `${tab.key}-${this.invStore.dataVersion}`)
+                  : $r('app.color.bg_surface'))
+                .borderRadius(10)
+                .border({
+                  width: 1,
+                  color: this.activeTab === tab.key
+                    ? $r('app.color.brand_primary')
+                    : $r('app.color.border_subtle')
+                })
+                .onClick(() => {
+                  this.activeTab = tab.key;
+                })
+              }, (tab: SubTabItem) => `${tab.key}-${this.invStore.dataVersion}-${this.activeTab === tab.key}`)
+            }
+            .padding({ left: 16, right: 16 })
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 6 })
+          .padding({ bottom: 6 })
 
           // 子页面内容
           Column() {
-            if (this.activeTab === 'overview') {
+            if (this.activeTab === 'purchase' && this.appStore.canUseInventoryPurchase) {
+              InventoryPurchasePane({
+                onOpenItem: (id: string) => {
+                  this.openItemDetail(id);
+                }
+              })
+            } else if (this.activeTab === 'overview') {
               InventoryOverviewPane({
                 onOpenItem: (id: string) => {
                   this.openItemDetail(id);

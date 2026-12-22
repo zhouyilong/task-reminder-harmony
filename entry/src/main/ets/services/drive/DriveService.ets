@@ -1,17 +1,29 @@
 import { DRIVE_DEFAULT_CHAT_FILE_PAGE, DRIVE_MAX_CHAT_FILE_PAGE } from '../../common/constants';
+import { isValidDriveShareCode } from '../../common/driveShareLogic';
 import { ChatSearchPage } from '../../models/chatModels';
 import {
-  AddDriveFilesRequest, CreateDriveFolderRequest, DriveChatFileQuery, DriveMutation, DriveNode, DriveNodeIds,
-  DriveSnapshot, DriveSpace, ImportDriveFilesRequest, MoveDriveNodesRequest, RenameDriveNodeRequest
+  AddDriveFilesRequest, CreateDriveFolderRequest, CreateDriveShareRequest, DriveChatFileQuery, DriveMutation, DriveNode,
+  DriveNodeIds, DriveShare, DriveShareIds, DriveSnapshot, DriveSpace, ImportDriveFilesRequest, MoveDriveNodesRequest,
+  RenameDriveNodeRequest, SaveDriveShareRequest, SharedContent, ShareUnlockRequest, UpdateDriveShareRequest
 } from '../../models/driveModels';
 import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../http/ApiClient';
 import {
-  validateDriveChatFiles, validateDriveMutation, validateDriveSnapshot, validateDriveSpaces, validateDriveTrash,
-  validDriveId
+  validateDriveChatFiles, validateDriveMutation, validateDriveShare, validateDriveShares, validateDriveSnapshot,
+  validateDriveSpaces, validateDriveTrash, validateSharedContent, validDriveId
 } from './driveResponses';
 
 const SPACES = '/drive/spaces';
+const SHARES = '/drive/shares';
+const SHARED = '/drive/shared';
+const PUBLIC_SHARES = '/shares';
 const LARGE_JSON: ApiRequestOptions = { offloadLargeJson: true };
+
+function shareCodeSegment(code: string): string {
+  if (!isValidDriveShareCode(code)) {
+    throw new ApiError(0, 'invalid_share_code', '分享码格式无效');
+  }
+  return code;
+}
 
 function segment(id: string): string {
   if (!validDriveId(id)) {
@@ -112,6 +124,44 @@ export class DriveService {
 
   downloadNodeToPath(key: string, nodeId: string, localPath: string): Promise<BinaryHttpHeaders> {
     return this.api.getBinaryToFile(nodePath(key, nodeId) + '/file', localPath);
+  }
+
+  // ---------- 微盘分享（v3.2.23） ----------
+
+  async createShare(key: string, request: CreateDriveShareRequest): Promise<DriveShare> {
+    return validateDriveShare(await this.api.postJson<DriveShare>(spacePath(key) + '/shares', request));
+  }
+
+  async listShares(): Promise<DriveShare[]> {
+    return validateDriveShares(await this.api.getJson<DriveShare[]>(SHARES));
+  }
+
+  async updateShare(id: string, request: UpdateDriveShareRequest): Promise<DriveShare> {
+    return validateDriveShare(await this.api.patchJson<DriveShare>(SHARES + '/' + segment(id), request));
+  }
+
+  async cancelShares(request: DriveShareIds): Promise<void> {
+    await this.api.postJson<void>(SHARES + '/cancel', request);
+  }
+
+  async openShared(code: string, request: ShareUnlockRequest): Promise<SharedContent> {
+    return validateSharedContent(await this.api.postJson<SharedContent>(
+      SHARED + '/' + shareCodeSegment(code) + '/open', request, LARGE_JSON));
+  }
+
+  saveShared(key: string, request: SaveDriveShareRequest): Promise<DriveMutation> {
+    return this.post(key, '/save-share', request);
+  }
+
+  downloadSharedNode(code: string, nodeId: string, token: string, thumbnail: boolean = false): Promise<BinaryHttpResponse> {
+    const query = '?t=' + encodeURIComponent(token) + (thumbnail ? '&thumbnail=true' : '');
+    return this.api.getBinary(PUBLIC_SHARES + '/' + shareCodeSegment(code) + '/nodes/' + segment(nodeId) + '/file' + query);
+  }
+
+  downloadSharedNodeToPath(code: string, nodeId: string, token: string, localPath: string): Promise<BinaryHttpHeaders> {
+    const query = '?t=' + encodeURIComponent(token);
+    return this.api.getBinaryToFile(PUBLIC_SHARES + '/' + shareCodeSegment(code) + '/nodes/' + segment(nodeId) + '/file' + query,
+      localPath);
   }
 
   private async post(key: string, path: string, request: Object): Promise<DriveMutation> {

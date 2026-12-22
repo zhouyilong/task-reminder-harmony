@@ -12,6 +12,7 @@ import {
 } from '../../common/chatFiles';
 import { canDeleteChatMessageForEveryone } from '../../common/chatHistory';
 import { RECALL_WINDOW_SECONDS } from '../../common/constants';
+import { parseDriveShareUrl } from '../../common/driveShareLogic';
 import { MessageSegment, parseMessageSegments } from '../../common/normalize';
 import { formatChatTimestamp, now, parseUtcIso } from '../../common/time';
 import { AvatarCropSheet, captureAvatarWithCamera, pickAvatarFromGallery } from '../../components/AvatarCropSheet';
@@ -24,6 +25,7 @@ import { ChatEmojiPicker } from '../../components/ChatEmojiPicker';
 import { ChatSnowOverlay, ChatSnowRequest } from '../../components/ChatSnowOverlay';
 import { DriveBrowserView } from '../../components/DriveBrowserView';
 import { DrivePickerSheet, DriveTargetSheet } from '../../components/DriveSheets';
+import { DriveShareOpenSheet } from '../../components/DriveShareSheets';
 import {
   ChatAttachment, ChatConversationDetail, ChatConversationSummary, ChatMember, ChatMessage, ChatPinnedMessage,
   ChatReplyPreview, ChatSearchPage, PendingChatMessage
@@ -81,6 +83,10 @@ export struct ChatThreadView {
   @Local showDrivePicker: boolean = false;
   @Local driveSaveMessage: ChatMessage | null = null;
   @Local showDriveSave: boolean = false;
+  @Local showDriveShareOpen: boolean = false;
+  @Local shareOpenCode: string = '';
+  @Local shareOpenPassword: string = '';
+  @Local shareOpenFallbackUrl: string = '';
   @Local deleteTarget: ChatMessage | null = null;
   @Local deleteForEveryone: boolean = false;
   @Local deletingMessage: boolean = false;
@@ -1175,6 +1181,23 @@ export struct ChatThreadView {
   }
 
   private openSafeExternalLink(url: string): void {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      return;
+    }
+    if (this.store.canUseDriveShare) {
+      const parsed = parseDriveShareUrl(url);
+      if (parsed !== null) {
+        this.shareOpenCode = parsed.code;
+        this.shareOpenPassword = parsed.password;
+        this.shareOpenFallbackUrl = url;
+        this.showDriveShareOpen = true;
+        return;
+      }
+    }
+    this.openInSystemBrowser(url);
+  }
+
+  private openInSystemBrowser(url: string): void {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return;
     }
@@ -2408,6 +2431,37 @@ export struct ChatThreadView {
           .backgroundColor($r('app.color.overlay_scrim'))
         }
 
+        if (this.showDriveShareOpen && this.shareOpenCode.length > 0) {
+          Column() {
+            Blank()
+              .layoutWeight(1)
+              .onClick(() => {
+                this.showDriveShareOpen = false;
+              })
+            Column() {
+              DriveShareOpenSheet({
+                initialCode: this.shareOpenCode,
+                initialPassword: this.shareOpenPassword,
+                fallbackUrl: this.shareOpenFallbackUrl,
+                onClose: () => {
+                  this.showDriveShareOpen = false;
+                },
+                onFallbackBrowser: (url: string) => {
+                  this.openInSystemBrowser(url);
+                }
+              })
+            }
+            .width('100%')
+            .height('82%')
+            .borderRadius({ topLeft: 20, topRight: 20 })
+            .clip(true)
+            .backgroundColor($r('app.color.bg_canvas'))
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.overlay_scrim'))
+        }
+
         if (this.groupAvatarCropOpen && this.groupAvatarCropUri.length > 0) {
           AvatarCropSheet({
             title: '设置群头像',
@@ -2439,6 +2493,10 @@ export struct ChatThreadView {
           this.deleteTarget = null;
           this.deleteForEveryone = false;
         }
+        return true;
+      }
+      if (this.showDriveShareOpen) {
+        this.showDriveShareOpen = false;
         return true;
       }
       if (this.showDriveSave) {

@@ -36,9 +36,9 @@ export default function workbenchCatalogTest(): void {
       const inventory = catalog.apps[1];
       expect(inventory.key).assertEqual('inventory');
       expect(inventory.kind).assertEqual('builtin');
-      expect(inventory.name).assertEqual('物品收纳');
-      expect(inventory.description).assertEqual('记录东西放在哪，家人一起查找');
-      expect(inventory.keywords.join(',')).assertEqual('收纳,物品,找东西,家庭,到期,wpsn');
+      expect(inventory.name).assertEqual('物品管理');
+      expect(inventory.description).assertEqual('东西放在哪、采购与库存，家人一起管理');
+      expect(inventory.keywords.join(',')).assertEqual('物品,收纳,采购,购物,补货,找东西,家庭,到期,wpgl,wpsn');
       expect(inventory.category).assertEqual('life');
       expect(inventory.icon).assertEqual('box');
       expect(inventory.color).assertEqual('amber');
@@ -128,16 +128,16 @@ export default function workbenchCatalogTest(): void {
     });
 
     it('filtersByRegisteredBuiltinKindAndProtocolVersion', 0, (): void => {
-      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.22');
+      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.24');
       expect(clientSupportsVersion('3.2.8', '3.2.8-beta')).assertTrue();
-      expect(clientSupportsVersion('3.2.22', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
-      expect(clientSupportsVersion('3.2.23', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
+      expect(clientSupportsVersion('3.2.24', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
+      expect(clientSupportsVersion('3.2.25', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
       expect(clientSupportsVersion('3.3.0', '4.0.0')).assertTrue();
       expect(clientSupportsVersion('next', '3.2.8')).assertTrue();
       expect(clientSupportsVersion(undefined, '')).assertTrue();
       const catalog = createBuiltinWorkbenchCatalog();
       catalog.apps[3].kind = 'link';
-      catalog.apps[4].minClientVersion = '3.2.23';
+      catalog.apps[4].minClientVersion = '3.2.25';
       catalog.apps[5].key = 'future-tool';
       expect(visibleWorkbenchApps(catalog.apps.reverse(), REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION)
         .map<string>((app: WorkbenchAppInfo): string => app.key).join(','))
