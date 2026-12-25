@@ -2,6 +2,7 @@ import { http } from '@kit.NetworkKit';
 import { API_PREFIX } from '../../common/constants';
 import { Logger } from '../../common/logger';
 import { DriveEventPayload } from '../../models/driveModels';
+import { FamilyEventPayload } from '../../models/familyModels';
 import { parseDriveEvent } from '../drive/driveResponses';
 import { ReadingEventPayload } from '../../models/readingModels';
 import { parseReadingEvent } from '../reading/readingResponses';
@@ -27,6 +28,7 @@ export interface SseListeners {
   onDriveEvent?: (event: DriveEventPayload) => void;
   onReadingEvent?: (event: ReadingEventPayload) => void;
   onInventoryEvent?: (event: InventoryEventPayload) => void;
+  onFamilyEvent?: (event: FamilyEventPayload) => void;
   onWorkbenchEvent?: (catalogVersion: number) => void;
   onStateChange?: (connected: boolean, reason?: string) => void;
   onResync?: () => void;
@@ -168,6 +170,15 @@ export class SseClient {
             Number.isSafeInteger(event.seq) && event.seq >= 0 && typeof event.kind === 'string' && event.kind !== '') {
             this.setConnected(true);
             this.listeners.onInventoryEvent?.(event);
+          }
+          break;
+        }
+        case 'family': {
+          const event = JSON.parse(frame.data) as FamilyEventPayload | null;
+          if (event !== null && typeof event.spaceId === 'string' && event.spaceId.length > 0 &&
+            Number.isSafeInteger(event.seq) && event.seq >= 0) {
+            this.setConnected(true);
+            this.listeners.onFamilyEvent?.(event);
           }
           break;
         }

@@ -6,7 +6,8 @@ import {
   DriveNodeIds, DriveShare, DriveShareIds, DriveSnapshot, DriveSpace, ImportDriveFilesRequest, MoveDriveNodesRequest,
   RenameDriveNodeRequest, SaveDriveShareRequest, SharedContent, ShareUnlockRequest, UpdateDriveShareRequest
 } from '../../models/driveModels';
-import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../http/ApiClient';
+import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse, DownloadCancelSignal } from '../http/ApiClient';
+import { TransferProgressCallback } from '../../models/chatModels';
 import {
   validateDriveChatFiles, validateDriveMutation, validateDriveShare, validateDriveShares, validateDriveSnapshot,
   validateDriveSpaces, validateDriveTrash, validateSharedContent, validDriveId
@@ -122,8 +123,11 @@ export class DriveService {
     return this.api.getBinary(nodePath(key, nodeId) + '/file' + (thumbnail ? '?thumbnail=true' : ''));
   }
 
-  downloadNodeToPath(key: string, nodeId: string, localPath: string): Promise<BinaryHttpHeaders> {
-    return this.api.getBinaryToFile(nodePath(key, nodeId) + '/file', localPath);
+  downloadNodeToPath(key: string, nodeId: string, localPath: string,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<BinaryHttpHeaders> {
+    const options: ApiRequestOptions | undefined = onProgress === undefined && cancelSignal === undefined ? undefined :
+      { onDownloadProgress: onProgress, cancelSignal: cancelSignal };
+    return this.api.getBinaryToFile(nodePath(key, nodeId) + '/file', localPath, options);
   }
 
   // ---------- 微盘分享（v3.2.23） ----------
@@ -158,10 +162,13 @@ export class DriveService {
     return this.api.getBinary(PUBLIC_SHARES + '/' + shareCodeSegment(code) + '/nodes/' + segment(nodeId) + '/file' + query);
   }
 
-  downloadSharedNodeToPath(code: string, nodeId: string, token: string, localPath: string): Promise<BinaryHttpHeaders> {
+  downloadSharedNodeToPath(code: string, nodeId: string, token: string, localPath: string,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<BinaryHttpHeaders> {
     const query = '?t=' + encodeURIComponent(token);
+    const options: ApiRequestOptions | undefined = onProgress === undefined && cancelSignal === undefined ? undefined :
+      { onDownloadProgress: onProgress, cancelSignal: cancelSignal };
     return this.api.getBinaryToFile(PUBLIC_SHARES + '/' + shareCodeSegment(code) + '/nodes/' + segment(nodeId) + '/file' + query,
-      localPath);
+      localPath, options);
   }
 
   private async post(key: string, path: string, request: Object): Promise<DriveMutation> {

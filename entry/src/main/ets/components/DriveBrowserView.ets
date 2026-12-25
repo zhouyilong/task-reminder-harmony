@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { promptAction } from '@kit.ArkUI';
-import { formatFileSize } from '../common/chatFiles';
+import { ChatFileDownload, chatFileDownload, formatFileSize } from '../common/chatFiles';
 import {
   DRIVE_KIND_FILE, DRIVE_KIND_FOLDER, DRIVE_PERSONAL_KEY
 } from '../common/constants';
@@ -16,7 +16,10 @@ import {
   DriveSource, DriveSpace, DriveUploadItem, ParsedShareLink
 } from '../models/driveModels';
 import { ChatMessageType } from '../models/kinds';
+import { AppRuntime } from '../services/AppRuntime';
+import { DownloadCancelSignal } from '../services/http/ApiClient';
 import { AppStore } from '../stores/AppStore';
+import { DownloadStore } from '../stores/DownloadStore';
 import { DriveStore } from '../stores/DriveStore';
 import { ChatImageBubble } from './ChatAttachmentViews';
 import {
@@ -456,17 +459,41 @@ export struct DriveBrowserView {
     if (hostContext === undefined) {
       return;
     }
+    const downloadId = `drive:${this.spaceKey}:${node.id}`;
+    if (DownloadStore.obtain().isDownloading(downloadId)) {
+      this.store.showToast('正在下载');
+      return;
+    }
     try {
-      this.store.showToast('正在准备文件…');
-      const localPath = await this.drive.ensureNodeFile(this.spaceKey, node);
       const abilityContext = hostContext as common.UIAbilityContext;
       const documentPicker = new picker.DocumentViewPicker(abilityContext);
       const saveOptions = new picker.DocumentSaveOptions();
       saveOptions.newFileNames = [node.name];
       const uris = await documentPicker.save(saveOptions);
-      if (uris.length > 0) {
-        await this.store.saveChatFileToUri(localPath, uris[0]);
-        this.store.showToast('文件已保存');
+      if (uris.length === 0 || uris[0].length === 0) {
+        return;
+      }
+      const target: ChatFileDownload = {
+        sha256: node.file.sha256,
+        size: node.size,
+        available: true,
+        thumbnail: false
+      };
+      const result = await DownloadStore.obtain().downloadAndSave(
+        downloadId,
+        node.name,
+        target,
+        uris[0],
+        (onProgress: (received: number, total: number) => void, signal: DownloadCancelSignal): Promise<string> =>
+          AppRuntime.getInstance().getChatFileManager().ensureDriveNodeFile(
+            this.spaceKey, node.id, target, onProgress, signal)
+      );
+      if (result === 'saved') {
+        this.store.showToast('已保存');
+      } else if (result === 'cancelled') {
+        this.store.showToast('已取消');
+      } else {
+        this.store.showToast('正在下载');
       }
     } catch (error) {
       this.store.showToast((error as Error).message || '下载或保存失败');
@@ -483,17 +510,36 @@ export struct DriveBrowserView {
     if (hostContext === undefined) {
       return;
     }
+    const downloadId = `msg:${this.spaceKey}:${message.id}:${attachment.sha256}`;
+    if (DownloadStore.obtain().isDownloading(downloadId)) {
+      this.store.showToast('正在下载');
+      return;
+    }
     try {
-      this.store.showToast('正在准备文件…');
-      const localPath = await this.store.ensureChatAttachmentFile(this.spaceKey, message.id, attachment);
       const abilityContext = hostContext as common.UIAbilityContext;
       const documentPicker = new picker.DocumentViewPicker(abilityContext);
       const saveOptions = new picker.DocumentSaveOptions();
       saveOptions.newFileNames = [attachment.name];
       const uris = await documentPicker.save(saveOptions);
-      if (uris.length > 0) {
-        await this.store.saveChatFileToUri(localPath, uris[0]);
-        this.store.showToast('文件已保存');
+      if (uris.length === 0 || uris[0].length === 0) {
+        return;
+      }
+      const target = chatFileDownload(attachment, false);
+      const result = await DownloadStore.obtain().downloadAndSave(
+        downloadId,
+        attachment.name,
+        target,
+        uris[0],
+        (onProgress: (received: number, total: number) => void, signal: DownloadCancelSignal): Promise<string> =>
+          AppRuntime.getInstance().getChatFileManager().ensureDownloadedFile(
+            this.spaceKey, message.id, target, 0, onProgress, signal)
+      );
+      if (result === 'saved') {
+        this.store.showToast('已保存');
+      } else if (result === 'cancelled') {
+        this.store.showToast('已取消');
+      } else {
+        this.store.showToast('正在下载');
       }
     } catch (error) {
       this.store.showToast((error as Error).message || '下载或保存失败');

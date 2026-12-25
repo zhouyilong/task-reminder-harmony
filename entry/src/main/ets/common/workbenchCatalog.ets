@@ -16,6 +16,19 @@ export const BUILTIN_WORKBENCH_CATEGORIES: WorkbenchCategory[] = [
 
 export const BUILTIN_WORKBENCH_APPS: WorkbenchAppInfo[] = [
   {
+    key: 'family',
+    kind: WORKBENCH_APP_KIND_BUILTIN,
+    name: '家庭日历',
+    description: '全家共用的日程与待办，到点提醒相关的人',
+    keywords: ['家庭', '日历', '日程', '共同待办', '家人', '孩子', 'jtrl'],
+    category: 'life',
+    icon: 'users',
+    color: 'rose',
+    sortOrder: 3,
+    featured: true,
+    minClientVersion: '3.2.27'
+  },
+  {
     key: 'drive',
     kind: WORKBENCH_APP_KIND_BUILTIN,
     name: '微盘',

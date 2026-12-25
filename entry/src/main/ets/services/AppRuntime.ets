@@ -30,8 +30,9 @@ import { TimeSessionDao } from '../data/rdb/TimeSessionDao';
 import { TokenVault } from '../data/secret/TokenVault';
 import { ChatConversationSummary, ChatEventPayload, ChatFileLimits, ChatMessage } from '../models/chatModels';
 import { DriveEventPayload } from '../models/driveModels';
+import { FamilyBoardData, FamilyEventPayload } from '../models/familyModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
-import { ChatMessageType, isAttachmentMessageType, SyncStatusCode } from '../models/kinds';
+import { ChatMessageType, isAttachmentMessageType, SyncStatusCode, TaskStatus } from '../models/kinds';
 import {
   HealthResponse, QrLoginActionResponse, QrLoginScanInfo, SessionInfo, SyncEventPayload, SyncTaskRow,
   SyncTimeSessionRow, UserInfo
@@ -49,6 +50,8 @@ import { ReadingService } from './reading/ReadingService';
 import { InventoryCacheManager } from './inventory/InventoryCacheManager';
 import { InventoryPhotoManager } from './inventory/InventoryPhotoManager';
 import { InventoryService } from './inventory/InventoryService';
+import { FamilyCacheManager } from './family/FamilyCacheManager';
+import { FamilyService } from './family/FamilyService';
 import { createNotificationWantAgent } from './reminder/NotificationWantAgent';
 import { ReminderQuotaStatus, ReminderScheduler } from './reminder/ReminderScheduler';
 import { SseClient, SseListeners } from './sync/SseClient';
@@ -64,10 +67,11 @@ export interface RuntimeCallbacks {
   onDataChanged?: () => void;
   onServerCapabilitiesChange?: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
     chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
-    inventoryPhotoMaxBytes: number | null, readingFeatures: string[]) => void;
+    inventoryPhotoMaxBytes: number | null, readingFeatures: string[], familyFeatures: string[]) => void;
   onDriveEvent?: (event: DriveEventPayload | null) => void;
   onReadingEvent?: (event: ReadingEventPayload | null) => void;
   onInventoryEvent?: (event: InventoryEventPayload | null) => void;
+  onFamilyEvent?: (event: FamilyEventPayload | null) => void;
   onWorkbenchChanged?: () => void;
   onRecoveryStatusChange?: (reason: string, retryInSeconds: number) => void;
   onSseStateChange?: (connected: boolean) => void;
@@ -106,7 +110,8 @@ class AccountRuntime {
   constructor(context: common.UIAbilityContext, prefs: AppPrefs, api: ApiClient, deviceId: string,
     userId: string, hooks: SyncHooks, onLocalChange: () => void, onQuotaChange: (status: ReminderQuotaStatus) => void,
     onReminderFired: (title: string, content: string) => void,
-    onReviewDue: (scope: ReviewScope, key: string) => void) {
+    onReviewDue: (scope: ReviewScope, key: string) => void,
+    getFamilyBoards: () => FamilyBoardData[]) {
     this.db = new RdbManager(context, userId);
     this.meta = new SyncMetaDao(this.db);
     this.tasks = new TaskDao(this.db, this.meta, onLocalChange);
@@ -115,8 +120,8 @@ class AccountRuntime {
     this.timeSessions = new TimeSessionDao(this.db, this.meta, onLocalChange);
     this.sync = new SyncEngine(api, this.db, this.tasks, this.recurring, this.records, this.timeSessions, this.meta,
       deviceId, () => prefs.getSnapshot().syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS), hooks);
-    this.reminders = new ReminderScheduler(context, prefs, this.tasks, this.recurring, this.meta, onQuotaChange,
-      onReminderFired, onReviewDue);
+    this.reminders = new ReminderScheduler(context, prefs, this.tasks, this.recurring, this.records, this.meta,
+      onQuotaChange, onReminderFired, onReviewDue, getFamilyBoards);
   }
 }
 
@@ -141,6 +146,9 @@ export class AppRuntime implements DriveRuntime {
   private readonly inventory = new InventoryService(this.api);
   private readonly inventoryPhotos = new InventoryPhotoManager(this.inventory);
   private readonly inventoryCache = new InventoryCacheManager();
+  private readonly family = new FamilyService(this.api);
+  private readonly familyCache = new FamilyCacheManager();
+  private familyBoardsProvider: () => FamilyBoardData[] = (): FamilyBoardData[] => [];
   private readonly chatAvatars = new ChatAvatarManager(this.chat);
   private readonly drive = new DriveService(this.api);
   private readonly chatFiles = new ChatFileManager(this.chat, this.drive);
@@ -176,6 +184,7 @@ export class AppRuntime implements DriveRuntime {
       this.readingCache.init(context.cacheDir);
       this.inventoryPhotos.init(context.cacheDir);
       this.inventoryCache.init(context.cacheDir);
+      this.familyCache.init(context.cacheDir);
       await this.prefs.init(context);
       const settings = this.prefs.getSnapshot();
       this.api.setBaseUrl(settings.serverUrl);
@@ -232,7 +241,8 @@ export class AppRuntime implements DriveRuntime {
     if (normalizeServerUrl(serverUrl) === settings.serverUrl) {
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
         settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
-        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures));
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures,
+        settings.familyFeatures));
       if (previous.serverUrl === settings.serverUrl && !previous.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS) &&
         settings.syncFeatures.includes(SYNC_FEATURE_TIME_SESSIONS)) {
         this.schedulePush();
@@ -259,11 +269,12 @@ export class AppRuntime implements DriveRuntime {
       await this.prefs.setServerUrl(normalized);
       await this.prefs.setServerCapabilities(normalized, health.chatEnabled === true, health.syncFeatures ?? [],
         health.chatFeatures ?? [], health.chatFileLimits ?? undefined, health.authFeatures, health.workbenchFeatures,
-        health.inventoryFeatures, health.inventoryPhotoMaxBytes, health.readingFeatures);
+        health.inventoryFeatures, health.inventoryPhotoMaxBytes, health.readingFeatures, health.familyFeatures);
       const settings = this.prefs.getSnapshot();
       this.notify(() => this.callbacks.onServerCapabilitiesChange?.(settings.chatEnabled, settings.syncFeatures,
         settings.chatFeatures, settings.chatFileLimits, settings.authFeatures, settings.workbenchFeatures,
-        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures));
+        settings.inventoryFeatures, settings.inventoryPhotoMaxBytes, settings.readingFeatures,
+        settings.familyFeatures));
       const user = await this.auth.login(username, password);
       try {
         await this.openAccount(user.id);
@@ -418,6 +429,41 @@ export class AppRuntime implements DriveRuntime {
 
   getInventoryCacheManager(): InventoryCacheManager {
     return this.inventoryCache;
+  }
+
+  getFamilyService(): FamilyService {
+    return this.family;
+  }
+
+  getFamilyCacheManager(): FamilyCacheManager {
+    return this.familyCache;
+  }
+
+  setFamilyBoardsProvider(provider: () => FamilyBoardData[]): void {
+    this.familyBoardsProvider = provider;
+  }
+
+  async getInventoryTodoStates(requests: ReadonlyArray<InventoryTodoRequest>): Promise<Record<string, 'none' | 'active' | 'done'>> {
+    const result: Record<string, 'none' | 'active' | 'done'> = {};
+    const account = this.account;
+    if (account === null) {
+      return result;
+    }
+    const ref = now();
+    for (const req of requests) {
+      const dateStr = req.date ?? todayYmd(ref);
+      const key = `${req.itemId}:${req.kind}:${dateStr}`;
+      const taskId = inventoryTodoId(req.itemId, req.kind, dateStr);
+      const row = await account.tasks.getById(taskId);
+      if (row === null) {
+        result[key] = 'none';
+      } else if (row.deletedAt === null && row.status === TaskStatus.PENDING) {
+        result[key] = 'active';
+      } else {
+        result[key] = 'done';
+      }
+    }
+    return result;
   }
 
   async createInventoryTodo(request: InventoryTodoRequest): Promise<InventoryTodoResult> {
@@ -672,7 +718,7 @@ export class AppRuntime implements DriveRuntime {
       if (this.account === account && this.foreground) {
         this.notify(() => this.callbacks.onReviewDue?.(scope, key));
       }
-    });
+    }, (): FamilyBoardData[] => this.familyBoardsProvider());
     await account.db.open();
     try {
       account.seq = await account.meta.getServerSeq();
@@ -754,6 +800,7 @@ export class AppRuntime implements DriveRuntime {
           this.notify(() => this.callbacks.onDriveEvent?.(null));
           this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
+          this.notify(() => this.callbacks.onFamilyEvent?.(null));
         }
       },
       onSyncEvent: (event: SyncEventPayload) => {
@@ -779,6 +826,7 @@ export class AppRuntime implements DriveRuntime {
           this.notify(() => this.callbacks.onDriveEvent?.(null));
           this.notify(() => this.callbacks.onReadingEvent?.(null));
           this.notify(() => this.callbacks.onInventoryEvent?.(null));
+          this.notify(() => this.callbacks.onFamilyEvent?.(null));
         }
       },
       onDriveEvent: (event: DriveEventPayload) => {
@@ -794,6 +842,11 @@ export class AppRuntime implements DriveRuntime {
       onInventoryEvent: (event: InventoryEventPayload) => {
         if (this.account === account) {
           this.notify(() => this.callbacks.onInventoryEvent?.(event));
+        }
+      },
+      onFamilyEvent: (event: FamilyEventPayload) => {
+        if (this.account === account) {
+          this.notify(() => this.callbacks.onFamilyEvent?.(event));
         }
       },
       onWorkbenchEvent: (_catalogVersion: number) => {

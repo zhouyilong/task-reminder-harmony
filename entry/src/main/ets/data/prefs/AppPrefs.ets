@@ -38,7 +38,11 @@ export interface AppPrefsSnapshot {
   readingFeatures: string[];
   inventoryFeatures: string[];
   inventoryPhotoMaxBytes: number | null;
+  familyFeatures: string[];
   showCalendarLunar: boolean;
+  showCalendarFamily: boolean;
+  attentionOffApps: string[];
+  familyMutedSpaceIds: string[];
   reviewPrefs: ReviewPrefs;
 }
 
@@ -86,7 +90,11 @@ const DEFAULTS: AppPrefsSnapshot = {
   readingFeatures: [],
   inventoryFeatures: [],
   inventoryPhotoMaxBytes: null,
+  familyFeatures: [],
   showCalendarLunar: true,
+  showCalendarFamily: true,
+  attentionOffApps: [],
+  familyMutedSpaceIds: [],
   reviewPrefs: DEFAULT_REVIEW_PREFS
 };
 
@@ -145,6 +153,7 @@ export class AppPrefs {
         settings.readingFeatures = [];
         settings.inventoryFeatures = [];
         settings.inventoryPhotoMaxBytes = null;
+        settings.familyFeatures = [];
         settings.activeUserId = '';
         settings.activeUsername = '';
         settings.activeNickname = '';
@@ -246,10 +255,30 @@ export class AppPrefs {
     });
   }
 
+  setShowCalendarFamily(show: boolean): Promise<void> {
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.showCalendarFamily = show;
+    });
+  }
+
+  setAttentionOffApps(apps: string[]): Promise<void> {
+    const normalized = normalizeSyncFeatures(apps);
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.attentionOffApps = normalized;
+    });
+  }
+
+  setFamilyMutedSpaceIds(spaceIds: string[]): Promise<void> {
+    const normalized = normalizeSyncFeatures(spaceIds);
+    return this.change((settings: AppPrefsSnapshot) => {
+      settings.familyMutedSpaceIds = normalized;
+    });
+  }
+
   setServerCapabilities(serverUrl: string, chatEnabled: boolean, features: string[],
     chatFeatures: string[], chatFileLimits?: ChatFileLimits, authFeatures?: string[],
     workbenchFeatures?: string[], inventoryFeatures?: string[], inventoryPhotoMaxBytes?: number | null,
-    readingFeatures?: string[]): Promise<void> {
+    readingFeatures?: string[], familyFeatures?: string[]): Promise<void> {
     const normalized = normalizeSyncFeatures(features);
     const normalizedAuthFeatures = normalizeSyncFeatures(authFeatures);
     return this.change((settings: AppPrefsSnapshot) => {
@@ -263,6 +292,7 @@ export class AppPrefs {
         settings.readingFeatures = normalizeSyncFeatures(readingFeatures);
         settings.inventoryFeatures = normalizeSyncFeatures(inventoryFeatures);
         settings.inventoryPhotoMaxBytes = normalizeInventoryPhotoMaxBytes(inventoryPhotoMaxBytes);
+        settings.familyFeatures = normalizeSyncFeatures(familyFeatures);
       }
     });
   }
@@ -332,7 +362,11 @@ export class AppPrefs {
       readingFeatures: normalizeSyncFeatures(data.readingFeatures),
       inventoryFeatures: normalizeSyncFeatures(data.inventoryFeatures),
       inventoryPhotoMaxBytes: normalizeInventoryPhotoMaxBytes(data.inventoryPhotoMaxBytes),
+      familyFeatures: normalizeSyncFeatures(data.familyFeatures),
       showCalendarLunar: data.showCalendarLunar !== false,
+      showCalendarFamily: data.showCalendarFamily !== false,
+      attentionOffApps: normalizeSyncFeatures(data.attentionOffApps),
+      familyMutedSpaceIds: normalizeSyncFeatures(data.familyMutedSpaceIds),
       reviewPrefs: normalizeReviewPrefs(data.reviewPrefs ?? null)
     };
   }

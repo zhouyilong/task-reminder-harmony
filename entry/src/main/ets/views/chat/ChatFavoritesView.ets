@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker } from '@kit.CoreFileKit';
-import { canForwardChatMessage, filterForwardConversations } from '../../common/chatFiles';
+import { canForwardChatMessage, chatFileDownload, filterForwardConversations } from '../../common/chatFiles';
 import { CHAT_FAVORITE_PAGE } from '../../common/constants';
 import { formatChatTimestamp } from '../../common/time';
 import { ChatAvatar } from '../../components/ChatAvatar';
@@ -12,7 +12,10 @@ import { ChatAttachment, ChatConversationSummary, ChatFavorite, ChatFavoritePage
 import { DriveImportFavoriteSource, DriveImportSource } from '../../models/driveModels';
 import { ChatConversationKind, ChatMessageType } from '../../models/kinds';
 import { DriveTargetSheet } from '../../components/DriveSheets';
+import { AppRuntime } from '../../services/AppRuntime';
+import { DownloadCancelSignal } from '../../services/http/ApiClient';
 import { AppStore, ChatThreadRouteParam } from '../../stores/AppStore';
+import { DownloadStore } from '../../stores/DownloadStore';
 
 interface FavoriteKindOption {
   key: string;
@@ -152,16 +155,35 @@ export struct ChatFavoritesView {
     if (hostContext === undefined) {
       return;
     }
+    const downloadId = `fav:${favorite.id}:${attachment.sha256}`;
+    if (DownloadStore.obtain().isDownloading(downloadId)) {
+      this.store.showToast('正在下载');
+      return;
+    }
     try {
-      const localPath = await this.store.ensureChatAttachmentFile(favorite.conversationId, favorite.messageId,
-        attachment, favorite.id);
       const documentPicker = new picker.DocumentViewPicker(hostContext as common.UIAbilityContext);
       const saveOptions = new picker.DocumentSaveOptions();
       saveOptions.newFileNames = [attachment.name];
       const uris = await documentPicker.save(saveOptions);
-      if (uris.length > 0 && uris[0].length > 0) {
-        await this.store.saveChatFileToUri(localPath, uris[0]);
-        this.store.showToast('文件已保存');
+      if (uris.length === 0 || uris[0].length === 0) {
+        return;
+      }
+      const target = chatFileDownload(attachment, false);
+      const result = await DownloadStore.obtain().downloadAndSave(
+        downloadId,
+        attachment.name,
+        target,
+        uris[0],
+        (onProgress: (received: number, total: number) => void, signal: DownloadCancelSignal): Promise<string> =>
+          AppRuntime.getInstance().getChatFileManager().ensureDownloadedFile(
+            favorite.conversationId, favorite.messageId, target, favorite.id, onProgress, signal)
+      );
+      if (result === 'saved') {
+        this.store.showToast('已保存');
+      } else if (result === 'cancelled') {
+        this.store.showToast('已取消');
+      } else {
+        this.store.showToast('正在下载');
       }
     } catch (error) {
       this.store.showToast((error as Error).message || '下载或保存文件失败');

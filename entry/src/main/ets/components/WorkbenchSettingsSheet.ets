@@ -1,9 +1,15 @@
 import {
+  FAMILY_FEATURE_CORE,
+  INVENTORY_FEATURE_CORE,
+  READING_FEATURE_CORE,
   WORKBENCH_DEFAULT_MAX_TABS,
   WORKBENCH_MAX_TABS_LIMIT,
   WORKBENCH_MIN_TABS
 } from '../common/constants';
+import { InventorySpace } from '../models/inventoryModels';
 import { AppStore } from '../stores/AppStore';
+import { AttentionStore } from '../stores/AttentionStore';
+import { FamilyStore } from '../stores/FamilyStore';
 
 function buildTabCountOptions(): number[] {
   const options: number[] = [];
@@ -18,6 +24,8 @@ const TAB_COUNT_OPTIONS: number[] = buildTabCountOptions();
 @ComponentV2
 export struct WorkbenchSettingsSheet {
   @Local store: AppStore = AppStore.obtain();
+  @Local attentionStore: AttentionStore = AttentionStore.obtain();
+  @Local familyStore: FamilyStore = FamilyStore.obtain();
   @Local saving: boolean = false;
   @Event onClose: () => void = () => {};
 
@@ -93,7 +101,6 @@ export struct WorkbenchSettingsSheet {
           })
       }
       .width('100%')
-      .padding({ right: 36 })
 
       Scroll() {
         Column({ space: 14 }) {
@@ -180,6 +187,77 @@ export struct WorkbenchSettingsSheet {
           .backgroundColor($r('app.color.bg_input'))
           .borderRadius(14)
           .border({ width: 1, color: $r('app.color.border_subtle') })
+
+          // “今日”页需要关注开关（v3.2.26 + v3.2.27）
+          if (this.store.loggedIn && (this.store.supportsInventoryFeature(INVENTORY_FEATURE_CORE) ||
+            this.store.supportsReadingFeature(READING_FEATURE_CORE) ||
+            this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE))) {
+            Column({ space: 10 }) {
+              Text('在“今日”页显示需要关注的内容')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.text_title'))
+                .width('100%')
+
+              if (this.store.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
+                this.buildAttentionToggleRow('inventory', '物品管理', '到期、保修、借出、库存不足、待采购与邀请')
+              }
+              if (this.store.supportsReadingFeature(READING_FEATURE_CORE)) {
+                this.buildAttentionToggleRow('reading', '阅读成长', '今日未达标或落后的阅读计划与邀请')
+              }
+              if (this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE)) {
+                this.buildAttentionToggleRow('family', '家庭日历', '逾期的家庭待办与别人新安排给你的事')
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.bg_input'))
+            .borderRadius(14)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+          }
+
+          // 家庭日历本机提醒开关（v3.2.27）
+          if (this.store.loggedIn && this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE) &&
+            this.familyStore.spaces.length > 0) {
+            Column({ space: 10 }) {
+              Text('家庭日历提醒（仅对本机生效）')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.text_title'))
+                .width('100%')
+
+              ForEach(this.familyStore.spaces, (space: InventorySpace) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(space.name)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_primary'))
+                    Text(this.familyStore.isSpaceMuted(space.id) ? '本机已关闭该家庭的到点提醒' : '到点提醒与自己有关的安排')
+                      .fontSize(11)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Toggle({ type: ToggleType.Switch, isOn: !this.familyStore.isSpaceMuted(space.id) })
+                    .selectedColor($r('app.color.brand_primary'))
+                    .onChange((isOn: boolean) => {
+                      const currentlyOn = !this.familyStore.isSpaceMuted(space.id);
+                      if (isOn !== currentlyOn) {
+                        this.familyStore.toggleSpaceMuted(space.id).catch(() => {});
+                      }
+                    })
+                }
+                .width('100%')
+              }, (space: InventorySpace) => `${space.id}:${this.familyStore.isSpaceMuted(space.id) ? 0 : 1}`)
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor($r('app.color.bg_input'))
+            .borderRadius(14)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+          }
         }
         .width('100%')
         .padding({ bottom: this.store.bottomAvoidVp + 16 })
@@ -191,5 +269,31 @@ export struct WorkbenchSettingsSheet {
     .height('100%')
     .padding({ left: 16, right: 16, top: 16 })
     .backgroundColor($r('app.color.bg_surface'))
+  }
+
+  @Builder
+  private buildAttentionToggleRow(appKey: string, title: string, desc: string) {
+    Row({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        Text(desc)
+          .fontSize(11)
+          .fontColor($r('app.color.text_muted'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Toggle({ type: ToggleType.Switch, isOn: this.attentionStore.isAppEnabled(appKey) })
+        .selectedColor($r('app.color.brand_primary'))
+        .onChange((isOn: boolean) => {
+          if (isOn !== this.attentionStore.isAppEnabled(appKey)) {
+            this.attentionStore.setAppEnabled(appKey, isOn).catch(() => {});
+          }
+        })
+    }
+    .width('100%')
   }
 }

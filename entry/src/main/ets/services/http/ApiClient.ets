@@ -21,6 +21,53 @@ export interface BinaryHttpResponse extends BinaryHttpHeaders {
   data: ArrayBuffer;
 }
 
+export class DownloadCancelSignal {
+  private _cancelled: boolean = false;
+  private listeners: Array<() => void> = [];
+
+  get cancelled(): boolean {
+    return this._cancelled;
+  }
+
+  isCancelled(): boolean {
+    return this._cancelled;
+  }
+
+  cancel(): void {
+    if (this._cancelled) {
+      return;
+    }
+    this._cancelled = true;
+    const pending = this.listeners;
+    this.listeners = [];
+    for (const listener of pending) {
+      try {
+        listener();
+      } catch {
+        // Ignore cancellation cleanup failures.
+      }
+    }
+  }
+
+  onCancel(listener: () => void): () => void {
+    if (this._cancelled) {
+      try {
+        listener();
+      } catch {
+        // Ignore cancellation cleanup failures.
+      }
+      return (): void => {};
+    }
+    this.listeners.push(listener);
+    return (): void => {
+      const index = this.listeners.indexOf(listener);
+      if (index >= 0) {
+        this.listeners.splice(index, 1);
+      }
+    };
+  }
+}
+
 export interface ApiRequestOptions {
   authenticated?: boolean;
   timeoutMs?: number;
@@ -28,16 +75,20 @@ export interface ApiRequestOptions {
   retryUnauthorized?: boolean;
   offloadLargeJson?: boolean;
   onUploadProgress?: (transferredBytes: number, totalBytes: number) => void;
+  onDownloadProgress?: (transferredBytes: number, totalBytes: number) => void;
+  cancelSignal?: DownloadCancelSignal;
 }
 
 export class ApiError extends Error {
   readonly statusCode: number;
   readonly code: string;
+  readonly rawBody: string;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, rawBody: string = '') {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
+    this.rawBody = rawBody;
     this.name = 'ApiError';
   }
 }
@@ -163,10 +214,13 @@ export class ApiClient {
 
   getBinaryToFile(path: string, localPath: string, options?: ApiRequestOptions): Promise<BinaryHttpHeaders> {
     return this.authorizedRequest<BinaryHttpHeaders>(async (token: string): Promise<BinaryHttpHeaders> => {
+      if (options?.cancelSignal?.isCancelled() === true) {
+        throw new ApiError(0, 'download_cancelled', '已取消');
+      }
       const request = this.fileRequest(path, 'GET', token, options);
       const destination: rcp.DownloadToFile = { kind: 'file', file: localPath, keepLocal: false };
       request.destination = destination;
-      const response = await this.sendFileRequest(request);
+      const response = await this.sendFileRequest(request, options?.cancelSignal);
       return {
         contentType: this.readHeader(response.headers, 'content-type'),
         contentSha256: this.readHeader(response.headers, 'x-content-sha256')
@@ -307,6 +361,7 @@ export class ApiClient {
       transfer: { autoRedirect: false, timeout: { connectMs: timeoutMs, transferMs: timeoutMs } }
     };
     const onUploadProgress = options?.onUploadProgress;
+    const onDownloadProgress = options?.onDownloadProgress;
     if (method === 'POST' && onUploadProgress !== undefined) {
       const handler: rcp.HttpEventsHandler = {
         onUploadProgress: (totalSize: number, transferredSize: number): void => {
@@ -314,19 +369,43 @@ export class ApiClient {
         }
       };
       configuration.tracing = { httpEventsHandler: handler };
+    } else if (method === 'GET' && onDownloadProgress !== undefined) {
+      const handler: rcp.HttpEventsHandler = {
+        onDownloadProgress: (totalSize: number, transferredSize: number): void => {
+          onDownloadProgress(transferredSize, totalSize);
+        }
+      };
+      configuration.tracing = { httpEventsHandler: handler };
     }
     return new rcp.Request(this.requestUrl(path), method, headers, undefined, undefined, undefined, configuration);
   }
 
-  private async sendFileRequest(request: rcp.Request): Promise<rcp.Response> {
+  private async sendFileRequest(request: rcp.Request, cancelSignal?: DownloadCancelSignal): Promise<rcp.Response> {
+    if (cancelSignal?.isCancelled() === true) {
+      throw new ApiError(0, 'download_cancelled', '已取消');
+    }
     const session = rcp.createSession();
+    const unbind = cancelSignal === undefined ? null : cancelSignal.onCancel((): void => {
+      try {
+        session.cancel(request);
+      } catch {
+        // Session may already be closed.
+      }
+    });
     let response: rcp.Response;
     try {
       response = await session.fetch(request);
     } catch (error) {
+      if (cancelSignal?.isCancelled() === true) {
+        throw new ApiError(0, 'download_cancelled', '已取消');
+      }
       throw new ApiError(0, 'network_error', '无法连接服务器，或文件传输失败');
     } finally {
+      unbind?.();
       session.close();
+    }
+    if (cancelSignal?.isCancelled() === true) {
+      throw new ApiError(0, 'download_cancelled', '已取消');
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw this.responseError(response.statusCode, response.body ?? '');
@@ -404,11 +483,12 @@ export class ApiClient {
       try {
         const body = JSON.parse(text) as ApiErrorBody | null;
         if (body !== null && typeof body.code === 'string' && typeof body.message === 'string') {
-          return new ApiError(status, body.code, body.message);
+          return new ApiError(status, body.code, body.message, text);
         }
       } catch (error) {
         // Non-JSON errors still carry the original HTTP status.
       }
+      return new ApiError(status, status === 401 ? 'auth_required' : 'http_error', `请求失败（HTTP ${status}）`, text);
     }
     return new ApiError(status, status === 401 ? 'auth_required' : 'http_error', `请求失败（HTTP ${status}）`);
   }

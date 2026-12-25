@@ -13,7 +13,7 @@ import {
 } from '../../models/chatModels';
 import { ChatMessageType } from '../../models/kinds';
 import { DriveService } from '../drive/DriveService';
-import { ApiError } from '../http/ApiClient';
+import { ApiError, DownloadCancelSignal } from '../http/ApiClient';
 import { copyFile, writeAll } from '../fileTransfer';
 import { cacheEntries, ensureDirectory, sha256Hex, unlinkIfPresent } from './chatCache';
 import { ChatService } from './ChatService';
@@ -52,6 +52,8 @@ export interface ChatFileRoute {
 interface ChatFileDownloadFlight {
   route: ChatFileRoute;
   size?: number;
+  cancelSignal: DownloadCancelSignal | null;
+  listeners: Set<TransferProgressCallback>;
   result: Promise<string>;
 }
 
@@ -90,7 +92,14 @@ export class ChatFileManager {
 
   resetSession(): void {
     this.session++;
+    this.cancelAllDownloads();
     this.downloads.clear();
+  }
+
+  cancelAllDownloads(): void {
+    this.downloads.forEach((flight: ChatFileDownloadFlight): void => {
+      flight.cancelSignal?.cancel();
+    });
   }
 
   async stageUriForUpload(uri: string, limits: ChatFileLimits, preferredKind?: 'image' | 'file',
@@ -184,26 +193,30 @@ export class ChatFileManager {
   }
 
   async ensureDownloadedFile(conversationId: string, messageId: number, target: ChatFileDownload,
-    favoriteId: number = 0): Promise<string> {
+    favoriteId: number = 0, onProgress?: TransferProgressCallback,
+    cancelSignal?: DownloadCancelSignal): Promise<string> {
     const route: ChatFileRoute = { conversationId: conversationId, messageId: messageId, favoriteId: favoriteId };
-    return this.ensureRouteFile(route, target);
+    return this.ensureRouteFile(route, target, onProgress, cancelSignal);
   }
 
-  ensureDriveNodeFile(key: string, nodeId: string, target: ChatFileDownload): Promise<string> {
+  ensureDriveNodeFile(key: string, nodeId: string, target: ChatFileDownload,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<string> {
     const route: ChatFileRoute = {
       conversationId: '', messageId: 0, favoriteId: 0, driveKey: key, driveNodeId: nodeId
     };
-    return this.ensureRouteFile(route, target);
+    return this.ensureRouteFile(route, target, onProgress, cancelSignal);
   }
 
-  ensureSharedNodeFile(code: string, token: string, nodeId: string, target: ChatFileDownload): Promise<string> {
+  ensureSharedNodeFile(code: string, token: string, nodeId: string, target: ChatFileDownload,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<string> {
     const route: ChatFileRoute = {
       conversationId: '', messageId: 0, favoriteId: 0, shareCode: code, shareToken: token, shareNodeId: nodeId
     };
-    return this.ensureRouteFile(route, target);
+    return this.ensureRouteFile(route, target, onProgress, cancelSignal);
   }
 
-  private async ensureRouteFile(route: ChatFileRoute, target: ChatFileDownload): Promise<string> {
+  private async ensureRouteFile(route: ChatFileRoute, target: ChatFileDownload,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<string> {
     this.requireInitialized();
     const sha256 = target.sha256;
     if (!isSha256Hex(sha256) || (!target.thumbnail &&
@@ -216,6 +229,9 @@ export class ChatFileManager {
       if (existing.size !== target.size) {
         throw this.integrityError();
       }
+      if (onProgress !== undefined) {
+        existing.listeners.add(onProgress);
+      }
       const session = this.session;
       const generation = this.cacheGeneration;
       try {
@@ -225,13 +241,33 @@ export class ChatFileManager {
         if (error instanceof ApiError && (error.statusCode === 403 || error.statusCode === 404) && target.available &&
           !sameChatFileRoute(existing.route, route)) {
           // 原路由失效时，相同内容仍可能通过另一条消息或微盘节点访问。
-          return this.ensureRouteFile(route, target);
+          return this.ensureRouteFile(route, target, onProgress, cancelSignal);
         }
         throw error as Error;
+      } finally {
+        if (onProgress !== undefined) {
+          existing.listeners.delete(onProgress);
+        }
       }
     }
+    const listeners = new Set<TransferProgressCallback>();
+    if (onProgress !== undefined) {
+      listeners.add(onProgress);
+    }
+    const broadcastProgress: TransferProgressCallback | undefined =
+      onProgress !== undefined || cancelSignal !== undefined ?
+        (received: number, total: number): void => {
+          listeners.forEach((listener: TransferProgressCallback): void => {
+            listener(received, total);
+          });
+        } : undefined;
+    const effectiveSignal = cancelSignal ?? null;
     const flight: ChatFileDownloadFlight = {
-      route: route, size: target.size, result: this.downloadFile(route, target)
+      route: route,
+      size: target.size,
+      cancelSignal: effectiveSignal,
+      listeners: listeners,
+      result: this.downloadFile(route, target, broadcastProgress, effectiveSignal ?? undefined)
     };
     this.downloads.set(key, flight);
     try {
@@ -281,6 +317,7 @@ export class ChatFileManager {
   async clearCache(): Promise<void> {
     this.requireInitialized();
     this.cacheGeneration++;
+    this.cancelAllDownloads();
     this.downloads.clear();
     await this.withCacheLock<void>(async () => {
       for (const entry of await cacheEntries(this.cacheDir)) {
@@ -289,7 +326,8 @@ export class ChatFileManager {
     });
   }
 
-  private async downloadFile(route: ChatFileRoute, target: ChatFileDownload): Promise<string> {
+  private async downloadFile(route: ChatFileRoute, target: ChatFileDownload,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<string> {
     const session = this.session;
     const generation = this.cacheGeneration;
     const sha256 = target.sha256;
@@ -297,6 +335,9 @@ export class ChatFileManager {
     const cached = await this.withCacheLock<boolean>(() => this.verifyCacheEntry(path, target.size, sha256));
     this.requireDownloadRevision(session, generation);
     if (cached) {
+      if (target.size !== undefined) {
+        onProgress?.(target.size, target.size);
+      }
       return path;
     }
     if (!target.available) {
@@ -307,7 +348,13 @@ export class ChatFileManager {
     const temporary = this.temporaryPath();
     try {
       this.requireDownloadRevision(session, generation);
-      await this.writeDownloadedFile(route, target, temporary);
+      if (cancelSignal?.isCancelled() === true) {
+        throw new ApiError(0, 'download_cancelled', '已取消');
+      }
+      await this.writeDownloadedFile(route, target, temporary, onProgress, cancelSignal);
+      if (cancelSignal?.isCancelled() === true) {
+        throw new ApiError(0, 'download_cancelled', '已取消');
+      }
       await this.withCacheLock<void>(async () => {
         this.requireDownloadRevision(session, generation);
         await this.commitCacheFile(temporary, sha256);
@@ -322,19 +369,42 @@ export class ChatFileManager {
     }
   }
 
-  private async writeDownloadedFile(route: ChatFileRoute, target: ChatFileDownload, temporary: string): Promise<void> {
-    if (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES) {
+  private async writeDownloadedFile(route: ChatFileRoute, target: ChatFileDownload, temporary: string,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<void> {
+    const useStreaming = !target.thumbnail &&
+      (onProgress !== undefined || cancelSignal !== undefined ||
+        (target.size !== undefined && target.size > DEFAULT_CHAT_FILE_MAX_BYTES));
+    if (useStreaming) {
+      const totalSize = target.size ?? 0;
+      let lastReportAt = 0;
+      const throttled: TransferProgressCallback | undefined = onProgress === undefined ? undefined :
+        (received: number, total: number): void => {
+          const effectiveTotal = totalSize > 0 ? totalSize : total;
+          const current = Date.now();
+          if (received === 0 || (effectiveTotal > 0 && received >= effectiveTotal) || current - lastReportAt >= 100) {
+            lastReportAt = current;
+            onProgress(received, effectiveTotal);
+          }
+        };
+      throttled?.(0, totalSize);
       const headers = route.shareCode !== undefined && route.shareToken !== undefined && route.shareNodeId !== undefined ?
-        await this.drive.downloadSharedNodeToPath(route.shareCode, route.shareNodeId, route.shareToken, temporary) :
+        await this.drive.downloadSharedNodeToPath(route.shareCode, route.shareNodeId, route.shareToken, temporary,
+          throttled, cancelSignal) :
         route.driveKey !== undefined && route.driveNodeId !== undefined ?
-          await this.drive.downloadNodeToPath(route.driveKey, route.driveNodeId, temporary) : route.favoriteId > 0 ?
-          await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary) :
-          await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary);
+          await this.drive.downloadNodeToPath(route.driveKey, route.driveNodeId, temporary, throttled, cancelSignal) :
+          route.favoriteId > 0 ?
+            await this.chat.downloadFavoriteFileToPath(route.favoriteId, temporary, throttled, cancelSignal) :
+            await this.chat.downloadMessageFileToPath(route.conversationId, route.messageId, temporary, throttled,
+              cancelSignal);
+      if (cancelSignal?.isCancelled() === true) {
+        throw new ApiError(0, 'download_cancelled', '已取消');
+      }
       const size = (await fileIo.stat(temporary)).size;
-      if (size !== target.size || !this.headerMatches(headers.contentSha256, target.sha256) ||
+      if ((target.size !== undefined && size !== target.size) || !this.headerMatches(headers.contentSha256, target.sha256) ||
         await this.hashFile(temporary) !== target.sha256) {
         throw this.integrityError();
       }
+      onProgress?.(size, totalSize > 0 ? totalSize : size);
       return;
     }
     const response = route.shareCode !== undefined && route.shareToken !== undefined && route.shareNodeId !== undefined ?

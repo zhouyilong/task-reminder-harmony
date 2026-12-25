@@ -9,7 +9,9 @@ import { WorkbenchFavoritesSheet } from '../../components/WorkbenchFavoritesShee
 import { WorkbenchSettingsSheet } from '../../components/WorkbenchSettingsSheet';
 import { WorkbenchAppInfo, WorkbenchCategoryTab } from '../../models/workbenchModels';
 import { AppStore } from '../../stores/AppStore';
+import { AttentionStore } from '../../stores/AttentionStore';
 import { DriveAppView } from './apps/drive/DriveAppView';
+import { FamilyAppView } from './apps/family/FamilyAppView';
 import { InventoryAppView } from './apps/inventory/InventoryAppView';
 import { ReadingAppView } from './apps/reading/ReadingAppView';
 import { JsonFormatAppView } from './apps/JsonFormatAppView';
@@ -31,6 +33,7 @@ type WorkbenchSheetKind = 'none' | 'favorites' | 'settings';
 @ComponentV2
 export struct WorkbenchView {
   @Local store: AppStore = AppStore.obtain();
+  @Local attentionStore: AttentionStore = AttentionStore.obtain();
   @Local selectedCategory: string = WORKBENCH_ALL_CATEGORY;
   @Local query: string = '';
   @Local activeSheet: WorkbenchSheetKind = 'none';
@@ -251,6 +254,8 @@ export struct WorkbenchView {
       .height('100%')
       .justifyContent(FlexAlign.Center)
       .padding(24)
+    } else if (key === 'family') {
+      FamilyAppView()
     } else if (key === 'drive') {
       DriveAppView()
     } else if (key === 'inventory') {
@@ -422,7 +427,7 @@ export struct WorkbenchView {
                         color: app.color,
                         iconSize: 48
                       })
-                      if (this.store.getWorkbenchAppBadge(app.key) > 0) {
+                      if ((this.attentionStore.dataVersion >= 0 ? this.store.getWorkbenchAppBadge(app.key) : 0) > 0) {
                         Text(this.store.getWorkbenchAppBadge(app.key) > 99
                           ? '99+'
                           : `${this.store.getWorkbenchAppBadge(app.key)}`)
@@ -595,7 +600,7 @@ export struct WorkbenchView {
                         color: app.color,
                         iconSize: 44
                       })
-                      if (this.store.getWorkbenchAppBadge(app.key) > 0) {
+                      if ((this.attentionStore.dataVersion >= 0 ? this.store.getWorkbenchAppBadge(app.key) : 0) > 0) {
                         Text(this.store.getWorkbenchAppBadge(app.key) > 99
                           ? '99+'
                           : `${this.store.getWorkbenchAppBadge(app.key)}`)
@@ -703,6 +708,7 @@ export struct WorkbenchView {
     .backgroundColor($r('app.color.bg_canvas'))
     .bindSheet(this.sheetOpen!!, this.buildActiveSheet(), {
       detents: this.getSheetDetents(),
+      showClose: false,
       dragBar: true,
       backgroundColor: $r('app.color.bg_surface'),
       onDisappear: () => {

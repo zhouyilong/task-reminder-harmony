@@ -25,6 +25,8 @@ export default function notificationTargetTest(): void {
     it('mapsReminderOccurrencesToTheUnderlyingItem', 0, () => {
       expect(reminderPlanTargetUri('task:a/b@10')).assertEqual('taskreminder://open?kind=task&id=a%2Fb');
       expect(reminderPlanTargetUri('recurring:abc#advance')).assertEqual('taskreminder://open?kind=recurring&id=abc');
+      expect(reminderPlanTargetUri('family:sp1|e1|once@2026-12-25T09:00:00'))
+        .assertEqual('taskreminder://open?kind=family&id=sp1%7Ce1%7Conce');
       expect(reminderPlanTargetUri('review:offwork')).assertUndefined();
     });
   });

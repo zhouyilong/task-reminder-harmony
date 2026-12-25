@@ -1,6 +1,13 @@
 import { MAX_AGENT_REMINDER_SLOTS, MIN_REMINDER_NOTIFICATION_ID } from '../../common/constants';
 import { daysUntil } from '../../common/countdown';
 import { computeReminderPoints, reminderOffsetsFromDb } from '../../common/due';
+import {
+  buildDoneMap,
+  familyRecordId,
+  familyReminderPoints,
+  isCompletionDone,
+  isFamilyEntryMine
+} from '../../common/familyRules';
 import { isChinaWorkday } from '../../common/holidays';
 import { buildTargetUri } from '../../common/notificationTarget';
 import { nextOffworkTrigger, ReviewPrefs, ReviewState } from '../../common/review';
@@ -8,6 +15,7 @@ import {
   computeRecurringAdvanceTrigger, effectiveRecurringTrigger, formatRecurringAnniversary, isQuietTime, regularReminderWindow
 } from '../../common/recurrence';
 import { addDays, compareBusinessDateTime, formatDate, formatDateTime, now, parseBusinessDateTime } from '../../common/time';
+import { FamilyBoardData } from '../../models/familyModels';
 import { isKnownRepeatMode, parseRepeatMode, TaskStatus } from '../../models/kinds';
 import { cloneRecurringRow, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 
@@ -32,6 +40,79 @@ export interface ReminderPlanTarget {
   offset: number | null;
 }
 
+export interface FamilyReminderPlanTarget {
+  spaceId: string;
+  entryId: string;
+  occurrence: string;
+  triggerAt: string;
+}
+
+export function parseFamilyReminderPlanKey(key: string): FamilyReminderPlanTarget | null {
+  if (!key.startsWith('family:')) {
+    return null;
+  }
+  const body = key.slice(7);
+  const atIndex = body.lastIndexOf('@');
+  if (atIndex <= 0) {
+    return null;
+  }
+  const triggerAt = body.slice(atIndex + 1);
+  const parts = body.slice(0, atIndex).split('|');
+  if (parts.length !== 3 || parts[0].length === 0 || parts[1].length === 0 || parts[2].length === 0) {
+    return null;
+  }
+  return { spaceId: parts[0], entryId: parts[1], occurrence: parts[2], triggerAt: triggerAt };
+}
+
+export function buildFamilyReminderPlans(boards: ReadonlyArray<FamilyBoardData>, userId: string,
+  mutedSpaceIds: ReadonlyArray<string>, ref: Date, limit: number = MAX_AGENT_REMINDER_SLOTS,
+  recordedIds?: Set<string>, quietStart: string = '', quietEnd: string = ''): ReminderPlan[] {
+  if (userId.length === 0 || limit <= 0) {
+    return [];
+  }
+  const horizonEnd = addDays(ref, 14);
+  const out: ReminderPlan[] = [];
+  for (const board of boards) {
+    if (mutedSpaceIds.includes(board.spaceId)) {
+      continue;
+    }
+    const doneMap = buildDoneMap(board.completions);
+    for (const entry of board.entries) {
+      if (entry.deletedAt !== null || entry.reminders.length === 0 || !isFamilyEntryMine(board, entry, userId)) {
+        continue;
+      }
+      for (const point of familyReminderPoints(entry, ref, horizonEnd)) {
+        if (point.at.getTime() <= ref.getTime()) {
+          continue;
+        }
+        if (isCompletionDone(doneMap, entry.id, point.occurrence.key)) {
+          continue;
+        }
+        if (quietStart.length > 0 && quietEnd.length > 0 && isQuietTime(quietStart, quietEnd, point.at)) {
+          continue;
+        }
+        const recId = familyRecordId(userId, entry.id, point.occurrence.key, point.atText);
+        if (recordedIds !== undefined && recordedIds.has(recId)) {
+          continue;
+        }
+        const kindLabel = entry.kind === 'todo' ? '家庭待办' : '家庭日程';
+        const title = board.spaceName.length > 0 ? `${kindLabel} · ${board.spaceName}` : kindLabel;
+        const loc = entry.location.trim().length > 0 ? ` · ${entry.location.trim()}` : '';
+        out.push({
+          key: `family:${board.spaceId}|${entry.id}|${point.occurrence.key}@${point.atText}`,
+          triggerAt: point.atText,
+          date: point.at,
+          title: title,
+          content: (entry.title.trim() + loc).slice(0, 256)
+        });
+      }
+    }
+  }
+  out.sort((a: ReminderPlan, b: ReminderPlan): number =>
+    a.date.getTime() - b.date.getTime() || a.key.localeCompare(b.key));
+  return out.slice(0, limit);
+}
+
 export function parseReminderPlanTarget(key: string): ReminderPlanTarget | null {
   if (key.startsWith('task:')) {
     const suffix = /@(\d+)$/.exec(key);
@@ -49,6 +130,13 @@ export function parseReminderPlanTarget(key: string): ReminderPlanTarget | null 
 }
 
 export function reminderPlanTargetUri(key: string): string | undefined {
+  const familyTarget = parseFamilyReminderPlanKey(key);
+  if (familyTarget !== null) {
+    return buildTargetUri({
+      kind: 'family',
+      id: `${familyTarget.spaceId}|${familyTarget.entryId}|${familyTarget.occurrence}`
+    });
+  }
   const target = parseReminderPlanTarget(key);
   return target === null ? undefined : buildTargetUri({ kind: target.recurring ? 'recurring' : 'task', id: target.id });
 }

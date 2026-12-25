@@ -19,6 +19,7 @@ export interface HealthResponse {
   readingFeatures?: string[];
   inventoryFeatures?: string[];
   inventoryPhotoMaxBytes?: number | null;
+  familyFeatures?: string[];
 }
 
 export interface ServerTimeResponse {

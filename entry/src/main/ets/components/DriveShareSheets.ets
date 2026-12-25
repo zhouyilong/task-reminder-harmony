@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileUri, picker } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
+import { ChatFileDownload } from '../common/chatFiles';
 import { DRIVE_KIND_FILE, DRIVE_KIND_FOLDER, DRIVE_SHARE_DEFAULT_EXPIRES_DAYS } from '../common/constants';
 import { driveFileBadge, driveFileTone, formatDriveSize } from '../common/driveLogic';
 import {
@@ -14,8 +15,10 @@ import { ChatConversationSummary } from '../models/chatModels';
 import {
   DriveNode, DriveShare, ParsedShareLink, SharedContent, SharedNode, UpdateDriveShareRequest
 } from '../models/driveModels';
-import { ApiError } from '../services/http/ApiClient';
+import { AppRuntime } from '../services/AppRuntime';
+import { ApiError, DownloadCancelSignal } from '../services/http/ApiClient';
 import { AppStore } from '../stores/AppStore';
+import { DownloadStore } from '../stores/DownloadStore';
 import { DriveStore } from '../stores/DriveStore';
 import {
   driveConversationShortLabel, DriveTargetSheet, driveToneColor, formatDriveShortTime
@@ -1250,16 +1253,43 @@ export struct DriveShareOpenSheet {
     if (hostContext === undefined) {
       return;
     }
+    const shareCode = this.content.info.code;
+    const shareToken = this.content.token;
+    const downloadId = `share:${shareCode}:${node.id}`;
+    if (DownloadStore.obtain().isDownloading(downloadId)) {
+      this.store.showToast('正在下载');
+      return;
+    }
     try {
-      const localPath = await this.drive.ensureSharedNodeFile(this.content.info.code, this.content.token, node);
       const abilityContext = hostContext as common.UIAbilityContext;
       const docPicker = new picker.DocumentViewPicker(abilityContext);
       const saveOptions = new picker.DocumentSaveOptions();
       saveOptions.newFileNames = [node.name];
       const uris = await docPicker.save(saveOptions);
-      if (uris.length > 0 && uris[0].length > 0) {
-        await this.store.saveChatFileToUri(localPath, uris[0]);
-        this.store.showToast('文件已保存');
+      if (uris.length === 0 || uris[0].length === 0) {
+        return;
+      }
+      const target: ChatFileDownload = {
+        sha256: node.sha256,
+        size: node.size,
+        available: true,
+        thumbnail: false
+      };
+      const result = await DownloadStore.obtain().downloadAndSave(
+        downloadId,
+        node.name,
+        target,
+        uris[0],
+        (onProgress: (received: number, total: number) => void, signal: DownloadCancelSignal): Promise<string> =>
+          AppRuntime.getInstance().getChatFileManager().ensureSharedNodeFile(
+            shareCode, shareToken, node.id, target, onProgress, signal)
+      );
+      if (result === 'saved') {
+        this.store.showToast('已保存');
+      } else if (result === 'cancelled') {
+        this.store.showToast('已取消');
+      } else {
+        this.store.showToast('正在下载');
       }
     } catch (error) {
       this.store.showToast((error as Error).message || '下载保存失败');

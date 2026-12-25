@@ -1,3 +1,6 @@
+import { FAMILY_FEATURE_CORE } from '../../common/constants';
+import { formatYmd } from '../../common/familyRules';
+import { formatFocusDuration } from '../../common/focusStats';
 import {
   computeRecurringAdvanceTrigger,
   effectiveRecurringTrigger,
@@ -14,11 +17,19 @@ import {
   now,
   parseBusinessDateTime
 } from '../../common/time';
+import { AttentionPanel } from '../../components/AttentionPanel';
 import { SyncStatusBadge } from '../../components/SyncStatusBadge';
 import { TaskItemCard } from '../../components/TaskItemCard';
+import { FamilyEntry, FamilyOccurrenceRow } from '../../models/familyModels';
 import { SyncStatusCode, TaskStatus } from '../../models/kinds';
 import { isTodoTask, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
+import { FamilyStore } from '../../stores/FamilyStore';
+
+interface FamilyTimelinePayload {
+  row: FamilyOccurrenceRow;
+  entry: FamilyEntry;
+}
 
 interface TimelineEntry {
   key: string;
@@ -29,6 +40,7 @@ interface TimelineEntry {
   advanceDays: number;
   task: SyncTaskRow | null;
   recurring: SyncRecurringTaskRow | null;
+  family: FamilyTimelinePayload | null;
   isPast: boolean;
 }
 
@@ -36,6 +48,7 @@ interface TimelineEntry {
 export struct TodayView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local familyStore: FamilyStore = FamilyStore.obtain();
   @Local showCompletedToday: boolean = false;
 
   private getTodayDateSubtitle(): string {
@@ -137,6 +150,7 @@ export struct TodayView {
         advanceDays: 0,
         task: task,
         recurring: null,
+        family: null,
         isPast: dt !== null && dt.getTime() < refNow.getTime()
       };
       entries.push(entry);
@@ -155,6 +169,7 @@ export struct TodayView {
         advanceDays: 0,
         task: null,
         recurring: rec,
+        family: null,
         isPast: dt !== null && dt.getTime() < refNow.getTime()
       };
       entries.push(entry);
@@ -177,12 +192,47 @@ export struct TodayView {
         advanceDays: days,
         task: null,
         recurring: rec,
+        family: null,
         isPast: dt !== null && dt.getTime() < refNow.getTime()
       };
       entries.push(entry);
     }
+    if (this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE) && this.familyStore.boards.length > 0) {
+      const todayStr = formatYmd(refNow);
+      const rows = this.familyStore.expandOccurrences(todayStr, todayStr, todayStr);
+      for (const row of rows) {
+        if (!row.mine || row.missed) {
+          continue;
+        }
+        const board = this.familyStore.getBoardById(row.spaceId);
+        const famEntry = board?.entries.find((e: FamilyEntry): boolean => e.id === row.entryId);
+        if (famEntry === undefined) {
+          continue;
+        }
+        const isFirstDay = row.startDate === todayStr;
+        const clock = isFirstDay && famEntry.startTime !== null ? famEntry.startTime : '全天';
+        const sortTime = isFirstDay && famEntry.startTime !== null ? `${todayStr}T${famEntry.startTime}:00` : `${todayStr}T00:00:00`;
+        const dt = isFirstDay && famEntry.startTime !== null ? parseBusinessDateTime(sortTime) : null;
+        entries.push({
+          key: `fam:${row.spaceId}:${row.entryId}:${row.occurrence}:${row.doneAt ?? ''}:${famEntry.updatedAt}`,
+          timeText: clock,
+          sortKey: sortTime,
+          isRecurring: false,
+          isAdvance: false,
+          advanceDays: 0,
+          task: null,
+          recurring: null,
+          family: { row: row, entry: famEntry },
+          isPast: dt !== null && dt.getTime() < refNow.getTime()
+        });
+      }
+    }
     entries.sort((a: TimelineEntry, b: TimelineEntry): number => compareBusinessDateTime(a.sortKey, b.sortKey));
     return entries;
+  }
+
+  private getTodayFocusSeconds(): number {
+    return this.store.getFocusSummary().todaySeconds;
   }
 
   private getPastEntries(): TimelineEntry[] {
@@ -312,6 +362,79 @@ export struct TodayView {
             this.navPathStack.pushPathByName('RecurringDetailPage', param);
           }
         })
+      } else if (entry.family !== null) {
+        Row({ space: 10 }) {
+          if (entry.family.entry.kind === 'todo') {
+            Stack({ alignContent: Alignment.Center }) {
+              Circle()
+                .width(20)
+                .height(20)
+                .fill(entry.family.row.doneAt !== null ? $r('app.color.semantic_success') : Color.Transparent)
+                .stroke(entry.family.row.doneAt !== null ? $r('app.color.semantic_success') : $r('app.color.border_strong'))
+                .strokeWidth(1.6)
+              if (entry.family.row.doneAt !== null) {
+                Text('✓')
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_on_brand'))
+              }
+            }
+            .onClick(() => {
+              if (entry.family !== null) {
+                this.familyStore.completeEntry(entry.family.row.spaceId, entry.family.entry.id,
+                  entry.family.row.occurrence, entry.family.row.doneAt === null).catch((err: Error) => {
+                  this.store.showToast(err.message || '更新失败');
+                });
+              }
+            })
+          }
+
+          Column({ space: 4 }) {
+            Row({ space: 6 }) {
+              Text(`${entry.timeText} ${entry.family.entry.title}`)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(entry.family.row.doneAt !== null ? $r('app.color.text_muted') : $r('app.color.text_title'))
+                .decoration({ type: entry.family.row.doneAt !== null ? TextDecorationType.LineThrough : TextDecorationType.None })
+                .layoutWeight(1)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('家')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_on_brand'))
+                .backgroundColor($r('app.color.wb_app_rose_bg'))
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(999)
+            }
+            .width('100%')
+
+            Text(`${entry.family.row.spaceName}${entry.family.entry.location.length > 0 ? ' · ' + entry.family.entry.location : ''}`)
+              .fontSize(12)
+              .fontColor($r('app.color.text_muted'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .layoutWeight(1)
+        .padding(14)
+        .backgroundColor($r('app.color.bg_surface'))
+        .borderRadius(16)
+        .border({ width: 1, color: $r('app.color.border_subtle') })
+        .shadow({ radius: 6, color: $r('app.color.shadow_card'), offsetX: 0, offsetY: 2 })
+        .onClick(() => {
+          if (entry.family !== null) {
+            this.store.openWorkbenchTarget({
+              app: 'family',
+              spaceId: entry.family.row.spaceId,
+              page: entry.family.entry.kind === 'todo' ? 'todos' : 'calendar',
+              date: entry.family.row.startDate,
+              entryId: entry.family.entry.id,
+              occurrence: entry.family.row.occurrence
+            });
+          }
+        })
       }
     }
     .width('100%')
@@ -380,7 +503,7 @@ export struct TodayView {
 
       Scroll() {
         Column({ space: 16 }) {
-          // 三联统计卡
+          // 统计卡（有今日专注时展示今日专注）
           Row({ space: 10 }) {
             this.buildStatTile('已逾期', this.getOverdueTasks().length,
               $r('app.color.semantic_danger'), $r('app.color.semantic_danger'))
@@ -390,6 +513,34 @@ export struct TodayView {
               $r('app.color.semantic_success'), $r('app.color.semantic_success'))
           }
           .width('100%')
+
+          if (this.getTodayFocusSeconds() > 0) {
+            Row({ space: 10 }) {
+              Text('今日专注')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_muted'))
+              Text(formatFocusDuration(this.getTodayFocusSeconds()))
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.semantic_violet_text'))
+              Blank()
+              Text('查看统计 ›')
+                .fontSize(12)
+                .fontColor($r('app.color.brand_primary'))
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .backgroundColor($r('app.color.bg_surface'))
+            .borderRadius(14)
+            .border({ width: 1, color: $r('app.color.border_subtle') })
+            .onClick(() => {
+              this.navPathStack.pushPathByName('StatsPage', null);
+            })
+          }
+
+          // 需要关注（物品 / 阅读 / 家庭）
+          AttentionPanel()
 
           // 逾期提醒分区
           if (this.getOverdueTasks().length > 0) {

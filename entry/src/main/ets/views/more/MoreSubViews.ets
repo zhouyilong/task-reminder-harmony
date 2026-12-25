@@ -3,7 +3,7 @@ import { formatRelativeBusinessTime } from '../../common/time';
 import { ChatAvatar } from '../../components/ChatAvatar';
 import { TaskItemCard } from '../../components/TaskItemCard';
 import { ChatContact, ChatConversationSummary } from '../../models/chatModels';
-import { ReminderAction, TaskStatus } from '../../models/kinds';
+import { ReminderAction, ReminderKind, TaskStatus } from '../../models/kinds';
 import { isNoteTask, isTodoTask, SyncRecurringTaskRow, SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
 
@@ -182,6 +182,45 @@ export struct CompletedView {
 export struct RecordsView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local kindFilter: string = 'ALL';
+
+  private kindLabel(kind: string): string {
+    if (kind === ReminderKind.TASK) {
+      return '待办';
+    }
+    if (kind === ReminderKind.RECURRING) {
+      return '循环';
+    }
+    if (kind === ReminderKind.FAMILY) {
+      return '家庭';
+    }
+    return kind;
+  }
+
+  private filteredRecords(): SyncReminderRecordRow[] {
+    if (this.kindFilter === 'ALL') {
+      return this.store.records;
+    }
+    return this.store.records.filter((r: SyncReminderRecordRow): boolean => r.type === this.kindFilter);
+  }
+
+  @Builder
+  private buildKindFilterChip(value: string, label: string) {
+    Text(label)
+      .fontSize(12)
+      .fontWeight(this.kindFilter === value ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.kindFilter === value ? $r('app.color.text_on_brand') : $r('app.color.text_muted'))
+      .backgroundColor(this.kindFilter === value ? $r('app.color.brand_primary') : $r('app.color.bg_surface'))
+      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+      .borderRadius(999)
+      .border({
+        width: 1,
+        color: this.kindFilter === value ? $r('app.color.brand_primary') : $r('app.color.border_subtle')
+      })
+      .onClick(() => {
+        this.kindFilter = value;
+      })
+  }
 
   private actionLabel(action: string): string {
     if (action === ReminderAction.COMPLETED) {
@@ -220,21 +259,47 @@ export struct RecordsView {
         .backgroundColor($r('app.color.bg_base'))
         .border({ width: { bottom: 1 }, color: $r('app.color.border_subtle') })
 
-        if (this.store.records.length === 0) {
+        Row({ space: 8 }) {
+          this.buildKindFilterChip('ALL', '全部')
+          this.buildKindFilterChip(ReminderKind.TASK, '待办')
+          this.buildKindFilterChip(ReminderKind.RECURRING, '循环')
+          this.buildKindFilterChip(ReminderKind.FAMILY, '家庭')
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 10, bottom: 4 })
+
+        if (this.filteredRecords().length === 0) {
           Text('暂无提醒触发记录')
             .fontSize(14)
             .fontColor($r('app.color.text_muted'))
             .margin({ top: 64 })
         } else {
           List({ space: 10 }) {
-            ForEach(this.store.records, (rec: SyncReminderRecordRow) => {
+            ForEach(this.filteredRecords(), (rec: SyncReminderRecordRow) => {
               ListItem() {
                 Row({ space: 10 }) {
                   Column({ space: 4 }) {
-                    Text(rec.description.length > 0 ? rec.description : '提醒记录')
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.text_title'))
+                    Row({ space: 6 }) {
+                      Text(this.kindLabel(rec.type))
+                        .fontSize(10)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(rec.type === ReminderKind.FAMILY
+                          ? $r('app.color.text_on_brand')
+                          : $r('app.color.text_muted'))
+                        .backgroundColor(rec.type === ReminderKind.FAMILY
+                          ? $r('app.color.wb_app_rose_bg')
+                          : $r('app.color.bg_muted'))
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                      Text(rec.description.length > 0 ? rec.description : '提醒记录')
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.text_title'))
+                        .layoutWeight(1)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .width('100%')
                     Text(formatRelativeBusinessTime(rec.triggerTime))
                       .fontSize(12)
                       .fontColor($r('app.color.text_muted'))

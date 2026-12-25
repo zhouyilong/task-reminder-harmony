@@ -14,9 +14,25 @@ import { WorkbenchAppInfo, WorkbenchCategory, WorkbenchCategoryTab } from '../ma
 
 export default function workbenchCatalogTest(): void {
   describe('WorkbenchCatalog', (): void => {
+    it('registersFamilyFromProtocol3227', 0, (): void => {
+      const apps = createBuiltinWorkbenchCatalog().apps;
+      const family = apps[0];
+      expect(family.key).assertEqual('family');
+      expect(family.name).assertEqual('家庭日历');
+      expect(family.category).assertEqual('life');
+      expect(family.icon).assertEqual('users');
+      expect(family.color).assertEqual('rose');
+      expect(family.sortOrder).assertEqual(3);
+      expect(family.featured).assertTrue();
+      expect(family.minClientVersion).assertEqual('3.2.27');
+      expect(visibleWorkbenchApps(apps, REGISTERED_WORKBENCH_APP_KEYS, '3.2.26').length).assertEqual(9);
+      expect(searchWorkbenchApps(apps, '共同待办 jtrl')[0].key).assertEqual('family');
+      expect(resolveWorkbenchIconPath('users').startsWith('M16 21')).assertTrue();
+    });
+
     it('registersDriveFromProtocol3218', 0, (): void => {
       const apps = createBuiltinWorkbenchCatalog().apps;
-      const drive = apps[0];
+      const drive = apps[1];
       expect(drive.key).assertEqual('drive');
       expect(drive.name).assertEqual('微盘');
       expect(drive.category).assertEqual('efficiency');
@@ -33,7 +49,7 @@ export default function workbenchCatalogTest(): void {
 
     it('shows inventory starting with protocol 3.2.9', 0, (): void => {
       const catalog = createBuiltinWorkbenchCatalog();
-      const inventory = catalog.apps[1];
+      const inventory = catalog.apps[2];
       expect(inventory.key).assertEqual('inventory');
       expect(inventory.kind).assertEqual('builtin');
       expect(inventory.name).assertEqual('物品管理');
@@ -53,7 +69,7 @@ export default function workbenchCatalogTest(): void {
 
     it('registersReadingFromProtocol3214', 0, (): void => {
       const apps = createBuiltinWorkbenchCatalog().apps;
-      const reading = apps[2];
+      const reading = apps[3];
       expect(reading.key).assertEqual('reading');
       expect(reading.kind).assertEqual('builtin');
       expect(reading.name).assertEqual('阅读成长');
@@ -73,10 +89,10 @@ export default function workbenchCatalogTest(): void {
       const catalog = createBuiltinWorkbenchCatalog();
       expect(catalog.catalogVersion).assertEqual(0);
       expect(REGISTERED_WORKBENCH_APP_KEYS.join(','))
-        .assertEqual('drive,inventory,reading,workday-calc,timestamp,json-format,qr-generate,random-pick,password-gen');
+        .assertEqual('family,drive,inventory,reading,workday-calc,timestamp,json-format,qr-generate,random-pick,password-gen');
       expect(catalog.categories.map<string>((category: WorkbenchCategory): string => category.key + ':' + category.name).join(','))
         .assertEqual('time:时间日期,dev:开发工具,efficiency:效率,life:生活');
-      expect(catalog.apps.length).assertEqual(9);
+      expect(catalog.apps.length).assertEqual(10);
       expect(catalog.categories.length).assertEqual(4);
       const names = ['工作日计算', '时间戳转换', 'JSON 格式化', '二维码生成', '随机抽签', '密码生成'];
       const categories = ['time', 'dev', 'dev', 'efficiency', 'life', 'dev'];
@@ -94,8 +110,8 @@ export default function workbenchCatalogTest(): void {
         '文本或链接生成二维码，一键复制为图片', '从名单抽取若干人，或随机分组', '按长度和字符集生成强密码，不保存'
       ];
       for (let index = 0; index < names.length; index++) {
-        const app = catalog.apps[index + 3];
-        expect(app.key).assertEqual(REGISTERED_WORKBENCH_APP_KEYS[index + 3]);
+        const app = catalog.apps[index + 4];
+        expect(app.key).assertEqual(REGISTERED_WORKBENCH_APP_KEYS[index + 4]);
         expect(app.name).assertEqual(names[index]);
         expect(app.description).assertEqual(descriptions[index]);
         expect(app.keywords.join(',')).assertEqual(keywords[index]);
@@ -109,15 +125,15 @@ export default function workbenchCatalogTest(): void {
         expect(WORKBENCH_ICON_KEYS.includes(app.icon)).assertTrue();
         expect(WORKBENCH_COLORS.includes(app.color)).assertTrue();
       }
-      catalog.apps[3].keywords.pop();
+      catalog.apps[4].keywords.pop();
       catalog.categories[0].name = '修改';
-      expect(BUILTIN_WORKBENCH_APPS[3].keywords.join(',')).assertEqual('工作日,节假日,日期,gzr');
+      expect(BUILTIN_WORKBENCH_APPS[4].keywords.join(',')).assertEqual('工作日,节假日,日期,gzr');
       expect(BUILTIN_WORKBENCH_CATEGORIES[0].name).assertEqual('时间日期');
     });
 
     it('matchesTheIconKeysAndColorPaletteAndUsesFallbacks', 0, (): void => {
       expect(WORKBENCH_COLORS.join(',')).assertEqual('blue,violet,green,amber,rose,cyan,orange,slate');
-      expect(WORKBENCH_ICON_KEYS.join(',')).assertEqual('calendar-check,box,folder,clock,braces,qr,shuffle,key,calculator,' +
+      expect(WORKBENCH_ICON_KEYS.join(',')).assertEqual('calendar-check,box,folder,users,clock,braces,qr,shuffle,key,calculator,' +
         'globe,file-text,image,link,ruler,hash,lock,book,chart,note,timer,list,palette,compass,terminal,gift,star');
       for (const key of WORKBENCH_ICON_KEYS) {
         expect(resolveWorkbenchIconPath(key).startsWith('M')).assertTrue();
@@ -128,34 +144,34 @@ export default function workbenchCatalogTest(): void {
     });
 
     it('filtersByRegisteredBuiltinKindAndProtocolVersion', 0, (): void => {
-      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.24');
+      expect(WORKBENCH_PROTOCOL_VERSION).assertEqual('3.2.27');
       expect(clientSupportsVersion('3.2.8', '3.2.8-beta')).assertTrue();
-      expect(clientSupportsVersion('3.2.24', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
-      expect(clientSupportsVersion('3.2.25', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
+      expect(clientSupportsVersion('3.2.27', WORKBENCH_PROTOCOL_VERSION)).assertTrue();
+      expect(clientSupportsVersion('3.2.28', WORKBENCH_PROTOCOL_VERSION)).assertFalse();
       expect(clientSupportsVersion('3.3.0', '4.0.0')).assertTrue();
       expect(clientSupportsVersion('next', '3.2.8')).assertTrue();
       expect(clientSupportsVersion(undefined, '')).assertTrue();
       const catalog = createBuiltinWorkbenchCatalog();
-      catalog.apps[3].kind = 'link';
-      catalog.apps[4].minClientVersion = '3.2.25';
-      catalog.apps[5].key = 'future-tool';
+      catalog.apps[4].kind = 'link';
+      catalog.apps[5].minClientVersion = '3.2.28';
+      catalog.apps[6].key = 'future-tool';
       expect(visibleWorkbenchApps(catalog.apps.reverse(), REGISTERED_WORKBENCH_APP_KEYS, WORKBENCH_PROTOCOL_VERSION)
         .map<string>((app: WorkbenchAppInfo): string => app.key).join(','))
-        .assertEqual('drive,inventory,reading,qr-generate,random-pick,password-gen');
+        .assertEqual('family,drive,inventory,reading,qr-generate,random-pick,password-gen');
     });
 
     it('organizesCategoriesAndRequiresAllSearchTerms', 0, (): void => {
       const catalog = createBuiltinWorkbenchCatalog();
-      catalog.apps[7].category = 'new-category';
+      catalog.apps[8].category = 'new-category';
       const tabs = workbenchCategoryTabs(catalog.categories.slice().reverse(), catalog.apps);
       expect(tabs.map<string>((tab: WorkbenchCategoryTab): string => tab.key + ':' + tab.count).join(','))
-        .assertEqual('all:9,time:1,dev:3,efficiency:2,life:2,other:1');
+        .assertEqual('all:10,time:1,dev:3,efficiency:2,life:3,other:1');
       expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'other')[0].key).assertEqual('random-pick');
-      expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'all').length).assertEqual(9);
+      expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'all').length).assertEqual(10);
       expect(appsInWorkbenchCategory(catalog.apps, catalog.categories, 'dev').length).assertEqual(3);
       expect(searchWorkbenchApps(catalog.apps, '  JSON   校验 ')[0].key).assertEqual('json-format');
       expect(searchWorkbenchApps(catalog.apps, 'json 时间戳').length).assertEqual(0);
-      expect(searchWorkbenchApps(catalog.apps, '   ').length).assertEqual(9);
+      expect(searchWorkbenchApps(catalog.apps, '   ').length).assertEqual(10);
     });
 
     it('normalizesAndOrdersFavoritesAndRecentItems', 0, (): void => {

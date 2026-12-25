@@ -74,7 +74,44 @@ export struct InventoryAppView {
   private sheetVisibleCount: number = 0;
 
   aboutToAppear(): void {
-    this.invStore.init().catch(() => {});
+    this.invStore.init().then(() => {
+      this.consumePendingTarget();
+    }).catch(() => {});
+  }
+
+  @Monitor('appStore.workbenchTargetVersion', 'invStore.dataVersion')
+  onTargetOrDataChange(): void {
+    this.consumePendingTarget();
+  }
+
+  private consumePendingTarget(): void {
+    const target = this.appStore.peekWorkbenchTarget('inventory');
+    if (target === null) {
+      return;
+    }
+    if (this.sheetOpen && (this.activeSheet === 'itemEditor' || this.activeSheet === 'locationEditor' ||
+      this.activeSheet === 'createFamily')) {
+      return;
+    }
+    this.appStore.consumeWorkbenchTarget('inventory');
+    if (target.view === 'reminders') {
+      this.activeTab = 'reminders';
+    } else if (target.view === 'purchases' && this.invStore.supportsPurchase()) {
+      this.activeTab = 'purchase';
+    } else if (target.view === 'browse') {
+      this.activeTab = 'browse';
+    }
+    if (target.spaceId !== undefined && target.spaceId.length > 0 && target.spaceId !== this.invStore.currentSpaceId) {
+      this.invStore.openSpace(target.spaceId).then(() => {
+        if (target.itemId !== undefined && target.itemId.length > 0 &&
+          this.invStore.items.some((item: InventoryItem): boolean => item.id === target.itemId)) {
+          this.openItemDetail(target.itemId);
+        }
+      }).catch(() => {});
+    } else if (target.itemId !== undefined && target.itemId.length > 0 &&
+      this.invStore.items.some((item: InventoryItem): boolean => item.id === target.itemId)) {
+      this.openItemDetail(target.itemId);
+    }
   }
 
   @Monitor('invStore.currentSpaceId')

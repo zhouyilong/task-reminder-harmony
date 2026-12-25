@@ -34,14 +34,16 @@ export function parseTaskType(value: string): TaskTypeValue {
 
 export enum ReminderKind {
   TASK = 'TASK',
-  RECURRING = 'RECURRING'
+  RECURRING = 'RECURRING',
+  FAMILY = 'FAMILY'
 }
 
 export type ReminderKindValue = string;
 
 export function isKnownReminderKind(value: ReminderKindValue): boolean {
   return value === ReminderKind.TASK ||
-    value === ReminderKind.RECURRING;
+    value === ReminderKind.RECURRING ||
+    value === ReminderKind.FAMILY;
 }
 
 export function parseReminderKind(value: string): ReminderKindValue {

@@ -4,19 +4,30 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MAX_AGENT_REMINDER_SLOTS } from '../../common/constants';
+import {
+  buildDoneMap,
+  familyRecordId,
+  isCompletionDone,
+  isFamilyEntryMine
+} from '../../common/familyRules';
 import { isChinaWorkday } from '../../common/holidays';
 import { parseReviewState, REVIEW_STATE_KEY, ReviewScope, ReviewState } from '../../common/review';
 import { recurringTodoDueString, recurringTodoId } from '../../common/recurringTodo';
 import { isQuietTime, isRestingTime, isTodoOnTriggerRecurring } from '../../common/recurrence';
-import { formatDate, formatTimeHM, now } from '../../common/time';
+import { formatDate, formatDateTime, formatTimeHM, now } from '../../common/time';
 import { AppPrefs, AppPrefsSnapshot } from '../../data/prefs/AppPrefs';
+import { RecordDao } from '../../data/rdb/RecordDao';
 import { RecurringDao } from '../../data/rdb/RecurringDao';
 import { AgentReminderRecord, SyncMetaDao } from '../../data/rdb/SyncMetaDao';
 import { TaskDao } from '../../data/rdb/TaskDao';
-import { SyncTaskRow } from '../../models/syncModels';
+import { FamilyBoardData } from '../../models/familyModels';
+import { ReminderAction, ReminderKind } from '../../models/kinds';
+import { SyncReminderRecordRow, SyncTaskRow } from '../../models/syncModels';
 import { createNotificationWantAgent } from './NotificationWantAgent';
 import {
-  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, OFFWORK_REVIEW_KEY, offworkReviewPlan, parseReminderPlanTarget,
+  buildFamilyReminderPlans,
+  findReminderOccurrence, foregroundReminderDelay, isForegroundReminderDue, OFFWORK_REVIEW_KEY, offworkReviewPlan,
+  parseFamilyReminderPlanKey, parseReminderPlanTarget,
   currentRecurringOccurrence, pendingTaskReminderCursor, projectedRecurringPlans, reminderOccurrenceKey, ReminderNotificationIds, ReminderPlan,
   reminderPlanTargetUri,
   taskReminderPlans
@@ -61,25 +72,30 @@ export class ReminderScheduler {
   private readonly prefs: AppPrefs;
   private readonly tasks: TaskDao;
   private readonly recurring: RecurringDao;
+  private readonly records: RecordDao;
   private readonly meta: SyncMetaDao;
   private readonly onStatus: (status: ReminderQuotaStatus) => void;
   private readonly onReminderFired?: (title: string, content: string) => void;
 
   private readonly onReviewDue?: (scope: ReviewScope, key: string) => void;
+  private readonly getFamilyBoards?: () => FamilyBoardData[];
 
   constructor(context: common.UIAbilityContext, prefs: AppPrefs,
-    tasks: TaskDao, recurring: RecurringDao, meta: SyncMetaDao,
+    tasks: TaskDao, recurring: RecurringDao, records: RecordDao, meta: SyncMetaDao,
     onStatus: (status: ReminderQuotaStatus) => void = () => {},
     onReminderFired?: (title: string, content: string) => void,
-    onReviewDue?: (scope: ReviewScope, key: string) => void) {
+    onReviewDue?: (scope: ReviewScope, key: string) => void,
+    getFamilyBoards?: () => FamilyBoardData[]) {
     this.context = context;
     this.prefs = prefs;
     this.tasks = tasks;
     this.recurring = recurring;
+    this.records = records;
     this.meta = meta;
     this.onStatus = onStatus;
     this.onReminderFired = onReminderFired;
     this.onReviewDue = onReviewDue;
+    this.getFamilyBoards = getFamilyBoards;
   }
 
   setForeground(foreground: boolean): void {
@@ -205,6 +221,16 @@ export class ReminderScheduler {
       const boundary = from === currentTime ? ref : new Date(from);
       for (const task of await this.recurring.listReminderCandidates()) {
         for (const plan of projectedRecurringPlans(task, boundary, MAX_AGENT_REMINDER_SLOTS,
+          settings.quietEnabled ? settings.quietStart : '', settings.quietEnabled ? settings.quietEnd : '')) {
+          this.addPlan(plans, settings, currentTime, plan);
+        }
+      }
+      const familyBoards = this.getFamilyBoards?.() ?? [];
+      if (familyBoards.length > 0 && settings.activeUserId.length > 0) {
+        const recordedIds = await this.loadFamilyRecordedIds();
+        const familyBoundary = this.familyBoundaryRef(currentTime, ref);
+        for (const plan of buildFamilyReminderPlans(familyBoards, settings.activeUserId,
+          settings.familyMutedSpaceIds, familyBoundary, MAX_AGENT_REMINDER_SLOTS, recordedIds,
           settings.quietEnabled ? settings.quietStart : '', settings.quietEnabled ? settings.quietEnd : '')) {
           this.addPlan(plans, settings, currentTime, plan);
         }
@@ -380,6 +406,13 @@ export class ReminderScheduler {
           this.reportNotificationError(error as BusinessError, '生成循环提醒待办失败');
         }
       }
+      if (generation === this.cancelGeneration) {
+        const familyTarget = parseFamilyReminderPlanKey(plan.key);
+        if (familyTarget !== null && settings.activeUserId.length > 0) {
+          await this.recordFamilyReminderHandled(settings.activeUserId, familyTarget.entryId,
+            familyTarget.occurrence, plan.triggerAt, plan.content);
+        }
+      }
       if (generation !== this.cancelGeneration) {
         return;
       }
@@ -405,6 +438,33 @@ export class ReminderScheduler {
   }
 
   private async getCurrentDescription(plan: ReminderPlan): Promise<string | null> {
+    const familyTarget = parseFamilyReminderPlanKey(plan.key);
+    if (familyTarget !== null) {
+      const settings = this.prefs.getSnapshot();
+      if (settings.familyMutedSpaceIds.includes(familyTarget.spaceId) || settings.activeUserId.length === 0) {
+        return null;
+      }
+      const boards = this.getFamilyBoards?.() ?? [];
+      const board = boards.find((b: FamilyBoardData): boolean => b.spaceId === familyTarget.spaceId);
+      if (board === undefined) {
+        return null;
+      }
+      const entry = board.entries.find((e): boolean => e.id === familyTarget.entryId && e.deletedAt === null);
+      if (entry === undefined || !isFamilyEntryMine(board, entry, settings.activeUserId)) {
+        return null;
+      }
+      const doneMap = buildDoneMap(board.completions);
+      if (isCompletionDone(doneMap, entry.id, familyTarget.occurrence)) {
+        return null;
+      }
+      const recId = familyRecordId(settings.activeUserId, entry.id, familyTarget.occurrence, plan.triggerAt);
+      const existingRecord = await this.records.getById(recId);
+      if (existingRecord !== null) {
+        return null;
+      }
+      const loc = entry.location.trim().length > 0 ? ` · ${entry.location.trim()}` : '';
+      return (entry.title.trim() + loc).slice(0, 256);
+    }
     const target = parseReminderPlanTarget(plan.key);
     if (target === null) {
       return null;
@@ -415,6 +475,57 @@ export class ReminderScheduler {
     }
     const task = await this.tasks.getById(target.id);
     return task === null ? null : findReminderOccurrence(taskReminderPlans(task), plan)?.content ?? null;
+  }
+
+  private familyBoundaryRef(currentTime: number, ref: Date): Date {
+    let from = currentTime;
+    for (const pending of this.foregroundPlans.values()) {
+      if (pending.key.startsWith('family:') && pending.date.getTime() <= currentTime) {
+        from = pending.date.getTime() - 1;
+        break;
+      }
+    }
+    return from === currentTime ? ref : new Date(from);
+  }
+
+  private async loadFamilyRecordedIds(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    try {
+      const all = await this.records.list(true);
+      for (const row of all) {
+        if (row.type === ReminderKind.FAMILY) {
+          ids.add(row.id);
+        }
+      }
+    } catch {
+      // Fall back to empty set if read fails.
+    }
+    return ids;
+  }
+
+  private async recordFamilyReminderHandled(userId: string, entryId: string, occurrence: string,
+    triggerAt: string, description: string): Promise<void> {
+    try {
+      const id = familyRecordId(userId, entryId, occurrence, triggerAt);
+      if (await this.records.getById(id) !== null) {
+        return;
+      }
+      const ts = formatDateTime(now());
+      const row: SyncReminderRecordRow = {
+        id: id,
+        reminderId: entryId,
+        description: description.slice(0, 256),
+        type: ReminderKind.FAMILY,
+        triggerTime: triggerAt,
+        closeTime: ts,
+        action: ReminderAction.DISMISSED,
+        updatedAt: ts,
+        deletedAt: null
+      };
+      await this.records.insert(row);
+    } catch (error) {
+      this.reportNotificationError(error as BusinessError, '写入家庭提醒记录失败');
+    }
   }
 
   private formatContent(description: string, title: string): string {

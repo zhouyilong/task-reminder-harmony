@@ -82,7 +82,26 @@ export const SYNC_FEATURE_TIME_SESSIONS: string = 'time.sessions';
 
 export const WORKBENCH_FEATURE_CATALOG: string = 'workbench.catalog';
 export const WORKBENCH_FEATURE_PREFS: string = 'workbench.prefs';
-export const WORKBENCH_PROTOCOL_VERSION: string = '3.2.24';
+export const WORKBENCH_PROTOCOL_VERSION: string = '3.2.27';
+export const FAMILY_FEATURE_CORE: string = 'family.core';
+export const FAMILY_KIND_EVENT: string = 'event';
+export const FAMILY_KIND_TODO: string = 'todo';
+export const FAMILY_OCCURRENCE_ONCE: string = 'once';
+export const FAMILY_MAX_ENTRIES_PER_SPACE: number = 5000;
+export const FAMILY_MAX_GUESTS_PER_SPACE: number = 10;
+export const FAMILY_MAX_TITLE_CHARS: number = 60;
+export const FAMILY_MAX_LOCATION_CHARS: number = 60;
+export const FAMILY_MAX_NOTE_CHARS: number = 10000;
+export const FAMILY_MAX_PERSON_NAME_CHARS: number = 20;
+export const FAMILY_MAX_REMINDERS: number = 3;
+export const FAMILY_MAX_REMIND_MINUTES: number = 30 * 24 * 60;
+export const FAMILY_MAX_SPAN_DAYS: number = 366;
+export const FAMILY_MAX_REPEAT_SPAN_DAYS: number = 31;
+export const FAMILY_MAX_INTERVAL: number = 12;
+export const FAMILY_ACTIVITY_PAGE_SIZE: number = 50;
+export const FAMILY_PERSON_COLORS: ReadonlyArray<string> = [
+  'blue', 'rose', 'green', 'amber', 'violet', 'cyan', 'orange', 'slate'
+];
 export const READING_FEATURE_CORE = 'reading.core';
 export const READING_COVER_MAX_BYTES = 2 * 1024 * 1024;
 export const READING_COVER_CACHE_MAX_BYTES = 100 * 1024 * 1024;

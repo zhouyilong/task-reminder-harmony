@@ -17,6 +17,9 @@ import readingLogicTest from './ReadingLogic.test';
 import readingServiceTest from './ReadingService.test';
 import inventoryLogicTest from './InventoryLogic.test';
 import inventoryPurchaseLogicTest from './InventoryPurchaseLogic.test';
+import familyRulesTest from './FamilyRules.test';
+import attentionLogicTest from './AttentionLogic.test';
+import chatDownloadsTest from './ChatDownloads.test';
 import holidaysTest from './Holidays.test';
 import quadrantTest from './Quadrant.test';
 import qrLoginTest from './QrLogin.test';
@@ -81,5 +84,8 @@ export default function testsuite(): void {
   driveServiceTest();
   readingLogicTest();
   readingServiceTest();
+  familyRulesTest();
+  attentionLogicTest();
+  chatDownloadsTest();
   workbenchAppsTest();
 }

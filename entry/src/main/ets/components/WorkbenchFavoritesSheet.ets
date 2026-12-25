@@ -95,7 +95,6 @@ export struct WorkbenchFavoritesSheet {
           })
       }
       .width('100%')
-      .padding({ right: 36 })
 
       Scroll() {
         Column({ space: 16 }) {

@@ -21,6 +21,7 @@ export default function kindsTest(): void {
       expect(isKnownTaskStatus(TaskStatus.COMPLETED)).assertTrue();
       expect(isKnownTaskType(TaskType.RECURRING)).assertTrue();
       expect(isKnownReminderKind(ReminderKind.TASK)).assertTrue();
+      expect(isKnownReminderKind(ReminderKind.FAMILY)).assertTrue();
       expect(isKnownReminderAction(ReminderAction.SNOOZED)).assertTrue();
       expect(isKnownRepeatMode(RepeatMode.CRON)).assertTrue();
       expect(isKnownChatConversationKind(ChatConversationKind.CHANNEL)).assertTrue();

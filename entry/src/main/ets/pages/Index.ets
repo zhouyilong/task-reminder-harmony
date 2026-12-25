@@ -3,6 +3,8 @@ import {
 } from '../common/constants';
 import { common } from '@kit.AbilityKit';
 import { CallOverlay } from '../components/CallOverlay';
+import { DownloadProgressBar } from '../components/DownloadProgressBar';
+import { AttentionStore } from '../stores/AttentionStore';
 import { CallStore } from '../stores/CallStore';
 import { QuickAddPayload, QuickAddSheet } from '../components/QuickAddSheet';
 import { ReviewModal } from '../components/ReviewModal';
@@ -44,6 +46,7 @@ struct Index {
   @Provider('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
   @Local call: CallStore = CallStore.obtain();
+  @Local attentionStore: AttentionStore = AttentionStore.obtain();
 
   @Monitor('store.pendingTarget', 'store.initialized', 'store.loggedIn', 'store.mustChangePassword')
   onPendingTargetChange(): void {
@@ -102,6 +105,19 @@ struct Index {
         this.navPathStack.pushPathByName('ChatThreadPage', param);
       } else {
         this.store.showToast('聊天功能当前不可用');
+      }
+    } else if (target.kind === 'family') {
+      const parts = target.id.split('|');
+      if (parts.length >= 2) {
+        this.store.openWorkbenchTarget({
+          app: 'family',
+          spaceId: parts[0],
+          page: 'calendar',
+          entryId: parts[1],
+          occurrence: parts[2]
+        });
+      } else {
+        this.store.openWorkbenchTarget({ app: 'family', page: 'calendar' });
       }
     }
   }
@@ -234,6 +250,16 @@ struct Index {
 
             if (tab.key === 'chat' && this.store.chatUnreadTotal > 0) {
               Text(this.store.chatUnreadTotal > 99 ? '99+' : `${this.store.chatUnreadTotal}`)
+                .fontSize(9)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.text_on_brand'))
+                .backgroundColor($r('app.color.semantic_danger'))
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .borderRadius(999)
+                .border({ width: 1.5, color: $r('app.color.bg_base') })
+                .offset({ x: 8, y: -4 })
+            } else if (tab.key === 'workbench' && this.attentionStore.totalBadgeCount > 0) {
+              Text(this.attentionStore.totalBadgeCount > 99 ? '99+' : `${this.attentionStore.totalBadgeCount}`)
                 .fontSize(9)
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.text_on_brand'))
@@ -399,6 +425,14 @@ struct Index {
           }
         })
       }
+
+      // 全局文件下载进度浮条（切页、切会话仍可见可取消）
+      Column() {
+        DownloadProgressBar()
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, bottom: this.store.bottomAvoidVp + 68 })
+      .hitTestBehavior(HitTestMode.Transparent)
 
       // 全局轻提示胶囊
       if (this.store.toastMessage.length > 0) {

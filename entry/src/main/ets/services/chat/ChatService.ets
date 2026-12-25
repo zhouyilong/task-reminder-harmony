@@ -15,7 +15,7 @@ import {
   ChatUploadedFile, SendChatMessageRequest, TransferProgressCallback, UpdateChatConversationRequest
 } from '../../models/chatModels';
 import { ChatMessageType, isAttachmentMessageType } from '../../models/kinds';
-import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse } from '../http/ApiClient';
+import { ApiClient, ApiError, ApiRequestOptions, BinaryHttpHeaders, BinaryHttpResponse, DownloadCancelSignal } from '../http/ApiClient';
 
 const CONVERSATIONS = '/chat/conversations';
 const FILES = '/chat/files';
@@ -247,8 +247,11 @@ export class ChatService {
   }
 
   async downloadMessageFileToPath(conversationId: string, messageId: number,
-    localPath: string): Promise<BinaryHttpHeaders> {
-    return this.api.getBinaryToFile(this.messageFilePath(conversationId, messageId), localPath);
+    localPath: string, onProgress?: TransferProgressCallback,
+    cancelSignal?: DownloadCancelSignal): Promise<BinaryHttpHeaders> {
+    const options: ApiRequestOptions | undefined = onProgress === undefined && cancelSignal === undefined ? undefined :
+      { onDownloadProgress: onProgress, cancelSignal: cancelSignal };
+    return this.api.getBinaryToFile(this.messageFilePath(conversationId, messageId), localPath, options);
   }
 
   reportTyping(conversationId: string): Promise<void> {
@@ -334,8 +337,11 @@ export class ChatService {
     return this.api.getBinary(thumbnail ? path + '?thumbnail=true' : path);
   }
 
-  async downloadFavoriteFileToPath(favoriteId: number, localPath: string): Promise<BinaryHttpHeaders> {
-    return this.api.getBinaryToFile(this.favoritePath(favoriteId) + '/file', localPath);
+  async downloadFavoriteFileToPath(favoriteId: number, localPath: string,
+    onProgress?: TransferProgressCallback, cancelSignal?: DownloadCancelSignal): Promise<BinaryHttpHeaders> {
+    const options: ApiRequestOptions | undefined = onProgress === undefined && cancelSignal === undefined ? undefined :
+      { onDownloadProgress: onProgress, cancelSignal: cancelSignal };
+    return this.api.getBinaryToFile(this.favoritePath(favoriteId) + '/file', localPath, options);
   }
 
   async startCall(conversationId: string): Promise<ChatCallSession> {

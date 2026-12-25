@@ -1,5 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { AppStorageV2 } from '@kit.ArkUI';
+import { WorkbenchTarget } from '../common/attentionLogic';
 import { AvatarCropState, AvatarImageSize } from '../common/avatarCrop';
 import {
   calculateUploadProgress, canFallbackToOriginal, canForwardChatMessage, chatDownloadKey, ChatFileDownload, chatFileDownload,
@@ -13,6 +14,7 @@ import {
   AUTH_FEATURE_QR_LOGIN, CHAT_FEATURE_AVATARS, CHAT_FEATURE_CALLS, CHAT_FEATURE_CONVERSATION_PIN, CHAT_FEATURE_FAVORITES,
   CHAT_FEATURE_DELETE_FOR_EVERYONE, CHAT_FEATURE_DRIVE, CHAT_FEATURE_DRIVE_SHARE, CHAT_FEATURE_FILES,
   CHAT_FEATURE_HIDE, CHAT_FEATURE_PINS, CHAT_FEATURE_SEARCH, CHAT_FEATURE_TYPING, DEFAULT_SERVER_URL,
+  FAMILY_FEATURE_CORE,
   INVENTORY_FEATURE_CORE, INVENTORY_FEATURE_PURCHASE, MAX_AGENT_REMINDER_SLOTS, READING_FEATURE_CORE,
   SYNC_FEATURE_RECURRING_REPEAT_OPTIONS, SYNC_FEATURE_TASK_NOTE,
   SYNC_FEATURE_TASK_REMINDER_OFFSETS, SYNC_FEATURE_TIME_SESSIONS, TYPING_DISPLAY_MS, TYPING_SEND_INTERVAL_MS,
@@ -54,6 +56,7 @@ import {
   SendChatMessageRequest
 } from '../models/chatModels';
 import { DriveEventPayload, DriveNode } from '../models/driveModels';
+import { FamilyEventPayload } from '../models/familyModels';
 import { ReadingDailyReminderRequest, ReadingEventPayload } from '../models/readingModels';
 import { InventoryEventPayload, InventoryTodoRequest, InventoryTodoResult } from '../models/inventoryModels';
 import {
@@ -70,8 +73,11 @@ import { EncodedAvatar } from '../services/chat/ChatAvatarManager';
 import { ApiError } from '../services/http/ApiClient';
 import { ReminderQuotaStatus } from '../services/reminder/ReminderScheduler';
 import { checkedWorkbenchCatalog } from '../services/workbench/WorkbenchService';
+import { AttentionStore } from './AttentionStore';
 import { CallStore } from './CallStore';
+import { DownloadStore } from './DownloadStore';
 import { DriveStore } from './DriveStore';
+import { FamilyStore } from './FamilyStore';
 import { ReadingStore } from './ReadingStore';
 import { InventoryStore } from './InventoryStore';
 
@@ -172,6 +178,8 @@ export class AppStore {
   @Trace readingFeatures: string[] = [];
   @Trace inventoryFeatures: string[] = [];
   @Trace inventoryPhotoMaxBytes: number | null = null;
+  @Trace familyFeatures: string[] = [];
+  @Trace workbenchTargetVersion: number = 0;
   @Trace workbenchAppBadges: Record<string, number> = {};
   @Trace workbenchBadgeVersion: number = 0;
   @Trace workbenchCatalog: WorkbenchCatalog = createBuiltinWorkbenchCatalog();
@@ -188,6 +196,8 @@ export class AppStore {
   @Trace workbenchPrefsError: string = '';
   @Trace workbenchAppStateVersion: number = 0;
   @Trace showCalendarLunar: boolean = true;
+  @Trace showCalendarFamily: boolean = true;
+  private readonly pendingWorkbenchTargets = new Map<string, WorkbenchTarget>();
   @Trace quietEnabled: boolean = false;
   @Trace quietStart: string = '22:00';
   @Trace quietEnd: string = '07:00';
@@ -331,7 +341,7 @@ export class AppStore {
       },
       onServerCapabilitiesChange: (chatEnabled: boolean, syncFeatures: string[], chatFeatures: string[],
         chatFileLimits: ChatFileLimits, authFeatures: string[], workbenchFeatures: string[], inventoryFeatures: string[],
-        inventoryPhotoMaxBytes: number | null, readingFeatures: string[]): void => {
+        inventoryPhotoMaxBytes: number | null, readingFeatures: string[], familyFeatures: string[]): void => {
         const becameAvailable = !this.chatEnabled && chatEnabled;
         const hadAvatars = this.canChatAvatars;
         const hadDrive = this.supportsChatDrive();
@@ -359,6 +369,16 @@ export class AppStore {
         } else if (!hadInventory && this.loggedIn && this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
           InventoryStore.obtain().init().catch(() => {});
         }
+        const hadFamily = this.supportsFamilyFeature(FAMILY_FEATURE_CORE);
+        this.familyFeatures = familyFeatures;
+        if (hadFamily && !this.supportsFamilyFeature(FAMILY_FEATURE_CORE)) {
+          this.clearFamilySession();
+        } else if (!hadFamily && this.loggedIn && this.supportsFamilyFeature(FAMILY_FEATURE_CORE)) {
+          FamilyStore.obtain().init().catch(() => {});
+        }
+        if (this.loggedIn) {
+          AttentionStore.obtain().notifyAppChanged('all');
+        }
         if (!this.canChatTyping) {
           this.clearChatTyping();
         }
@@ -373,9 +393,16 @@ export class AppStore {
       },
       onReadingEvent: (event: ReadingEventPayload | null): void => {
         ReadingStore.obtain().handleEvent(event).catch(() => {});
+        AttentionStore.obtain().notifyAppChanged('reading');
       },
       onInventoryEvent: (event: InventoryEventPayload | null): void => {
         InventoryStore.obtain().handleEvent(event).catch(() => {});
+        FamilyStore.obtain().handleInventoryEvent(event);
+        AttentionStore.obtain().notifyAppChanged('inventory');
+      },
+      onFamilyEvent: (event: FamilyEventPayload | null): void => {
+        FamilyStore.obtain().handleFamilyEvent(event);
+        AttentionStore.obtain().notifyAppChanged('family');
       },
       onWorkbenchChanged: (): void => {
         if (this.workbenchOpened) {
@@ -409,8 +436,11 @@ export class AppStore {
         this.retryFailedPendingChatMessages();
       },
       onChatAccountClosed: (): void => {
+        this.clearFamilySession();
         this.clearInventorySession();
         this.clearReadingSession();
+        AttentionStore.obtain().reset();
+        DownloadStore.obtain().reset();
         this.clearWorkbenchSession();
         this.clearChatSession();
         this.clearAuthSessions();
@@ -432,6 +462,9 @@ export class AppStore {
       onForeground: (): void => {
         this.recurringAsOf = now();
         this.checkPendingReview();
+        if (this.loggedIn) {
+          AttentionStore.obtain().onForeground();
+        }
       },
       onReviewDue: (scope: ReviewScope, key: string): void => {
         this.pendingOffworkReview = { scope: scope, key: key };
@@ -515,7 +548,9 @@ export class AppStore {
     this.readingFeatures = snap.readingFeatures;
     this.inventoryFeatures = snap.inventoryFeatures;
     this.inventoryPhotoMaxBytes = snap.inventoryPhotoMaxBytes;
+    this.familyFeatures = snap.familyFeatures;
     this.showCalendarLunar = snap.showCalendarLunar;
+    this.showCalendarFamily = snap.showCalendarFamily;
     this.quietEnabled = snap.quietEnabled;
     this.quietStart = snap.quietStart;
     this.quietEnd = snap.quietEnd;
@@ -531,7 +566,16 @@ export class AppStore {
     if (this.loggedIn && this.supportsInventoryFeature(INVENTORY_FEATURE_CORE)) {
       InventoryStore.obtain().init().catch(() => {});
     }
-    if (this.workbenchOpened) {
+    if (this.loggedIn && this.supportsFamilyFeature(FAMILY_FEATURE_CORE)) {
+      FamilyStore.obtain().setOnBoardsChanged((): void => {
+        AttentionStore.obtain().recomputeNow();
+      });
+      FamilyStore.obtain().init().catch(() => {});
+    }
+    if (this.loggedIn) {
+      this.loadWorkbench().catch(() => {});
+      AttentionStore.obtain().init().catch(() => {});
+    } else if (this.workbenchOpened) {
       this.loadWorkbench().catch(() => {});
     }
   }
@@ -548,7 +592,14 @@ export class AppStore {
     return this.inventoryFeatures.includes(feature);
   }
 
+  supportsFamilyFeature(feature: string): boolean {
+    return this.familyFeatures.includes(feature);
+  }
+
   getWorkbenchAppBadge(key: string): number {
+    if (key === 'inventory' || key === 'reading' || key === 'family') {
+      return AttentionStore.obtain().getBadgeCount(key);
+    }
     const count = this.workbenchAppBadges[key];
     return typeof count === 'number' ? count : 0;
   }
@@ -588,6 +639,11 @@ export class AppStore {
   private clearReadingSession(): void {
     ReadingStore.obtain().reset();
     this.setWorkbenchAppBadge('reading', 0);
+  }
+
+  private clearFamilySession(): void {
+    FamilyStore.obtain().reset();
+    this.setWorkbenchAppBadge('family', 0);
   }
 
   async createReadingDailyReminder(request: ReadingDailyReminderRequest): Promise<SyncRecurringTaskRow> {
@@ -711,10 +767,14 @@ export class AppStore {
     }
   }
 
-  openWorkbenchApp(key: string): void {
+  openWorkbenchApp(key: string, target?: WorkbenchTarget): void {
     const session = this.ensureWorkbenchSession();
     if (this.getWorkbenchAppByKey(key) === null) {
       return;
+    }
+    if (target !== undefined) {
+      this.pendingWorkbenchTargets.set(key, target);
+      this.workbenchTargetVersion++;
     }
     this.updateWorkbenchTabs(openWorkbenchTab(this.workbenchOpenTabs, key, this.workbenchMaxTabs,
       this.workbenchTabUsage));
@@ -723,6 +783,23 @@ export class AppStore {
     this.workbenchRecent = session.recent;
     session.restoreFlight.then(() => this.writeWorkbenchJson(session, 'recent', JSON.stringify(session.recent)))
       .catch(() => Logger.warn('AppStore', '保存工作台最近使用失败'));
+  }
+
+  openWorkbenchTarget(target: WorkbenchTarget): void {
+    this.activeTabIndex = 2;
+    this.openWorkbenchApp(target.app, target);
+  }
+
+  peekWorkbenchTarget(appKey: string): WorkbenchTarget | null {
+    return this.pendingWorkbenchTargets.get(appKey) ?? null;
+  }
+
+  consumeWorkbenchTarget(appKey: string): WorkbenchTarget | null {
+    const target = this.pendingWorkbenchTargets.get(appKey) ?? null;
+    if (target !== null) {
+      this.pendingWorkbenchTargets.delete(appKey);
+    }
+    return target;
   }
 
   closeWorkbenchApp(key: string): void {
@@ -1205,14 +1282,18 @@ export class AppStore {
       if (this.needsReviewCheck || this.pendingOffworkReview !== null) {
         this.evaluatePendingReview();
       }
+      AttentionStore.obtain().recomputeNow();
     } catch (error) {
       Logger.warn('AppStore', `刷新本地数据失败: ${(error as Error).message}`);
     }
   }
 
   private clearLocalData(): void {
+    this.clearFamilySession();
     this.clearReadingSession();
     this.clearInventorySession();
+    AttentionStore.obtain().reset();
+    DownloadStore.obtain().reset();
     this.clearChatSession();
     this.clearAuthSessions();
     this.updateReminderQuota({
@@ -1626,6 +1707,11 @@ export class AppStore {
   async setShowCalendarLunar(show: boolean): Promise<void> {
     await AppRuntime.getInstance().getPrefs().setShowCalendarLunar(show);
     this.showCalendarLunar = show;
+  }
+
+  async setShowCalendarFamily(show: boolean): Promise<void> {
+    await AppRuntime.getInstance().getPrefs().setShowCalendarFamily(show);
+    this.showCalendarFamily = show;
   }
 
   async setThemeMode(mode: ThemeModeValue): Promise<void> {

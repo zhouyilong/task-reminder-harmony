@@ -1,4 +1,6 @@
+import { FAMILY_FEATURE_CORE } from '../../common/constants';
 import { recurringCountdown } from '../../common/countdown';
+import { formatYmd } from '../../common/familyRules';
 import { lunarDayLabel, lunarDayName, lunarMonthName, solarToLunar } from '../../common/lunar';
 import { tagsFromDb } from '../../common/normalize';
 import {
@@ -14,9 +16,17 @@ import {
   addDays, compareBusinessDateTime, formatDate, formatRelativeBusinessTime, isSameLocalDay, now, parseBusinessDateTime
 } from '../../common/time';
 import { TaskItemCard } from '../../components/TaskItemCard';
+import { FamilyEntry, FamilyOccurrenceRow } from '../../models/familyModels';
 import { isKnownRepeatMode, parseRepeatMode, TaskStatus } from '../../models/kinds';
 import { isTodoTask, SyncRecurringTaskRow, SyncTaskRow } from '../../models/syncModels';
 import { AppStore, RouteParamId } from '../../stores/AppStore';
+import { FamilyStore } from '../../stores/FamilyStore';
+
+interface CalendarFamilyItem {
+  key: string;
+  row: FamilyOccurrenceRow;
+  entry: FamilyEntry;
+}
 
 interface DayCell {
   offset: number;
@@ -33,6 +43,7 @@ interface DayCell {
 export struct TasksView {
   @Consumer('navPathStack') navPathStack: NavPathStack = new NavPathStack();
   @Local store: AppStore = AppStore.obtain();
+  @Local familyStore: FamilyStore = FamilyStore.obtain();
   @Local activeFilter: string = 'all';
   @Local selectedDayOffset: number = 0;
 
@@ -110,14 +121,27 @@ export struct TasksView {
     const base = now();
     const weekNames: string[] = ['日', '一', '二', '三', '四', '五', '六'];
     const pending = this.getPendingTasks();
+    const includeFamily = this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE) &&
+      this.store.showCalendarFamily && this.familyStore.boards.length > 0;
+    const fromKey = formatDate(addDays(base, -1));
+    const toKey = formatDate(addDays(base, 12));
+    const familyRows = includeFamily ? this.familyStore.expandOccurrences(fromKey, toKey, formatYmd(base)) : [];
     const cells: DayCell[] = [];
     for (let offset = -1; offset <= 12; offset++) {
       const d = addDays(base, offset);
+      const dKey = formatDate(d);
       let count = 0;
       for (let i = 0; i < pending.length; i++) {
         const dt = parseBusinessDateTime(pending[i].dueAt ?? pending[i].reminderTime);
         if (dt !== null && isSameLocalDay(dt, d)) {
           count++;
+        }
+      }
+      if (includeFamily) {
+        for (const r of familyRows) {
+          if (r.startDate <= dKey && r.endDate >= dKey && !r.missed) {
+            count++;
+          }
         }
       }
       const lunar = lunarDayLabel(d);
@@ -157,6 +181,31 @@ export struct TasksView {
       const dt = parseBusinessDateTime(t.dueAt ?? t.reminderTime);
       return dt !== null && isSameLocalDay(dt, target);
     });
+  }
+
+  private getSelectedDayFamilyItems(): CalendarFamilyItem[] {
+    if (!this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE) ||
+      !this.store.showCalendarFamily || this.familyStore.boards.length === 0) {
+      return [];
+    }
+    const targetKey = formatDate(addDays(now(), this.selectedDayOffset));
+    const rows = this.familyStore.expandOccurrences(targetKey, targetKey, formatYmd(now()));
+    const items: CalendarFamilyItem[] = [];
+    for (const row of rows) {
+      if (row.missed) {
+        continue;
+      }
+      const board = this.familyStore.getBoardById(row.spaceId);
+      const entry = board?.entries.find((e: FamilyEntry): boolean => e.id === row.entryId);
+      if (entry !== undefined) {
+        items.push({
+          key: `cal-fam:${row.spaceId}:${row.entryId}:${row.occurrence}:${row.doneAt ?? ''}`,
+          row: row,
+          entry: entry
+        });
+      }
+    }
+    return items;
   }
 
   @Builder
@@ -468,6 +517,24 @@ export struct TasksView {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
+          if (this.store.supportsFamilyFeature(FAMILY_FEATURE_CORE) && this.familyStore.boards.length > 0) {
+            Text(this.store.showCalendarFamily ? '隐藏家庭' : '显示家庭')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.store.showCalendarFamily
+                ? $r('app.color.brand_text')
+                : $r('app.color.text_muted'))
+              .backgroundColor(this.store.showCalendarFamily
+                ? $r('app.color.brand_soft')
+                : $r('app.color.bg_surface'))
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .borderRadius(999)
+              .border({ width: 1, color: $r('app.color.border_subtle') })
+              .onClick(() => {
+                this.store.setShowCalendarFamily(!this.store.showCalendarFamily).catch(() => {});
+              })
+          }
+
           Text(this.store.showCalendarLunar ? '隐藏农历' : '显示农历')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
@@ -545,9 +612,9 @@ export struct TasksView {
         .width('100%')
         .margin({ bottom: 12 })
 
-        if (this.getSelectedDayTasks().length === 0) {
+        if (this.getSelectedDayTasks().length === 0 && this.getSelectedDayFamilyItems().length === 0) {
           Column({ space: 6 }) {
-            Text('所选日期暂无待办')
+            Text('所选日期暂无日程与待办')
               .fontSize(14)
               .fontColor($r('app.color.text_muted'))
           }
@@ -556,6 +623,74 @@ export struct TasksView {
           .alignItems(HorizontalAlign.Center)
         } else {
           List({ space: 10 }) {
+            ForEach(this.getSelectedDayFamilyItems(), (item: CalendarFamilyItem) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  if (item.entry.kind === 'todo') {
+                    Stack({ alignContent: Alignment.Center }) {
+                      Circle()
+                        .width(20)
+                        .height(20)
+                        .fill(item.row.doneAt !== null ? $r('app.color.semantic_success') : Color.Transparent)
+                        .stroke(item.row.doneAt !== null ? $r('app.color.semantic_success') : $r('app.color.border_strong'))
+                        .strokeWidth(1.6)
+                      if (item.row.doneAt !== null) {
+                        Text('✓')
+                          .fontSize(11)
+                          .fontColor($r('app.color.text_on_brand'))
+                      }
+                    }
+                    .onClick(() => {
+                      this.familyStore.completeEntry(item.row.spaceId, item.entry.id,
+                        item.row.occurrence, item.row.doneAt === null).catch((err: Error) => {
+                        this.store.showToast(err.message || '更新失败');
+                      });
+                    })
+                  }
+                  Column({ space: 3 }) {
+                    Row({ space: 6 }) {
+                      Text(item.entry.title)
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(item.row.doneAt !== null ? $r('app.color.text_muted') : $r('app.color.text_title'))
+                        .decoration({ type: item.row.doneAt !== null ? TextDecorationType.LineThrough : TextDecorationType.None })
+                        .layoutWeight(1)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text('家')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.text_on_brand'))
+                        .backgroundColor($r('app.color.wb_app_rose_bg'))
+                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                        .borderRadius(999)
+                    }
+                    .width('100%')
+                    Text(`${item.entry.startTime ?? '全天'} · ${item.row.spaceName}${item.entry.location.length > 0 ? ' · ' + item.entry.location : ''}`)
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_muted'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor($r('app.color.bg_surface'))
+                .borderRadius(16)
+                .border({ width: 1, color: $r('app.color.border_subtle') })
+                .onClick(() => {
+                  this.store.openWorkbenchTarget({
+                    app: 'family',
+                    spaceId: item.row.spaceId,
+                    page: item.entry.kind === 'todo' ? 'todos' : 'calendar',
+                    date: item.row.startDate,
+                    entryId: item.entry.id,
+                    occurrence: item.row.occurrence
+                  });
+                })
+              }
+            }, (item: CalendarFamilyItem) => item.key)
+
             ForEach(this.getSelectedDayTasks(), (task: SyncTaskRow) => {
               ListItem() {
                 TaskItemCard({

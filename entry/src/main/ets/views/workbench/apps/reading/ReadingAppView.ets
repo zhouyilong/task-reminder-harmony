@@ -72,12 +72,38 @@ export struct ReadingAppView {
   private clockTimer: number = -1;
 
   aboutToAppear(): void {
-    this.readingStore.init().catch(() => {});
+    this.readingStore.init().then(() => {
+      this.consumePendingTarget();
+    }).catch(() => {});
     this.clockTimer = setInterval(() => {
       if (this.readingStore.timerRunning) {
         this.clockNowMs = now().getTime();
       }
     }, 1000);
+  }
+
+  @Monitor('appStore.workbenchTargetVersion', 'readingStore.dataVersion')
+  onTargetOrDataChange(): void {
+    this.consumePendingTarget();
+  }
+
+  private consumePendingTarget(): void {
+    const target = this.appStore.peekWorkbenchTarget('reading');
+    if (target === null) {
+      return;
+    }
+    if (this.sheetOpen && (this.activeSheet === 'log' || this.activeSheet === 'book' ||
+      this.activeSheet === 'plan' || this.activeSheet === 'addReader')) {
+      return;
+    }
+    this.appStore.consumeWorkbenchTarget('reading');
+    if (target.tab === 'overview' || target.tab === 'plans') {
+      this.activeTab = target.tab;
+    }
+    if (target.readerId !== undefined && target.readerId.length > 0 &&
+      target.readerId !== this.readingStore.currentReaderId) {
+      this.readingStore.openReader(target.readerId).catch(() => {});
+    }
   }
 
   aboutToDisappear(): void {

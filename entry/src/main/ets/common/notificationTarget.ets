@@ -1,4 +1,4 @@
-export type NotificationTargetKind = 'task' | 'recurring' | 'chat';
+export type NotificationTargetKind = 'task' | 'recurring' | 'chat' | 'family';
 
 export interface NotificationTarget {
   kind: NotificationTargetKind;
@@ -30,7 +30,8 @@ export function parseTargetUri(uri: string): NotificationTarget | null {
   } catch (error) {
     return null;
   }
-  if ((kind === 'task' || kind === 'recurring' || kind === 'chat') && id !== undefined && id.trim().length > 0) {
+  if ((kind === 'task' || kind === 'recurring' || kind === 'chat' || kind === 'family') &&
+    id !== undefined && id.trim().length > 0) {
     return { kind: kind, id: id };
   }
   return null;
