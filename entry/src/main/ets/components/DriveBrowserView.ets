@@ -40,6 +40,35 @@ interface DrivePreviewEntry {
   chatMessage?: ChatMessage;
 }
 
+@ObservedV2
+class DriveTrashDataSource implements IDataSource {
+  @Trace items: DriveNode[] = [];
+  private listeners: Set<DataChangeListener> = new Set<DataChangeListener>();
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): DriveNode {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    this.listeners.add(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    this.listeners.delete(listener);
+  }
+
+  replace(items: DriveNode[]): void {
+    this.items = items;
+    this.listeners.forEach((listener: DataChangeListener): void => {
+      listener.onDataReloaded();
+    });
+  }
+}
+
 @ComponentV2
 export struct DriveBrowserView {
   @Require @Param spaceKey: string;
@@ -62,7 +91,7 @@ export struct DriveBrowserView {
   // 回收站状态
   @Local trashOpen: boolean = false;
   @Local trashLoading: boolean = false;
-  @Local trashItems: DriveNode[] = [];
+  @Local trashSource: DriveTrashDataSource = new DriveTrashDataSource();
   @Local trashError: string = '';
 
   // 聊天文件分页状态
@@ -122,7 +151,7 @@ export struct DriveBrowserView {
     this.selectMode = false;
     this.selectedIds = [];
     this.trashOpen = false;
-    this.trashItems = [];
+    this.trashSource.replace([]);
     this.trashError = '';
     this.chatFileItems = [];
     this.chatFileHasMore = false;
@@ -628,7 +657,7 @@ export struct DriveBrowserView {
     this.trashLoading = true;
     this.trashError = '';
     try {
-      this.trashItems = await this.drive.loadTrash(this.spaceKey);
+      this.trashSource.replace(await this.drive.loadTrash(this.spaceKey));
     } catch (error) {
       this.trashError = (error as Error).message || '加载回收站失败';
     } finally {
@@ -969,12 +998,12 @@ export struct DriveBrowserView {
           .fontColor($r('app.color.text_title'))
           .layoutWeight(1)
 
-        if (this.trashItems.length > 0) {
+        if (this.trashSource.items.length > 0) {
           Text('清空')
             .fontSize(12)
             .fontColor($r('app.color.semantic_danger_text'))
             .onClick(() => {
-              const manageable = this.trashItems.filter((item: DriveNode): boolean => item.canManage);
+              const manageable = this.trashSource.items.filter((item: DriveNode): boolean => item.canManage);
               if (manageable.length === 0) {
                 this.store.showToast('没有可彻底删除的项目');
                 return;
@@ -1019,7 +1048,7 @@ export struct DriveBrowserView {
         .width('100%')
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
-      } else if (this.trashItems.length === 0) {
+      } else if (this.trashSource.items.length === 0) {
         Column({ space: 6 }) {
           Text('回收站是空的')
             .fontSize(14)
@@ -1033,7 +1062,7 @@ export struct DriveBrowserView {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 8 }) {
-          ForEach(this.trashItems, (item: DriveNode) => {
+          LazyForEach(this.trashSource, (item: DriveNode) => {
             ListItem() {
               Row({ space: 10 }) {
                 DriveFileThumb({
